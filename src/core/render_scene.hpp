@@ -7,6 +7,7 @@
 #include "rendering/SourceLighting.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <optional>
 #include <span>
@@ -286,22 +287,65 @@ inline bool source_deferred_transparent(const RenderScene& scene, const Instance
 // 0x10225ff4 qsorted by 0x10053480 (D3D_ENTSORT default 1: squared camera distance, far first).
 // Writes frame.instances indices, opaque prefix first; returns the opaque prefix length.
 inline std::size_t source_entity_draw_order(const FrameSnapshot& frame, std::vector<std::uint32_t>& order) {
-    order.clear();
-    for (std::uint32_t i = 0; i < frame.instances.size(); ++i)
-        if (!source_deferred_transparent(frame.scene, frame.instances[i])) order.push_back(i);
-    const auto opaque = order.size();
-    for (std::uint32_t i = 0; i < frame.instances.size(); ++i)
-        if (source_deferred_transparent(frame.scene, frame.instances[i])) order.push_back(i);
-    // 0x100535c0 stores float (camera - render origin)^2 at ENTITY+0x430.
-    const auto distance = [&](std::uint32_t index) {
-        const auto& m = frame.instances[index].model_to_world;
-        const auto& eye = frame.camera.view_position;
-        const float x = eye[0] - m[12], y = eye[1] - m[13], z = eye[2] - m[14];
-        return x * x + y * y + z * z;
+    // Per-thread scratch; `previous` is the last transparent order, the next frame's
+    // nearly sorted starting point.
+    struct Scratch {
+        std::vector<float> distance;
+        std::vector<std::uint8_t> transparent; // 1 = deferred, 2 = already placed
+        std::vector<std::uint32_t> sorted, previous;
     };
+    thread_local Scratch scratch;
+    const auto count = frame.instances.size();
+    order.clear();
+    scratch.distance.resize(count);
+    scratch.transparent.assign(count, 0);
+    const auto& eye = frame.camera.view_position;
+    bool nan = false;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const auto& instance = frame.instances[i];
+        if (!source_deferred_transparent(frame.scene, instance)) {
+            order.push_back(i);
+            continue;
+        }
+        // 0x100535c0 stores float (camera - render origin)^2 at ENTITY+0x430.
+        const auto& m = instance.model_to_world;
+        const float x = eye[0] - m[12], y = eye[1] - m[13], z = eye[2] - m[14];
+        scratch.distance[i] = x * x + y * y + z * z;
+        scratch.transparent[i] = 1;
+        nan = nan || std::isnan(scratch.distance[i]);
+    }
+    const auto opaque = order.size();
+    auto& sorted = scratch.sorted;
+    sorted.clear();
     // ponytail: stable ties keep scene order; MSVC qsort tie order is not modelled.
-    std::stable_sort(order.begin() + static_cast<std::ptrdiff_t>(opaque), order.end(),
-        [&](std::uint32_t a, std::uint32_t b) { return distance(a) > distance(b); });
+    if (nan) {
+        for (std::uint32_t i = 0; i < count; ++i) if (scratch.transparent[i]) sorted.push_back(i);
+        std::stable_sort(sorted.begin(), sorted.end(),
+            [&](std::uint32_t a, std::uint32_t b) { return scratch.distance[a] > scratch.distance[b]; });
+        scratch.previous.clear();
+    } else {
+        // Far first, ties in scene order: without NaN keys a total order, so any sort
+        // gives exactly the stable sort by distance alone. Start from last frame's
+        // order (camera and entities move little per frame) and insertion-sort it.
+        const auto before = [&](std::uint32_t a, std::uint32_t b) {
+            const float da = scratch.distance[a], db = scratch.distance[b];
+            return da > db || (da == db && a < b);
+        };
+        for (const auto i : scratch.previous)
+            if (i < count && scratch.transparent[i] == 1) { sorted.push_back(i); scratch.transparent[i] = 2; }
+        for (std::uint32_t i = 0; i < count; ++i) if (scratch.transparent[i] == 1) sorted.push_back(i);
+        const std::size_t budget = 8 * sorted.size() + 64;
+        std::size_t moves = 0;
+        for (std::size_t k = 1; k < sorted.size() && moves <= budget; ++k) {
+            const auto value = sorted[k];
+            std::size_t j = k;
+            for (; j > 0 && before(value, sorted[j - 1]) && ++moves <= budget; --j) sorted[j] = sorted[j - 1];
+            sorted[j] = value;
+        }
+        if (moves > budget) std::sort(sorted.begin(), sorted.end(), before); // Far from last frame's order.
+        scratch.previous = sorted;
+    }
+    order.insert(order.end(), sorted.begin(), sorted.end());
     return opaque;
 }
 CameraState inspection_camera(const RenderScene& scene, int width, int height);
