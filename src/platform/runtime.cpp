@@ -4,6 +4,7 @@
 #include "core/game_session.hpp"
 #include "core/source_clock.hpp"
 #include "core/frame_interpolation.hpp"
+#include "core/effect_interpolation.hpp"
 #include "core/replay.hpp"
 #include "game/GameState.hpp"
 #include "game/ui/NativeUi.hpp"
@@ -211,6 +212,14 @@ struct SourceInput {
         keys = {};
         pad = {};
     }
+    // Whole wheel notches for the settings panel; touchpads accumulate fractions.
+    void scroll(float y) {
+        wheel_remainder += y;
+        const auto notches = static_cast<int>(wheel_remainder);
+        wheel_remainder -= static_cast<float>(notches);
+        menu.wheel += notches;
+    }
+    float wheel_remainder{};
 
     void key(SDL_Scancode code, bool down) {
         if (code > SDL_SCANCODE_UNKNOWN && code < SDL_SCANCODE_COUNT) keys[code] = down;
@@ -282,6 +291,7 @@ struct SourceInput {
         menu.escape_pressed = menu.escape_released = false;
         menu.up = menu.down = menu.page_left = menu.page_right = false;
         menu.key_pressed = 0;
+        menu.wheel = 0;
         if (std::exchange(pad_shift, false)) menu.shift = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
         held.key_esc_pressed = held.key_f1_pressed = false;
         held.mouse_force_x = {};
@@ -898,10 +908,12 @@ int run_runtime(Settings& settings) {
     configure_source_mouse();
     SourceClock source_clock(SDL_GetTicksNS());
     rendering::FrameInterpolator frame_interpolator;
+    rendering::EffectInterpolator effect_interpolator;
     std::optional<InputRecording> recording;
     if (game && !settings.record.empty()) recording.emplace(settings.record);
     Uint64 frame_interval = settings.frame_limit > 0 ?
         1'000'000'000ULL / static_cast<Uint64>(settings.frame_limit) : 0;
+    Uint64 frame_deadline = 0; // Absolute end of the current limited frame; 0 resynchronises.
 #if C4_ENABLE_VULKAN
     const std::filesystem::path no_capture;
 #endif
@@ -955,6 +967,8 @@ int run_runtime(Settings& settings) {
             next.source_profile = request->source_profile;
             next.source_cgm_explicit = request->source_cgm_explicit;
             next.source_stq_explicit = request->source_stq_explicit;
+            next.source_atq_explicit = request->source_atq_explicit;
+            next.source_mtq_explicit = request->source_mtq_explicit;
             copy_display_settings(next, *request);
             next.vsync = request->vsync;
             next.frame_limit = request->frame_limit;
@@ -1037,6 +1051,7 @@ int run_runtime(Settings& settings) {
         requested_vsync = settings.vsync;
         frame_interval = settings.frame_limit > 0
             ? 1'000'000'000ULL / static_cast<Uint64>(settings.frame_limit) : 0;
+        frame_deadline = 0;
         viewport_dirty = true;
         int width{}, height{};
         require_sdl(SDL_GetWindowSizeInPixels(window.get(), &width, &height), "Read applied source viewport");
@@ -1129,6 +1144,10 @@ int run_runtime(Settings& settings) {
                         event.motion.x, event.motion.y, source_input.menu.x, source_input.menu.y);
                 }
             }
+            break;
+        case SDL_EVENT_MOUSE_WHEEL:
+            if (game && event.wheel.windowID == window_id)
+                source_input.scroll(event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -event.wheel.y : event.wheel.y);
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
@@ -1370,6 +1389,8 @@ int run_runtime(Settings& settings) {
         }
         const Uint64 start = SDL_GetTicksNS();
         if (game && !source_frame_frozen) {
+            // Presentation-only HUD placement; follows live preset/layout changes.
+            game->ui().set_hud_edges(hud_edges_enabled(settings));
             // Presentation-only blend toward the latest tick; a finite stop draws that tick exactly.
             const bool interpolate = frame_interpolation_enabled(settings) && !source_target_reached;
             const auto source_frame = frame_interpolator.present(game->frame(pixel_width, pixel_height),
@@ -1381,6 +1402,10 @@ int run_runtime(Settings& settings) {
             snapshot.visuals = source_frame.visuals;
             snapshot.bloom = source_frame.bloom;
             snapshot.effects = source_frame.effects;
+            // Sprites follow the same sub-tick blend as instances and camera (presentation only).
+            if (source_frame.effects && frame_interpolator.stats().blended &&
+                rendering::quality::resolve_graphics(settings.graphics, {}).particle_smoothing)
+                snapshot.effects = &effect_interpolator.present(*source_frame.effects, frame_interpolator.stats().alpha);
             snapshot.gamma = source_frame.gamma;
             snapshot.source_lighting = source_frame.source_lighting;
             snapshot.source_effects_enabled = source_frame.source_effects_enabled;
@@ -1457,19 +1482,32 @@ int run_runtime(Settings& settings) {
         }
         if (settings.frames != 0 && rendered_frames == settings.frames) break;
         // This deadline limits presentation only; it is not a recovered game timestep.
+        // Absolute deadlines keep an even cadence for VRR displays: one slow frame does
+        // not delay every later frame, and a stall of a whole interval resynchronises.
+        if (frame_interval > 0) {
+            if (frame_deadline == 0 || start >= frame_deadline + frame_interval) frame_deadline = start;
+            frame_deadline += frame_interval;
+        }
         while (!quit && frame_interval > 0) {
-            const Uint64 elapsed = SDL_GetTicksNS() - start;
-            if (elapsed >= frame_interval) break;
-            const Uint64 remaining = frame_interval - elapsed;
+            const Uint64 now = SDL_GetTicksNS();
+            if (now >= frame_deadline) break;
+            const Uint64 remaining = frame_deadline - now;
             Uint64 wait_ns = std::min<Uint64>(100'000'000, remaining);
             if (game) {
-                const auto now = SDL_GetTicksNS();
                 advance_game(now);
                 if (quit || source_target_reached) break;
                 wait_ns = std::min(wait_ns, source_clock.next_tick_ns() > now
                                                 ? source_clock.next_tick_ns() - now : 0);
             }
-            const Sint32 timeout_ms = static_cast<Sint32>((wait_ns + 999'999) / 1'000'000);
+            if (wait_ns <= 2'000'000) {
+                // Event waits round to whole milliseconds; sleep the short gap precisely.
+                // A tick still due right after advance_game means a held clock: no busy spin.
+                SDL_DelayPrecise(wait_ns ? wait_ns : std::min<Uint64>(remaining, 250'000));
+                while (SDL_PollEvent(&event)) handle_event(event);
+                continue;
+            }
+            // Stop at least 1 ms early; the precise sleep above finishes the gap.
+            const Sint32 timeout_ms = static_cast<Sint32>((wait_ns - 1'000'000) / 1'000'000);
             if (SDL_WaitEventTimeout(&event, std::max<Sint32>(1, timeout_ms))) {
                 handle_event(event);
                 while (SDL_PollEvent(&event)) handle_event(event);

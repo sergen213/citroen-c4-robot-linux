@@ -92,6 +92,22 @@ layout(location = 12) out float vertexFog;
 layout(location = 13) out vec3 sunlessDiffuse;
 layout(location = 14) out vec3 sunlessSpecular;
 
+#ifdef C4_TEMPORAL
+// Scene raster only. previousViewProjection is last presented frame's unjittered
+// camera; jitter.xy is this frame's sub-pixel offset in OpenGL clip units, applied
+// only when jitter.z is set. previousModel[i-1] belongs to draw firstInstance i;
+// firstInstance 0 means the surface did not move.
+layout(set = 1, binding = 0, std140) uniform TemporalUniforms {
+    mat4 previousViewProjection;
+    vec4 jitter;
+} temporal;
+layout(set = 1, binding = 1, std430) readonly buffer PreviousModels { mat4 previousModel[]; } history;
+// Previous-frame vertex position: last pose of posed meshes, else the same vertex.
+layout(location = 6) in vec3 previousPosition;
+layout(location = 15) out vec4 currentClip;
+layout(location = 16) out vec4 previousClip;
+#endif
+
 void main() {
     uv1 = secondaryCoordinates;
     tangentView = vec3(0.0);
@@ -181,6 +197,12 @@ void main() {
     if (shadowPass) {
         gl_Position = shadow.matrices[draw.config.w] * world;
     }
+#ifdef C4_TEMPORAL
+    currentClip = frame.viewProjection * world;
+    previousClip = temporal.previousViewProjection *
+        (gl_InstanceIndex > 0 ? history.previousModel[gl_InstanceIndex - 1] : draw.model) * vec4(previousPosition, 1.0);
+    if (!shadowPass && temporal.jitter.z > 0.0) gl_Position.xy += temporal.jitter.xy * gl_Position.w;
+#endif
     // Shared cameras retain OpenGL's upward Y and [-w, w] depth range.
     gl_Position.y = -gl_Position.y;
     gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;

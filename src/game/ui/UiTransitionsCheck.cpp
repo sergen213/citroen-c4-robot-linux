@@ -2,6 +2,7 @@
 #include "GraphicsPanel.hpp"
 #include "SourceViewSprite.hpp"
 #include "NativeHud.hpp"
+#include "GraphicsPanelRows.hpp"
 
 // Keep this behavior executable effective in Release builds, too.
 #ifdef NDEBUG
@@ -122,7 +123,7 @@ void check_graphics_requests(c4::ui::GraphicsPanel& panel, c4::ui::Resources& re
     row(0, 1);
     row(0, 1);
     tab(Panel::Tab::Effects);
-    row(0, 1); // Disable reflections, retaining the Ultra quality base.
+    row(1, 1); // Disable reflections (row 0 is the "Ray tracing" title), retaining the Ultra quality base.
     apply();
     const auto custom = panel.take_request();
     assert(custom && custom->settings.renderer == "vulkan" && custom->settings.rt_effects == 6);
@@ -131,12 +132,257 @@ void check_graphics_requests(c4::ui::GraphicsPanel& panel, c4::ui::Resources& re
     preserved(custom->settings);
     assert(!panel.take_request());
 
+    // EFFECTS scrolls: more rows than fit, focus follows the keyboard, titles are skipped,
+    // the wheel scrolls, clicks map through the scroll offset, and Turkish draws the same list.
+    for (const char* language : {"en", "tr"}) {
+        auto scrolled = active;
+        scrolled.language = language;
+        configure(scrolled);
+        panel.open();
+        tab(Panel::Tab::Effects);
+        const int tabs = static_cast<int>(Panel::tab_count);
+        const auto rows = panel.row_count();
+        assert(rows > Panel::visible_rows && panel.scroll_offset() == 0);
+        panel.input({.down = true});
+        assert(panel.focus() == tabs + 1); // Below the tab bar, past the "Ray tracing" title.
+        unsigned steps = 1;
+        while (panel.focus() < tabs + static_cast<int>(rows) - 1) {
+            const int before = panel.focus();
+            panel.input({.down = true});
+            assert(panel.focus() > before && panel.focus() < tabs + static_cast<int>(rows));
+            const auto focused = static_cast<unsigned>(panel.focus() - tabs);
+            assert(focused >= panel.scroll_offset() && focused < panel.scroll_offset() + Panel::visible_rows);
+            ++steps;
+        }
+        assert(steps < rows); // At least the "Original selectors" title was skipped.
+        assert(panel.scroll_offset() == rows - Panel::visible_rows);
+        drawn.clear();
+        panel.draw(painter);
+        assert(!drawn.empty());
+        panel.input({.down = true}); // Last row -> Apply button; the list stays where it is.
+        assert(panel.focus() == tabs + static_cast<int>(rows) && panel.scroll_offset() == rows - Panel::visible_rows);
+        panel.input({.wheel = 100});
+        assert(panel.scroll_offset() == 0);
+        panel.input({.wheel = -1});
+        assert(panel.scroll_offset() == 3);
+        row(0, 1); // Visible row 0 is list row 3 (RT global illumination) after scrolling.
+        assert(panel.focus() == tabs + 3 && panel.scroll_offset() == 3);
+        panel.input({.up = true}); // Focus moves above the view: the list follows.
+        assert(panel.focus() == tabs + 2 && panel.scroll_offset() == 2);
+        panel.input({.wheel = -100});
+        assert(panel.scroll_offset() == rows - Panel::visible_rows);
+        panel.input({.up = true}); // Keyboard focus above the view scrolls it back into sight.
+        assert(panel.focus() == tabs + 1 && panel.scroll_offset() == 0); // Its title stays visible with it.
+        tab(Panel::Tab::Graphics); // Every tab starts at the top.
+        assert(panel.scroll_offset() == 0);
+        panel.input({.escape_pressed = true});
+        assert(!panel.is_open() && !panel.take_request());
+    }
+
+    // Particle rows (Effects > Particles): Soft particles Preset -> Off reaches Apply as an
+    // override; Particle smoothing follows the Motion smoothing state.
+    {
+        const auto find_row = [&](std::string_view label) {
+            for (unsigned i = 0; i < panel.row_count(); ++i) if (panel.row_label(i) == label) return static_cast<int>(i);
+            return -1;
+        };
+        const auto focus_row = [&](int index) {
+            const int target = static_cast<int>(Panel::tab_count) + index;
+            panel.input({.down = true});
+            while (panel.focus() < target) panel.input({.down = true});
+            assert(panel.focus() == target);
+        };
+        auto smoothing_off = active;
+        smoothing_off.frame_interpolation = c4::FrameInterpolation::Off;
+        configure(smoothing_off);
+        panel.open();
+        tab(Panel::Tab::Effects);
+        const int soft = find_row("Soft particles"), smooth = find_row("Particle smoothing");
+        assert(soft > 0 && smooth > soft && find_row("Particle glow") > soft && find_row("Particles") == soft - 1);
+        assert(!panel.row_enabled(static_cast<unsigned>(smooth))); // Needs Motion smoothing.
+        focus_row(soft);
+        panel.input({.right = true});
+        apply();
+        const auto hard = panel.take_request();
+        assert(hard && hard->settings.graphics.soft_particles == false);
+        assert(!hard->settings.graphics.particle_glow && !hard->settings.graphics.particle_smoothing);
+        configure(active); // Auto motion smoothing on Original is off: the row stays disabled.
+        panel.open();
+        tab(Panel::Tab::Effects);
+        assert(!panel.row_enabled(static_cast<unsigned>(find_row("Particle smoothing"))));
+        tab(Panel::Tab::Display); // The panel owns live fields: switch Motion smoothing to On there.
+        for (int step = 0; step < 3; ++step) { // Auto -> Off -> On (drafts may start anywhere).
+            row(5, 1);
+            if (panel.take_live_request()->frame_interpolation == c4::FrameInterpolation::On) break;
+        }
+        tab(Panel::Tab::Effects);
+        assert(panel.row_enabled(static_cast<unsigned>(find_row("Particle smoothing"))));
+        tab(Panel::Tab::Display);
+        row(5, 1); // On -> Auto, so later checks start from the default again.
+        assert(panel.take_live_request()->frame_interpolation == c4::FrameInterpolation::Auto);
+        panel.input({.escape_pressed = true});
+        assert(!panel.is_open());
+        // Material rows refine PBR: disabled while the draft has PBR off (Original fixture).
+        configure(active);
+        panel.open();
+        tab(Panel::Tab::Effects);
+        const int fresnel = find_row("Fresnel reflections");
+        assert(fresnel > 0 && find_row("Specular anti-aliasing") == fresnel + 1 &&
+               find_row("Materials") == fresnel - 1);
+        assert(!panel.row_enabled(static_cast<unsigned>(fresnel)));
+        panel.input({.escape_pressed = true});
+        auto pbr_on = active;
+        pbr_on.graphics.pbr = true;
+        configure(pbr_on);
+        panel.open();
+        tab(Panel::Tab::Effects);
+        assert(panel.row_enabled(static_cast<unsigned>(fresnel)));
+        focus_row(fresnel);
+        panel.input({.right = true});
+        apply();
+        const auto coat = panel.take_request();
+        assert(coat && coat->settings.graphics.fresnel_reflections.has_value() &&
+               !coat->settings.graphics.specular_aa);
+        if (panel.is_open()) panel.input({.escape_pressed = true});
+        assert(!panel.is_open());
+    }
+
     configure(custom->settings); // Same-backend fixture now authoritatively reports no supported RT.
     panel.open();
     apply();
     assert(!panel.take_request() && panel.is_open());
     panel.input({.escape_pressed = true});
     assert(!panel.is_open() && !panel.take_request());
+
+    {
+        // Post & Display rows: sharpening steps Preset -> Off -> 20..100% -> Preset, depth of
+        // field greys out without the capability, and the HUD layout is a live three-way choice.
+        std::vector<c4::ui::panel_rows::Row> rows;
+        c4::ui::panel_rows::post_display(rows);
+        assert(rows.size() == 6 && rows[5].live);
+        for (std::size_t i = 0; i < 5; ++i) assert(!rows[i].live);
+        c4::Settings draft = active;
+        draft.graphics.preset = quality::Preset::Enhanced;
+        quality::GraphicsCapabilities display_caps;
+        display_caps.sharpen = true;
+        const auto preset = quality::resolve_graphics(draft.graphics, display_caps);
+        const auto effective = quality::resolve_graphics(active.graphics, display_caps);
+        const c4::ui::panel_rows::Context context{draft, active, display_caps, effective, preset};
+        assert(rows[0].value(context) == "Preset: 40%" && rows[0].applied(context) == "Off");
+        const std::array<unsigned, 6> steps{0, 20, 40, 60, 80, 100};
+        for (const unsigned step : steps) {
+            rows[0].change(draft, context, 1);
+            assert(draft.graphics.sharpen == step);
+        }
+        rows[0].change(draft, context, 1);
+        assert(!draft.graphics.sharpen);
+        rows[0].change(draft, context, -1);
+        assert(draft.graphics.sharpen == 100u && rows[0].value(context) == "100%");
+        // Without the capabilities TAA, render scale, motion blur and DOF grey out.
+        for (std::size_t i = 1; i <= 4; ++i) assert(!rows[i].enabled(context));
+        assert(rows[0].enabled(context));
+        const std::array<unsigned, 5> scales{100, 85, 75, 67, 50};
+        for (const unsigned step : scales) {
+            rows[2].change(draft, context, 1);
+            assert(draft.graphics.render_scale == step);
+        }
+        rows[2].change(draft, context, 1);
+        assert(!draft.graphics.render_scale && rows[2].value(context) == "Preset: 100%");
+        assert(rows[5].value(context) == "Auto: Screen edges" && rows[5].applied(context) == "Centered");
+        rows[5].change(draft, context, 1);
+        assert(draft.hud_layout == c4::HudLayout::Centered);
+        rows[5].change(draft, context, 1);
+        assert(draft.hud_layout == c4::HudLayout::Edges && rows[5].value(context) == "Screen edges");
+        rows[5].change(draft, context, 1);
+        assert(draft.hud_layout == c4::HudLayout::Auto);
+        rows[5].change(draft, context, -1);
+        assert(draft.hud_layout == c4::HudLayout::Edges);
+    }
+
+    {
+        // Water & Sky rows: three Apply-time toggles inheriting the preset (Enhanced on,
+        // Original off); HDR sky greys out and never turns on without internal HDR.
+        std::vector<c4::ui::panel_rows::Row> rows;
+        c4::ui::panel_rows::water_sky(rows);
+        assert(rows.size() == 3 && !rows[0].live && !rows[1].live && !rows[2].live);
+        assert(rows[0].label.en == std::string_view("Enhanced water") && rows[1].label.en == std::string_view("Atmosphere"));
+        c4::Settings draft = active;
+        draft.graphics.preset = quality::Preset::Enhanced;
+        quality::GraphicsCapabilities sky_caps;
+        sky_caps.internal_hdr = true;
+        const auto preset = quality::resolve_graphics(draft.graphics, sky_caps);
+        const auto effective = quality::resolve_graphics(active.graphics, sky_caps);
+        c4::ui::panel_rows::Context context{draft, active, sky_caps, effective, preset};
+        for (const auto& row : rows) assert(row.value(context) == "Preset: On" && row.applied(context) == "Off");
+        assert(rows[2].enabled(context));
+        for (int step = 0; step < 2 && draft.graphics.enhanced_water != false; ++step) rows[0].change(draft, context, 1);
+        assert(draft.graphics.enhanced_water == false && rows[0].value(context) == "Off");
+        assert(!draft.graphics.atmosphere && !draft.graphics.hdr_sky);
+        assert(quality::requested_profile(draft.graphics) == quality::Preset::Custom);
+        quality::GraphicsCapabilities ldr_caps;
+        const c4::ui::panel_rows::Context ldr{draft, active, ldr_caps, effective, preset};
+        assert(!rows[2].enabled(ldr));
+        for (int step = 0; step < 4; ++step) {
+            rows[2].change(draft, ldr, 1);
+            assert(draft.graphics.hdr_sky != true);
+        }
+    }
+
+    {
+        // Textures row: greyed without a pack; Auto follows the preset (Original off) and
+        // cycles Auto -> Off -> On -> Auto as a live, immediately saved setting.
+        ::unsetenv("C4_WORLD_TEXTURE_PACK");
+        std::vector<c4::ui::panel_rows::Row> rows;
+        c4::ui::panel_rows::textures(rows);
+        assert(rows.size() == 1 && rows[0].live);
+        c4::Settings draft = active;
+        quality::GraphicsCapabilities texture_caps;
+        const auto preset = quality::resolve_graphics(draft.graphics, texture_caps);
+        const auto effective = quality::resolve_graphics(active.graphics, texture_caps);
+        const c4::ui::panel_rows::Context context{draft, active, texture_caps, effective, preset};
+        assert(!rows[0].enabled(context) && rows[0].applied(context) == "Off");
+        draft.world_texture_pack = "/packs/c4 world";
+        draft.graphics.preset = quality::Preset::Original;
+        assert(rows[0].enabled(context) && rows[0].value(context) == "Auto (Off)");
+        draft.graphics.preset = quality::Preset::Enhanced;
+        assert(rows[0].value(context) == "Auto (On)");
+        rows[0].change(draft, context, 1);
+        assert(draft.world_texture_pack_enabled == c4::WorldTexturePackMode::Off && rows[0].value(context) == "Off");
+        rows[0].change(draft, context, 1);
+        assert(draft.world_texture_pack_enabled == c4::WorldTexturePackMode::On && rows[0].value(context) == "On");
+        rows[0].change(draft, context, 1);
+        assert(draft.world_texture_pack_enabled == c4::WorldTexturePackMode::Auto);
+        rows[0].change(draft, context, -1);
+        assert(draft.world_texture_pack_enabled == c4::WorldTexturePackMode::On);
+        auto turkish_context = context;
+        turkish_context.turkish = true;
+        draft.world_texture_pack_enabled = c4::WorldTexturePackMode::Auto;
+        assert(rows[0].value(turkish_context).starts_with("Otomatik ("));
+    }
+
+    // Texture tier rows show what the preset really selects: Enhanced infers ATQ2/MTQ2,
+    // Original keeps 0, and an explicit 0 stays a plain explicit 0.
+    for (const auto& [preset, expected] : {std::pair{quality::Preset::Original, "Preset: 0"},
+                                           std::pair{quality::Preset::Enhanced, "Preset: 2"}}) {
+        for (const bool explicit_zero : {false, true}) {
+            auto tiers = active;
+            tiers.graphics.preset = preset;
+            tiers.source_atq_explicit = tiers.source_mtq_explicit = explicit_zero;
+            configure(tiers);
+            panel.open();
+            tab(Panel::Tab::Effects);
+            unsigned found = 0;
+            for (unsigned i = 0; i < panel.row_count(); ++i) {
+                const auto label = panel.row_label(i);
+                if (label != "Original ATQ textures" && label != "Original MTQ textures") continue;
+                assert(panel.row_value(i) == (explicit_zero ? std::string_view("0") : std::string_view(expected)));
+                ++found;
+            }
+            assert(found == 2);
+            panel.input({.escape_pressed = true});
+            assert(!panel.is_open() && !panel.take_request());
+        }
+    }
 
     // Motion smoothing is a live display-only setting: Auto -> Off -> On without Apply.
     configure(active);
@@ -529,6 +775,18 @@ void check_authentic_tiers(const std::filesystem::path& root) {
             }
         }
         assert(digital_glyphs == 2); // Actual selected sheets, speed 0 and neutral N.
+        // Enhanced edge anchoring: side elements anchor toward their own window edge,
+        // the speedometer readout to the right, and the painter never leaks an anchor
+        // into later (menu) quads.
+        assert(painter.anchor == 0);
+        unsigned left_anchored = 0, right_anchored = 0;
+        for (const auto& quad : quads) {
+            const float center = quad.rect[0] + quad.rect[2] * .5f;
+            if (quad.anchor < 0) { ++left_anchored; assert(center < resources.canvas_width() * .5f); }
+            if (quad.anchor > 0) { ++right_anchored; assert(center > resources.canvas_width() * .5f); }
+            if (quad.image_index == digital_font) assert(quad.anchor == 1);
+        }
+        assert(right_anchored > digital_glyphs && left_anchored > 0);
         const auto& hud_panels = hud.source_panels();
         assert(hud_panels[0].x == v(widths[tier]-1) && hud_panels[0].y == v(heights[tier]-1));
         assert(hud_panels[0].sx == -v(resources.scale_x()) && hud_panels[0].sy == -v(resources.scale_y()));
@@ -570,6 +828,53 @@ void check_authentic_tiers(const std::filesystem::path& root) {
     assert(Resources(root,std::nullopt,1023,768).tier() == 1);
     assert(Resources(root,std::nullopt,1280,1023).tier() == 2);
 }
+// Lighting rows: preset inheritance, Off/On overrides and greying without a shadow pipeline.
+void check_lighting_rows() {
+    namespace rows = c4::ui::panel_rows;
+    namespace quality = c4::rendering::quality;
+    std::vector<rows::Row> lighting;
+    rows::lighting(lighting);
+    assert(lighting.size() == 2);
+    c4::Settings draft, active;
+    draft.graphics.preset = quality::Preset::Enhanced;
+    quality::GraphicsCapabilities caps;
+    caps.max_shadow_cascades = 4; caps.max_shadow_size = 2048; caps.internal_hdr = true;
+    const auto preset = quality::resolve_graphics(draft.graphics, caps);
+    auto effective = preset;
+    effective.vehicle_shadows = false;
+    for (const bool turkish : {false, true}) {
+        const rows::Context context{draft, active, caps, effective, preset, false, turkish};
+        for (const auto& row : lighting) {
+            assert(!row.label.en.empty() && !row.label.tr.empty() && !row.help.en.empty() && !row.help.tr.empty());
+            assert(row.value(context) == context.inherited(context.on_off(true)));
+            assert(!row.enabled || row.enabled(context));
+        }
+        assert(lighting[0].applied(context) == context.on_off(false));
+        assert(lighting[1].applied(context) == context.on_off(true));
+    }
+    const rows::Context context{draft, active, caps, effective, preset, false, false};
+    auto edited = draft;
+    lighting[0].change(edited, context, 1); // Preset -> Off -> On -> Preset.
+    assert(edited.graphics.vehicle_shadows == false);
+    lighting[0].change(edited, context, 1);
+    assert(edited.graphics.vehicle_shadows == true);
+    lighting[0].change(edited, context, 1);
+    assert(!edited.graphics.vehicle_shadows);
+    lighting[1].change(edited, context, -1);
+    assert(edited.graphics.soft_shadows == true && !edited.graphics.vehicle_shadows);
+    // Without shadow maps the vehicle row greys and On is skipped; soft shadows stay selectable.
+    auto none = caps;
+    none.max_shadow_cascades = none.max_shadow_size = 0;
+    const rows::Context limited{draft, active, none, effective, preset, false, false};
+    assert(lighting[0].enabled && !lighting[0].enabled(limited) && !lighting[0].disabled.en.empty());
+    edited = draft;
+    lighting[0].change(edited, limited, 1);
+    assert(edited.graphics.vehicle_shadows == false);
+    lighting[0].change(edited, limited, 1);
+    assert(!edited.graphics.vehicle_shadows);
+    const rows::Context switching{draft, active, none, effective, preset, true, false};
+    assert(lighting[0].enabled(switching));
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -578,6 +883,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     try {
+        check_lighting_rows();
         TemporaryDirectory temporary;
         Environment state_home("XDG_STATE_HOME", temporary.path);
         Environment data_home("XDG_DATA_HOME", temporary.path);

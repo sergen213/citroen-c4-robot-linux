@@ -41,6 +41,7 @@ struct MenuInput {
     // switching, and the HID scancode of a newly pressed key for rebinding capture.
     bool up{}, down{}, page_left{}, page_right{};
     std::uint16_t key_pressed{};
+    int wheel{}; // Settings panel list scroll: mouse wheel notches, positive scrolls up.
 };
 
 enum class UiPass { BeforeWorld, AfterWorld };
@@ -69,6 +70,9 @@ struct Quad {
     bool filtered{true}; // source FILTER panels; bitmap TEXT defaults to nearest
     int layer{10};
     std::uint32_t source_order{}; // Equal source layers insert newer declarations first; 0 is unranked.
+    // Enhanced HUD edge anchoring: -1 left edge, +1 right edge, 0 stays in the fitted canvas.
+    // Applied only when UiFrame::anchor_edges is set; Original keeps the 4:3 pillarbox.
+    std::int8_t anchor{};
 };
 
 // Original camera-relative view entities, not world/RT geometry.
@@ -91,6 +95,7 @@ struct OverlayMesh {
     float color_multiplier{1}; // Recovered fixed-function texture COLOROP.
     std::uint32_t source_order{};
     bool source_effects_enabled{}; // Explicit private VIEW eligibility, not world/material shader state.
+    std::int8_t anchor{}; // Same contract as Quad::anchor.
 };
 
 struct UiFrame {
@@ -103,11 +108,17 @@ struct UiFrame {
     bool draw_world{true}; // Original blank menu/loading world, not an invented track preview.
     std::span<const OverlayMesh> prepared_meshes; // All selected assets, even when source visibility is off.
     std::span<const assets::GpuImage* const> gpu_images; // Aligned with images; null selects live/generated RGBA.
+    bool anchor_edges{}; // Enhanced: shift anchored HUD elements out to the window edges.
 };
 
 struct Viewport {
     float x{}, y{}, width{}, height{}, scale{};
     static Viewport fit(int width, int height, float canvas_width, float canvas_height) noexcept;
+    // Window-pixel shift that moves an anchored element from the fitted canvas edge
+    // to the window edge; zero when disabled, unanchored, or the window is not wider.
+    float anchor_shift(std::int8_t anchor, bool enabled) const noexcept {
+        return enabled ? static_cast<float>(anchor) * x : 0.0f;
+    }
     bool map(float window_x, float window_y, float& canvas_x, float& canvas_y) const noexcept;
 };
 
@@ -134,6 +145,8 @@ public:
     // Rebuild final overlays after UI2 without ticking logic or issuing callback effects.
     void compose(const game::SharedState& state);
     const UiFrame& frame() const noexcept;
+    // Enhanced HUD edge anchoring for wide windows (UiFrame::anchor_edges).
+    void set_hud_edges(bool enabled) noexcept;
     const UiSettings& settings() const noexcept;
     void set_selected_ghost(int choice);
     void configure_graphics(const Settings& active,

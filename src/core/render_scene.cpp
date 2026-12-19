@@ -3,6 +3,7 @@
 #include "game/ui/NativeUi.hpp"
 #include "game/ui/SourceViewSprite.hpp"
 #include "rendering/MaterialEvents.hpp"
+#include "world_texture_pack.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -71,6 +72,9 @@ std::uint32_t add_texture(RenderScene& scene, assets::GpuImage gpu, std::string 
     metadata.source_alpha_flag = gpu.source_alpha_flag;
     const auto index = static_cast<std::uint32_t>(scene.textures.size());
     scene.textures.push_back(std::move(metadata));
+    if (scene.world_textures)
+        scene.world_textures->process(gpu, source,
+            scene.gpu_runtime_context ? scene.gpu_runtime_context->maximum_dimension : 0);
     scene.gpu_textures.push_back(std::move(gpu));
     scene.texture_sources.push_back(std::move(source));
     return index;
@@ -171,9 +175,13 @@ void include_bounds(RenderScene& scene, const Instance& instance, bool count_geo
 struct Loader {
     RenderScene scene;
     const Settings& settings;
-    explicit Loader(const Settings& value) : settings(value) { scene.source_profile = effective_source_profile(value); }
+    explicit Loader(const Settings& value) : settings(value) {
+        scene.source_profile = effective_source_profile(value);
+        scene.world_textures = WorldTextures::create(value);
+    }
     Loader(const Settings& value, assets::WorldScene world) : settings(value) {
         scene.source_profile = world.source_profile;
+        scene.world_textures = WorldTextures::create(value);
         scene.world.emplace(std::move(world));
     }
     Loader(const Settings& value, const assets::GpuImageRuntimeContext& context) : Loader(value) {
@@ -245,6 +253,8 @@ struct Loader {
         for (std::size_t slot = 1; slot < std::min<std::size_t>(group.skins.size(), 4); ++slot)
             instance.material_state.entity_skins[slot] = skin_texture(group.skins[slot],
                 resources.at(slot), source + "#skin=" + std::to_string(slot));
+        // The group's skin list is complete: 0x1004eb30 leaves entSkin2..4 zero past it.
+        instance.material_state.entity_skins_known_mask = 0xeu;
     }
 
     void finish_material(Instance& instance, std::string_view assigned_material, float alpha_percent) {
@@ -508,10 +518,23 @@ struct Loader {
                         material_skins[slot] = cache_source_texture(scene, model.material_skin_resources[slot],
                             (model.material_skin_cube_mask & (1u << slot)) != 0,
                             assets::GpuImageUploadOptions{false, 16, 32, scene.gpu_runtime_context});
+                const auto& skin_model = model.morphed_model ? model.morphed_model : model.model;
                 for (auto& instance : *batches) {
                     if (technique) instance.material_state.technique = *technique;
                     instance.material_state.material_skins = material_skins;
                     instance.material_state.material_skins_known_mask = model.material_skins_known_mask;
+                    // 0x1004eb30: FX entSkin1 is the entity's current MDL skin (index 0 for a
+                    // fresh WMB entity), also for a skinless (-1) triangle batch.
+                    if (instance.material_state.technique == MaterialTechnique::FixedFunction ||
+                        instance.texture_index || instance.source_skin || !instance.source_group ||
+                        !skin_model || *instance.source_group >= skin_model->groups.size()) continue;
+                    const auto g = *instance.source_group;
+                    const auto& group = skin_model->groups[g];
+                    if (group.skins.empty()) continue;
+                    instance.material_state.effect_entity_skin1 = skin_texture(group.skins.front(),
+                        model.skin_resources.at(g).at(0),
+                        (model.morphed_model ? model.morphed_resource : model.resource).string()
+                            + "#group=" + std::to_string(g) + ":" + group.name + "#skin=0");
                 }
             }
             if (!entity.native_prepared_inactive && !(flags & invisible)) ++scene.counts.world_instances;
@@ -655,6 +678,7 @@ void prepare_source_sky(RenderScene& scene, const std::filesystem::path& resourc
     if (options.runtime) options.runtime->bitmap_flags |= 0x40000; // Recovered MIP_SPRITES=2: four upload levels.
     auto images = assets::gpu_sky_faces_from_image(strip, options);
     SourceSkyBinding sky;
+    sky.colours = rendering::quality::sky_colours_from_strip(strip.width, strip.height, strip.rgba);
     sky.resource = resource.string();
     sky.first_face_width = strip.width / 6;
     sky.first_face_height = strip.height;

@@ -304,6 +304,89 @@ The game logic runs at 32 ticks per second. With interpolation on, each presente
 `auto` (the default) is off for the Original preset and on for Enhanced, Ultra and Custom. `off` shows each tick as it is. The same choice is the "Motion smoothing" row on the Display tab.
 Details and measurements: [docs/physics.md](docs/physics.md#frame-interpolation-optional-015).
 
+### Sharpening, depth of field and wide-screen HUD (0.1.5)
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app --quality enhanced --sharpen 60 --dof on --hud-layout edges
+```
+
+- `--sharpen 0..100` — contrast-adaptive sharpening after anti-aliasing. Enhanced and Ultra use 40, Original and Custom use 0 (off). Costs about 0.11 ms per frame at 3840×2160 on Vulkan.
+- `--dof on|off` — far-field depth of field: your car and the road ahead stay sharp, distant scenery softens. Off by default in every preset. About 0.57 ms at 3840×2160 on Vulkan.
+- `--hud-layout auto|centered|edges` — on screens wider than 4:3 the original HUD sits in the middle 4:3 area. `edges` moves the timers to the top corners and the speedometer to the bottom-right corner of the window. `auto` keeps the original placement for the Original preset and uses `edges` otherwise. The world view is always widened (Hor+) without stretching.
+
+All three are rows of the Effects tab ("Post & Display"). Sharpening and depth of field need **Apply**; the HUD layout changes at once. Both filters work on OpenGL and Vulkan.
+
+### Temporal anti-aliasing, render scale and motion blur (Vulkan, 0.1.5)
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app --quality enhanced --render-scale 67 --motion-blur on
+```
+
+- `--taa on|off` — temporal anti-aliasing. Every object (cars, robot limbs, scenery) writes its own motion per pixel, so edges and thin cables stay smooth without smearing moving things. Enhanced and Ultra use it instead of MSAA/FXAA unless you set `--msaa`/`--post-aa` yourself. Original never jitters or writes motion.
+- `--render-scale 50..100` — draws the 3D scene at that percentage of the window size and lets TAA rebuild the full image (100 = off). It works together with `--rt-resolution-scale`.
+- `--motion-blur on|off` — blurs moving scenery along its motion; your own car stays sharp. Off by default.
+- The same motion vectors also feed the ray-tracing denoiser, so moving cars keep their denoised history instead of flickering.
+- OpenGL has no motion vectors: these rows are greyed out there with the reason.
+
+Enhanced and Ultra now default to `--tone-map neutral`: every on-screen colour stays exactly as the original sepia grade shows it, and only highlights brighter than the screen can show are rolled off. `reinhard` and `aces` remain as filmic alternatives (they look cooler and greyer than the original).
+The frame limiter now keeps an even frame cadence (fixed deadlines, sub-millisecond final wait), which suits variable-refresh displays; it still only limits drawing, never game timing.
+
+### Particle effects (0.1.5)
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app --quality enhanced --soft-particles on --particle-glow on --particle-smoothing on
+```
+
+- `--soft-particles on|off`: dust, smoke and spark sprites fade out where they touch the road, walls or the car, instead of cutting a hard line. Costs under 0.1 ms per frame on Vulkan and about 0.5 ms on OpenGL at 3840×2160 (OpenGL copies the depth buffer once per frame).
+- `--particle-glow on|off`: the hot centres of sparks and nitro flames burn brighter in internal HDR, so bloom picks them up. Needs internal HDR. The cost is too small to measure.
+- `--particle-smoothing on|off`: sprites move smoothly between the 32 Hz game ticks, together with Motion smoothing (Display tab). If Motion smoothing is off, this setting does nothing.
+
+Enhanced and Ultra turn all three on. Original and Custom leave them off. All three work on OpenGL and Vulkan, are rows of the Effects tab ("Particles") and need **Apply**. They only change how the particles are drawn. The game's own particle logic, counts and randomness stay exactly as in the original.
+
+### Vehicle and soft shadows (0.1.5)
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app --quality enhanced --vehicle-shadows on --soft-shadows on
+```
+
+- `--vehicle-shadows on|off`: the car and the robot (and the ghost) cast a real sun shadow on the road, the kerbs and on themselves, for example the antenna on the roof. The world keeps its original shadow textures (STQ). One 2048×2048 sun map follows the car, so the shadow stays sharp at any speed. With ray-traced shadows on (Ultra), the ray tracer draws these shadows instead. With `--source-stq 0` the older full-world shadow cascades already include the car.
+- `--soft-shadows on|off`: sun shadow edges stay sharp where the object touches the ground and widen with distance, like real sunlight under the game's cloudy sky (PCSS). Applies to the vehicle shadow and to the `--source-stq 0` cascades.
+
+Enhanced and Ultra turn both on. Original and Custom leave them off. Both work on OpenGL and Vulkan, are rows of the Effects tab ("Lighting") and need **Apply**. On OpenGL the vehicle map uses the raster shadow size (1024 for Low, 2048 for High). Measured at 3840×2160 Vulkan Enhanced on an RX 7900 XTX with the host under load: vehicle shadows cost about 0.07 ms per frame (0.03 ms shadow pass), soft shadows about 0.09 ms more. With both off the frame is byte-identical to a build without them, and the Original preset never uses either.
+
+### Ray-tracing resolution and ray budget (Vulkan)
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app --quality ultra --rt-resolution-scale 75 --rt-ray-budget 4
+```
+
+- `--rt-resolution-scale 100|75|50`: traces rays at that percent of the output resolution. Each frame samples a different point of every traced texel, and an edge-aware (joint-bilateral) pass upsamples the result into the denoiser. Default 100.
+- `--rt-ray-budget 1..8`: rays per pixel, shared by the enabled effects. Shadows get half, reflections and indirect light a quarter each, and every enabled effect keeps at least one ray. With all three effects on, 3 is the effective minimum. Omitted: 8 in Ultra with all three effects (2 reflection, 4 shadow, 2 indirect), otherwise one ray per effect.
+
+Ultra's defaults (100 %, 8 rays) are unchanged. Both options are rows in the Effects tab under "Ray tracing", need **Apply**, and are written to `runtime.conf` only when set. Measured at 3840×2160 Ultra on an RX 7900 XTX, with the host under load (load average 7–15):
+
+| setting | FPS | RT trace ms |
+|---|---|---|
+| 100 %, 8 rays (Ultra default) | 13.1 | 50.0 |
+| 75 %, 8 rays | 19.1 | 28.4 (+0.48 upsample) |
+| 50 %, 8 rays | 27.6 | 13.0 (+0.45 upsample) |
+| 100 %, 4 rays | 20.8 | 25.1 |
+| 100 %, 2 → 3 rays | 21.6 | 23.9 |
+
+Lower settings look noisier on glossy surfaces such as the car's rear window, with coarser grain at 50 %. Matte surfaces barely change.
+
+### Water, atmosphere and HDR sky (0.1.5)
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app --quality enhanced --enhanced-water on --atmosphere on --hdr-sky on
+```
+
+- `--enhanced-water on|off` — the Bosphorus reflects the sky more at low viewing angles (Fresnel), ripples using its own original wave texture at two scales, and shows a sun glint. Rays that would hit the far shore fade to the water's own colour instead of the sky. With Vulkan RT reflections on (Ultra), the traced reflection replaces the sky estimate.
+- `--atmosphere on|off` — distant hills, the city and the far bridge fade slightly toward the sky's own horizon colour (about 9 % at 100,000 units, 16 % at 200,000), thinner higher up. The colour is measured from the original sky texture when the level loads.
+- `--hdr-sky on|off` — bright clouds in the original sky become real highlights for bloom and tone mapping. Needs internal HDR.
+
+Enhanced and Ultra turn all three on; Original and Custom leave them off. All three are rows of the Effects tab ("Water & Sky"), need **Apply**, work on OpenGL and Vulkan, and are written to `runtime.conf` only when set. They use only the original textures: no new objects or colours. Together they cost about 0.007 ms of Vulkan raster time at 3840×2160 (1.912 → 1.919 ms, RX 7900 XTX, two interleaved runs each); average FPS did not change beyond run-to-run noise on either backend. Original output is byte-identical with or without this code.
+
 ### Enhanced UI pack (opt-in, 0.1.5)
 
 The Enhanced UI pack replaces original menu and HUD images with 4× restorations. The project does **not** ship one: you build it from your own game files with the scripts in `tools/ui_pack/` (steps are in the header of `tools/ui_pack/ui_pack.py`).
@@ -315,6 +398,18 @@ C4_UI_PACK=/path/to/pack ./build/citroen-c4-robot --game-dir work/original/app
 You can also set `ui_pack` in `runtime.conf` or use the Interface tab. `C4_UI_PACK` wins over both.
 The folder must contain `manifest.json`. An image is replaced only when the SHA-256 of your original image matches the manifest; otherwise the original is kept and a log line says why. Only the GPU texture changes: sizes, hit boxes and layout stay original.
 Verified on OpenGL at 3840×2160. Not run on Vulkan yet.
+
+### High-resolution original textures and the Enhanced world texture pack
+
+The original game ships its own high-resolution texture tiers. Enhanced and Ultra use them by default (`source_atq 2`, `source_mtq 2`): car and robot paint, buildings and roads load at up to 4× the original release size. Original and Custom keep tier 0. A value you set yourself always wins, including 0. As in the original game, MTQ 2 also doubles the particle budget, so effect randomness changes. Driving does not.
+
+The optional world texture pack adds AI-restored versions of textures that stay low-resolution even at tier 2 (signs, tyres, headlights, bark, ground and trees). The project does **not** ship one: you build it from your own game files with `tools/world_pack/world_pack.py` (steps are in its header).
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app --quality enhanced --world-texture-pack /path/to/pack
+```
+
+You can also set `world_texture_pack "DIR"` in `runtime.conf`; `C4_WORLD_TEXTURE_PACK` replaces the folder. `world_texture_pack_enabled` (`auto`, `off` or `on`; also the "Enhanced world textures" row on the Effects tab) decides whether it is used: `auto` is off for the Original preset. A texture is replaced only when the SHA-256 of the texture you actually loaded matches the manifest. Sizes, UVs and alpha behave as in the original texture.
 
 ### Headless runs, self-test, record and replay (0.1.5)
 

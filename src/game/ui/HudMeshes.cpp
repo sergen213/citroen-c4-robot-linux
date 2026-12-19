@@ -83,6 +83,7 @@ void HudMeshes::initialize() {
     fill.image_index = fill_image_;
     fill.layer = 1;
     fill.source_order = source_ui_order(1, 80);
+    fill.anchor = 1; // Speedometer, bottom-right; moves with the right HUD panels.
     // cam_ibre's captured default VIEW projector is owned/calibrated centrally;
     // never substitute gameplay camera motion, guessed near planes or panel pivots.
     fill.view_projection = game::default_hud_camera(resources_.canvas_width(), resources_.canvas_height()).view_projection;
@@ -111,6 +112,7 @@ void HudMeshes::initialize() {
     needle.image_index = needle_image_;
     needle.layer = 5;
     needle.source_order = source_ui_order(1, 71);
+    needle.anchor = 1;
     needle.view_projection = fill.view_projection;
     needle_roll_ = v(50);
     needle.model_to_view = needle_matrix(needle_roll_);

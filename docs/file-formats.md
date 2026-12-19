@@ -303,20 +303,35 @@ Import, export and activation accept only files the original loader accepts. Fil
 ## `runtime.conf` (native, not original)
 
 Reader/writer: [src/core/settings.cpp](../src/core/settings.cpp).
-Path: `$XDG_CONFIG_HOME/citroen-c4-robot/runtime.conf`, else `~/.config/citroen-c4-robot/runtime.conf` (`config_path`, `settings.cpp:377`).
+Path: `$XDG_CONFIG_HOME/citroen-c4-robot/runtime.conf`, else `~/.config/citroen-c4-robot/runtime.conf` (`config_path`, [src/core/runtime_conf.cpp](../src/core/runtime_conf.cpp)).
 
 Format: one `key value` pair per line. `game_dir`, `ui_pack`, `renderer` and `material_override` values are quoted strings (`settings.cpp:419–436`).
 The first line is the version. Since 0.1.5 the game writes `version 2` (`settings.cpp:485`).
 Version 2 allows 48 fixed keys plus repeatable `material_override` lines. Unknown or duplicate keys are errors (`settings.cpp:401–472`).
 
+Version rules (since 0.1.5):
+
+- A new release that adds keys raises the version. Existing keys never change name, meaning or allowed values.
+- A file with a higher version than the reader knows still loads. Its unknown keys are ignored and kept: each one stays exactly as written, from the key to the end of its line, and the next save writes it back with the higher version.
+- Everything else stays an error, also in a higher-version file: bad values or duplicates of known keys, duplicate or valueless unknown keys, and unknown keys in a file of the reader's own or an older version.
+- 0.1.4 and older read only version 1. When a newer release first saves over an older-version file, it keeps that file as `runtime.conf.v<version>.bak` (for example `runtime.conf.v1.bak`).
+- Rolling back to 0.1.4 with `c4-updater` moves a version 2 file to `runtime.conf.v2.bak` and puts `runtime.conf.v1.bak` back. Without that backup, 0.1.4 starts with its defaults. Nothing is deleted.
+- Switching back to 0.1.5 or newer (with `c4-updater`, or when its launcher starts) puts the newest `runtime.conf.v<N>.bak` back over a version 1 file. The version 1 file moves to `runtime.conf.v1.bak`.
+
 - Version 1 files (the first 29 keys) still load. They are upgraded on the next save.
 - A version 1 file that contains a version 2 key is rejected.
-- New version 2 keys: `fullscreen_mode`, `refresh_rate`, `language`, `music_volume`, `effects_volume`, `gamepad`, `gamepad_deadzone`, `vibration`, `ui_pack`, `ui_pack_enabled`, eight `bind_*` keys and `frame_interpolation`.
+- New version 2 keys: `fullscreen_mode`, `refresh_rate`, `language`, `music_volume`, `effects_volume`, `gamepad`, `gamepad_deadzone`, `vibration`, `ui_pack`, `ui_pack_enabled`, eight `bind_*` keys, `frame_interpolation`, `world_texture_pack` (quoted folder), `world_texture_pack_enabled` (`auto`/`off`/`on`), `sharpen` (percent `0`–`100`), `dof` (`on`/`off`), `hud_layout` (`auto`/`centered`/`edges`), `taa`, `motion_blur` (`on`/`off`), `render_scale` (percent `50`–`100`) and `enhanced_water`, `atmosphere`, `hdr_sky` (`on`/`off`, written only when set).
 - New keys are written only when they differ from the default.
 
 Writes use a temporary file, fsync and rename (`settings.cpp:555–559`).
 
 `ui_pack` holds a folder path. It is used only when `ui_pack_enabled` is set. The `C4_UI_PACK` environment variable overrides both (`selected_ui_pack`, `settings.cpp:370–375`).
+
+`world_texture_pack` holds a folder with `manifest.json` in the UI pack format plus `"kind": "world"`. Each entry's `name` is the install-independent texture name (archive file name, `::member`, and any `#group=…#skin=…` suffix), `original_sha256` hashes the loaded upload texels, and `restored` is a 32-bit TGA at `scale`× the upload size. `world_texture_pack_enabled auto` uses it for every preset except Original. `C4_WORLD_TEXTURE_PACK` replaces the folder only (`selected_world_texture_pack`).
+
+`tone_map` accepts `reinhard`, `aces` or `neutral`.
+
+Unset `source_atq`/`source_mtq` select tier 2 for Enhanced/Ultra and 0 otherwise. A saved value, including 0, is explicit and always wins.
 
 Validation and developer options (for example `--headless`, `--self-test`, `--record`, `--replay`, `--source-frames` and the asset tools) are never saved (`--help`, "Validation and developer tools").
 The Qt launcher keeps its own separate JSON settings ([README.md](../README.md), "Native runtime and explicit inspection").

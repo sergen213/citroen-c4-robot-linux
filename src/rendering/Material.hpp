@@ -97,6 +97,11 @@ struct NativeMaterialState {
     std::uint32_t source_flags{}, source_flags_known_mask{};
     MaterialTechnique technique{MaterialTechnique::FixedFunction};
     std::array<std::optional<std::uint32_t>, 4> entity_skins, material_skins;
+    // Entity slots whose presence/absence is known: the MDL group's complete skin list.
+    std::uint8_t entity_skins_known_mask{};
+    // FX entSkin1 of a skinless batch (MDL7 triangle material -1): 0x1004eb30 binds the
+    // entity's current MDL skin regardless of triangle skins; fixed function never reads it.
+    std::optional<std::uint32_t> effect_entity_skin1;
     // Per-slot source bitmap pointer presence/absence, not the effect's sampler value.
     std::uint8_t material_skins_known_mask{};
     std::array<SamplerState, 4> entity_samplers, material_samplers;
@@ -188,6 +193,20 @@ void configure_material_state(NativeMaterialState& state, std::string_view mater
 void configure_source_bitmap_raster(NativeMaterialState& state, bool overlay_requested,
                                     bool source_alpha_flag) noexcept;
 std::optional<std::uint32_t> material_texture(const NativeMaterialState& state, TextureRole role) noexcept;
+// Source MATERIAL skin `slot` (0..3) of a pixel-shader FX (Normal*/CubeNormal*) is
+// known unassigned. 0x100480b0 calls SetTexture(mtlSkinN) only for a nonzero
+// MATERIAL+0xfc..0x108 skin and 0x1001b0b0 gives each MATERIAL its own pool-less
+// effect, so the parameter keeps its D3DX default NULL; BeginPass binds NULL and a
+// D3D9 shader sample of that stage returns (0,0,0,1). Unknown skins are not NULL.
+bool material_skin_null_bound(const NativeMaterialState& state, unsigned slot) noexcept;
+// Same for entSkin `slot` (1..3). Model skin setup 0x1004eb30 zeroes entSkin2..4 past
+// the MDL skin count; 0x100480b0 then substitutes the nonzero MATERIAL skin and
+// otherwise skips SetTexture, so both must be known absent. entSkin1 is never NULL
+// (default bitmap 0x10227764). Assumes no other user of the MATERIAL binds that
+// entSkin: true for every Normal_Mix/CubeNormal_Mix user here (single-skin MDLs).
+bool material_entity_skin_null_bound(const NativeMaterialState& state, unsigned slot) noexcept;
+// Role-level form: the role's FX sampler reads a NULL-bound MATERIAL skin.
+bool material_texture_null_bound(const NativeMaterialState& state, TextureRole role) noexcept;
 bool material_has_required_textures(const NativeMaterialState& state,
                                     bool source_effects_enabled = true) noexcept;
 bool material_requires_tangent(MaterialTechnique technique) noexcept;

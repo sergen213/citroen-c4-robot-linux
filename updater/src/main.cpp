@@ -1,4 +1,5 @@
 #include "runtime_policy.hpp"
+#include "core/runtime_conf.hpp"
 #include <QBuffer>
 #include <QHash>
 #include <QSet>
@@ -558,6 +559,27 @@ void switchVersion(const Config &c, const QString &from, const QString &to) {
     // previous on the next invocation if power loss interrupts this step.
     recoverActivation(c);
 }
+// Activates TO and keeps the game's runtime.conf loadable by it (core/runtime_conf.hpp); settings are only
+// moved between runtime.conf and its per-schema snapshots, never deleted.
+QJsonObject activateWithSettings(const Config &c, const QString &from, const QString &to) {
+    const bool legacy = c4::legacy_runtime_conf_reader(to.toStdString());
+    const auto path = c4::config_path();
+    c4::RuntimeConfSwitch settings;
+    // Switching the file first means an interrupted activation leaves the still-active release a schema
+    // it reads, and its launcher brings the newer snapshot back on start.
+    if (legacy) settings = c4::select_runtime_conf(path, true);
+    switchVersion(c, from, to);
+    if (!legacy) settings = c4::select_runtime_conf(path, false);
+    static constexpr std::array<const char *, 3> actions{"unchanged", "restored", "reset"};
+    QJsonObject result{{"action", actions[static_cast<std::size_t>(settings.action)]}, {"legacy_reader", legacy},
+                       {"path", QFile::decodeName(path.c_str())}};
+    if (settings.action != c4::RuntimeConfSwitch::Action::Unchanged) {
+        result["kept"] = QFile::decodeName(settings.kept.c_str());
+        result["kept_schema"] = settings.kept_schema;
+    }
+    if (settings.action == c4::RuntimeConfSwitch::Action::Restored) result["restored_schema"] = settings.restored_schema;
+    return result;
+}
 bool prepareRelease(QNetworkAccessManager &manager, const Config &c, const Release &release, const QString &current) {
     const auto &m = release.metadata;
     require(current.isEmpty() || compareVersion(m.version, current) >= 0,
@@ -614,8 +636,9 @@ QJsonObject install(QNetworkAccessManager &manager, const Config &c, const Relea
     prepareRelease(manager, c, release, current);
     const auto &version = release.metadata.version;
     const bool updated = current != version;
-    if (updated) switchVersion(c, current, version);
-    return {{"version", version}, {"install_path", c.root + "/versions/" + version}, {"updated", updated}};
+    QJsonObject result{{"version", version}, {"install_path", c.root + "/versions/" + version}, {"updated", updated}};
+    if (updated) result["runtime_conf"] = activateWithSettings(c, current, version);
+    return result;
 }
 } // namespace
 
@@ -658,8 +681,9 @@ int main(int argc, char **argv) {
             require(!current.isEmpty() && !previous.isEmpty() && current != previous, "No distinct preserved version is available for rollback");
             installed(c, previous, true);
             checkCancel();
-            switchVersion(c, current, previous);
-            result = {{"version", previous}, {"install_path", c.root + "/versions/" + previous}, {"rolled_back", true}};
+            const auto settings = activateWithSettings(c, current, previous);
+            result = {{"version", previous}, {"install_path", c.root + "/versions/" + previous}, {"rolled_back", true},
+                      {"runtime_conf", settings}};
         } else {
             QNetworkAccessManager manager;
             const auto release = findRelease(manager, c, offline);

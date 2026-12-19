@@ -5,10 +5,12 @@
 #include "assets/GpuImage.hpp"
 #include "rendering/Material.hpp"
 #include "rendering/SourceLighting.hpp"
+#include "rendering/quality/Atmosphere.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <array>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -161,8 +163,11 @@ struct SourceSkyBinding {
     std::uint32_t authored_flags{0x08000000}, private_flags{0x00124000};
     SourceEntityLightingCache source_lighting_cache; // Declared sky RGB; no floor/chroma lookup.
     bool stage_enabled{}, stage_enabled_known{}; // Original global10227d00 admission.
+    rendering::quality::SkyColours colours; // Measured from the strip; Enhanced water/haze input only.
 };
 
+
+class WorldTextures; // core/world_texture_pack.hpp
 
 struct RenderScene {
     // Moving preserves vector allocations and hence all views. Copying would not.
@@ -201,6 +206,8 @@ struct RenderScene {
     bool source_effects_enabled{true}; // Initial captured VIEW policy; later draws use FrameSnapshot.
     std::uint64_t source_draw_revision{}; // Advances only after an accepted source root VIEW alpha packet.
     std::uint64_t history_epoch{1}; // Native history generation; source camera remains authoritative.
+    // Opt-in Enhanced world texture pack/dump; null keeps every original upload untouched.
+    std::shared_ptr<WorldTextures> world_textures;
 };
 
 inline bool authored_source_shadows(const RenderScene& scene) noexcept {

@@ -2,6 +2,7 @@
 #include "integration.hpp"
 #include "quality_controls.hpp"
 #include "launch_support.hpp"
+#include "runtime_settings.hpp"
 #include <QDesktopServices>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -194,6 +195,8 @@ class Launcher final : public QMainWindow {
     QPushButton *validate_{}, *detect_{};
     QTimer backgroundTimer_, graphicsTimeout_;
     std::unique_ptr<QualityControls> qualityControls_;
+    std::unique_ptr<RuntimeControls> runtimeControls_;
+    QWidget *gamePage_{};
     QLineEdit *installer_{}, *originalDirectory_{}, *managedRoot_{}, *game_{}, *updater_{}, *repository_{}, *key_{}, *updateRoot_{}, *offlineRelease_{};
     QComboBox *sourceKind_{}, *language_{}, *channel_{};
     QSpinBox *width_{}, *height_{}, *limit_{};
@@ -325,6 +328,11 @@ class Launcher final : public QMainWindow {
                                   "Varlık ve yerel güncelleme kökleri mutlak yollar olmalıdır."));
             return false;
         }
+        // Game-owned options live in the game's runtime.conf; an invalid file is left untouched (see launchGame).
+        if (const QString error = runtimeControls_->save(); !error.isEmpty()) {
+            if (report) failure(error);
+            return false;
+        }
         const QString error = writeConfig(next);
         if (!error.isEmpty()) { if (report) failure(error); return false; }
         config_ = next;
@@ -344,6 +352,7 @@ class Launcher final : public QMainWindow {
         tabs_->setEnabled(!busy || backgroundDownload_);
         // Keep sections navigable, but freeze inputs used by the in-flight updater and Home Play.
         for (int index : {1, 2, 4}) tabs_->widget(index)->setEnabled(!busy);
+        gamePage_->setEnabled(!busy);
         cancel_->setEnabled(busy);
         if (!backgroundDownload_) {
             progress_->setRange(0, busy ? 0 : 1);
@@ -545,6 +554,12 @@ class Launcher final : public QMainWindow {
     void launchGame() {
         if ((busy_ && !backgroundDownload_) || property("nativeRunning").toBool()) return;
         if (!backgroundDownload_ && !saveSettings()) return;
+        if (const QString lock = runtimeControls_->olderReleaseLock(); !lock.isEmpty()) { failure(lock); return; }
+        if (const QString error = runtimeControls_->loadError(); !error.isEmpty()) {
+            failure(t("The game refuses its runtime.conf, so it would not start. Fix or remove the file, then try again. The game reports: ",
+                      "Oyun runtime.conf dosyasını reddediyor, bu yüzden başlamaz. Dosyayı düzeltin veya kaldırın, sonra yeniden deneyin. Oyunun bildirdiği: ") + error);
+            return;
+        }
         const QString executable = nativeGame();
         const QString assets = config_.value("assets").toString();
         if (!isNativeElf(executable)) {
@@ -562,6 +577,7 @@ class Launcher final : public QMainWindow {
             "--frame-limit", QString::number(limit_->value())};
         QStringList actual = arguments;
         actual.append(qualityControls_->arguments());
+        actual.append(runtimeControls_->arguments());
         actual << (fullscreen_->isChecked() ? "--fullscreen" : "--windowed");
         QString argumentError;
         actual.append(splitLaunchArguments(config_.value("extra_arguments").toString(), argumentError));
@@ -938,9 +954,20 @@ class Launcher final : public QMainWindow {
                 failure(t("Activated release is missing its native launcher/updater or differs from current.",
                           "Etkin yayın yerel başlatıcı/güncelleyici içermiyor veya geçerli sürümden farklı.")); return;
             }
-            record(updateAction_, object.value("version").toString());
+            const QString version = object.value("version").toString();
+            record(updateAction_, version);
             updater_->setText(installed + "/bin/c4-updater");
             game_->setText(installed + "/bin/citroen-c4-robot");
+            // The updater kept runtime.conf loadable by VERSION; show what it moved before anything saves again.
+            const QString moved = runtimeConfSwitchMessage(object.value("runtime_conf").toObject(), version, turkish_);
+            if (c4::legacy_runtime_conf_reader(version.toStdString())) runtimeControls_->setOlderRelease(version);
+            else { runtimeControls_->setOlderRelease({}); runtimeControls_->reload(); }
+            if (!moved.isEmpty()) {
+                append(moved);
+                if (property("integrationRoot").toString().isEmpty())
+                    QMessageBox::information(this, t("Settings kept", "Ayarlar saklandı"), moved);
+            }
+            if (!runtimeControls_->olderReleaseLock().isEmpty()) append(runtimeControls_->olderReleaseLock());
             if (!saveSettings()) return;
             if (property("integrationRoot").toString().isEmpty())
                 QTimer::singleShot(0, this, [this] { if (!busy_) probeGraphics(); });
@@ -1318,7 +1345,10 @@ class Launcher final : public QMainWindow {
         connect(width_, &QSpinBox::valueChanged, this, [this] { syncResolutionPreset(); });
         connect(height_, &QSpinBox::valueChanged, this, [this] { syncResolutionPreset(); });
         syncResolutionPreset();
-        fullscreen_ = checkbox(form, t("Fullscreen (display desktop size)", "Tam ekran (masaüstü ekran boyutu)"), "fullscreen");
+        fullscreen_ = checkbox(form, t("Fullscreen", "Tam ekran"), "fullscreen");
+        runtimeControls_ = std::make_unique<RuntimeControls>(*form, turkish_);
+        connect(fullscreen_, &QCheckBox::toggled, this, [this](bool on) { runtimeControls_->setFullscreen(on); });
+        runtimeControls_->setFullscreen(fullscreen_->isChecked());
         vsync_ = checkbox(form, t("VSync (driver/context permitting)", "VSync (sürücü/bağlam izin verirse)"), "vsync");
         limit_ = number(form, t("Frame limit (0 = unlimited)", "Kare sınırı (0 = sınırsız)"), "frame_limit", 0, 1000);
         p->addWidget(label(t("Reported GPU capabilities do NOT mean a renderer is implemented. Qt reports current screen geometry/refresh only, not an exhaustive display-mode list. OpenGL probe availability is not a game-renderer test.",
@@ -1375,6 +1405,20 @@ class Launcher final : public QMainWindow {
         p->addWidget(label(t("English/Turkish launcher translations. Original Turkish help is confirmed; original English game content is not verified. Settings are separate atomic XDG JSON. No setting enables unimplemented gameplay or rendering.",
                             "İngilizce/Türkçe başlatıcı çevirileri. Özgün Türkçe yardım doğrulandı; özgün İngilizce oyun içeriği doğrulanmadı. Ayarlar ayrı atomik XDG JSON'dur. Hiçbir ayar uygulanmamış oynanış veya çizimi etkinleştirmez.")));
         p->addStretch();
+        gamePage_ = page(t("Game", "Oyun"), p);
+        {
+            auto *scroll = new QScrollArea;
+            scroll->setWidgetResizable(true);
+            auto *content = new QWidget;
+            auto *contentLayout = new QVBoxLayout(content);
+            scroll->setWidget(content);
+            p->addWidget(scroll);
+            form = new QFormLayout; contentLayout->addLayout(form);
+            runtimeControls_->addGameControls(*form);
+            contentLayout->addStretch();
+        }
+        const QString restoredSettings = runtimeControls_->restoreNewerSettings();
+        runtimeControls_->reload();
         createGhostPage();
         page(t("Logs", "Günlükler"), p);
         logDirectory_ = label(t("Log directory: ", "Günlük dizini: ") + launcherLogDirectory()
@@ -1421,6 +1465,7 @@ class Launcher final : public QMainWindow {
         progress_->setAccessibleName(t("Operation busy indicator", "İşlem meşgul göstergesi")); controls->addWidget(progress_, 1);
         log_ = new QPlainTextEdit; log_->setReadOnly(true); log_->setMaximumBlockCount(2000); log_->setMaximumHeight(140);
         log_->setAccessibleName(t("Real operation log", "Gerçek işlem günlüğü")); layout->addWidget(log_);
+        if (!restoredSettings.isEmpty()) append(restoredSettings);
         setCentralWidget(central);
         setStyleSheet("QMainWindow,QWidget {background:#171c24;color:#e8edf4;} "
                       "QTabWidget::pane {border:1px solid #364150;} QTabBar::tab {padding:11px 18px;background:#222a35;} "
@@ -1670,6 +1715,7 @@ public:
         if (validateAssets(fixture.path()).isEmpty()) return false;
         if (!smokeAdditions()) return false;
         if (!smokeGhosts()) return false;
+        if (!smokeRuntimeSettings()) return false;
         hardware_->setPlainText(QString::fromUtf8(QJsonDocument(probeHardware()).toJson()));
         language_->setCurrentIndex(1); if (!saveSettings(false)) return false;
         Launcher translated(true);
@@ -1696,6 +1742,13 @@ public:
             if (!translated.grab().save(base + "-tr-1.png", "PNG")) return false;
             translated.tabs_->setCurrentWidget(translated.ghostPage_); QApplication::processEvents();
             if (!translated.grab().save(base + "-tr-ghosts.png", "PNG")) return false;
+            translated.tabs_->setCurrentWidget(translated.gamePage_); QApplication::processEvents();
+            if (!translated.grab().save(base + "-tr-game.png", "PNG")) return false;
+            translated.tabs_->setCurrentIndex(2); QApplication::processEvents();
+            for (QWidget *parent = translated.fullscreen_; parent; parent = parent->parentWidget())
+                if (auto *scroll = qobject_cast<QScrollArea *>(parent)) scroll->ensureWidgetVisible(translated.fullscreen_, 50, 300);
+            QApplication::processEvents();
+            if (!translated.grab().save(base + "-tr-2.png", "PNG")) return false;
         }
         return true;
     }
@@ -1764,6 +1817,227 @@ public:
                 return smokeFail("historical server ghost");
         }
         ghostTable_->selectRow(0);
+        return true;
+    }
+    bool smokeRuntimeSettings() {
+        // The game's runtime.conf (v2): launcher round-trips every key, edits only its own, matches v1 upgrade/refusal.
+        const auto conf = c4::config_path();
+        const QString confPath = QFile::decodeName(QByteArray::fromStdString(conf.native()));
+        const auto readConf = [&] { QFile file(confPath); return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(); };
+        const auto writeConf = [&](const QByteArray &bytes) {
+            QDir().mkpath(QFileInfo(confPath).absolutePath());
+            QSaveFile file(confPath);
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
+        };
+        QTemporaryDir work;
+        if (!work.isValid() || !QDir().mkpath(work.path() + "/good") || !QDir().mkpath(work.path() + "/empty")
+            || !QDir().mkpath(work.path() + "/world")) return smokeFail("runtime fixture dirs");
+        const QString goodPack = work.path() + "/good", emptyPack = work.path() + "/empty", worldPack = work.path() + "/world";
+        if (!saveJson(goodPack + "/manifest.json", {{"format", "c4-ui-pack"}, {"version", 1}, {"entries", QJsonArray{}}}).isEmpty()
+            || !saveJson(worldPack + "/manifest.json", {{"format", "c4-ui-pack"}, {"version", 1}, {"kind", "world"},
+                                                         {"entries", QJsonArray{}}}).isEmpty())
+            return smokeFail("pack fixtures");
+        // Canonical game-written expectation for SETTINGS (same writer the game uses).
+        const auto canonical = [&](const c4::Settings &settings) {
+            const auto path = std::filesystem::path(QFile::encodeName(work.path() + "/expected.conf").toStdString());
+            try { c4::save_settings(path, settings); } catch (const std::exception &) { return QByteArray(); }
+            QFile file(work.path() + "/expected.conf");
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        using namespace c4::rendering::quality;
+        c4::Settings full;
+        full.game_dir = "/games/c4 \"robot\""; full.renderer = "vulkan"; full.rt_effects = 5;
+        full.width = 1920; full.height = 1080; full.fullscreen = true; full.vsync = false; full.frame_limit = 144;
+        full.graphics.preset = Preset::Custom; full.graphics.backend_override = true;
+        full.graphics.samples = 4u; full.graphics.post_aa = PostAA::Fxaa; full.graphics.ssao = true;
+        full.graphics.shadows = ShadowQuality::High; full.graphics.pbr = true; full.graphics.internal_hdr = true;
+        full.graphics.bloom = false; full.graphics.exposure_ev = 1.25f; full.graphics.tone_mapping = ToneMapping::Neutral;
+        full.graphics.texture_filtering = TextureFiltering::Anisotropic; full.graphics.denoising = Denoising::High;
+        full.graphics.material_overrides = {{"Body Paint", 0.25f, 0.5f, 0.125f}, {"glass", 0.1f, 0.2f, std::nullopt}};
+        full.graphics.soft_particles = true; full.graphics.particle_glow = false;
+        full.graphics.depth_of_field = true; full.graphics.sharpen = 35u; full.hud_layout = c4::HudLayout::Edges;
+        // Explicit zero selectors (cgm, atq) are written only because they are explicit; they must survive too.
+        full.source_profile = {0, 1, 3, 0, 2, 1, 1}; full.source_cgm_explicit = true; full.source_atq_explicit = true;
+        full.fullscreen_mode = c4::FullscreenMode::Exclusive; full.refresh_rate = 144; full.language = "tr";
+        full.music_volume = 40; full.effects_volume = 70; full.gamepad = false; full.gamepad_deadzone = 30;
+        full.vibration = true; full.frame_interpolation = c4::FrameInterpolation::On;
+        full.ui_pack = QFile::encodeName(goodPack).toStdString(); full.ui_pack_enabled = false;
+        full.key_bindings = {82, 81, 80, 79, 9, 22, 44, 6}; // custom: F transforms
+        full.world_texture_pack = QFile::encodeName(worldPack).toStdString();
+        full.world_texture_pack_enabled = c4::WorldTexturePackMode::On;
+        const QByteArray fullBytes = canonical(full);
+        if (fullBytes.isEmpty() || !writeConf(fullBytes)) return smokeFail("runtime full fixture");
+        for (const char *key : {"fullscreen_mode", "refresh_rate", "language", "music_volume", "effects_volume", "gamepad ",
+                                "gamepad_deadzone", "vibration", "frame_interpolation", "ui_pack ", "ui_pack_enabled",
+                                "bind_transform", "material_override", "source_cgm", "source_atq", "exposure_ev", "world_texture_pack ",
+                                "world_texture_pack_enabled", "soft_particles", "particle_glow", "hud_layout", "sharpen", "dof "})
+            if (!fullBytes.contains(key)) return smokeFail("runtime fixture lacks a key");
+        {
+            Launcher loaded(true);
+            auto &runtime = *loaded.runtimeControls_;
+            if (!runtime.loadError().isEmpty() || !runtimeOwnedFieldsEqual(runtime.requested(), full))
+                return smokeFail("runtime.conf v2 values not shown");
+            auto *controls = loaded.findChild<QComboBox *>("runtimeControlsPreset");
+            if (!controls || controls->currentIndex() != 2) return smokeFail("custom key bindings not shown");
+            // The launcher's --quality resets graphics, so persisted material/particle overrides are re-sent verbatim.
+            const QStringList materials = runtime.arguments();
+            if (materials.size() != 12 || materials[0] != "--material-override" || materials[2] != "--material-override"
+                || materials.mid(4) != QStringList{"--soft-particles", "on", "--particle-glow", "off", "--dof", "on", "--sharpen", "35"})
+                return smokeFail("material/particle override arguments");
+            for (int index : {1, 3})
+                if (!fullBytes.contains("material_override \"" + materials[index].toUtf8() + "\"\n"))
+                    return smokeFail("material override argument differs from runtime.conf");
+            if (!loaded.saveSettings(false) || readConf() != fullBytes) return smokeFail("untouched runtime.conf rewritten");
+
+            // A change made in the game while the launcher is open survives a launcher edit of another key.
+            c4::Settings inGame = full;
+            inGame.effects_volume = 55;
+            if (!writeConf(canonical(inGame))) return smokeFail("in-game change fixture");
+            auto *music = loaded.findChild<QSpinBox *>("runtimeMusicVolume");
+            auto *effects = loaded.findChild<QSpinBox *>("runtimeEffectsVolume");
+            if (!music || !effects) return smokeFail("audio controls missing");
+            music->setValue(41);
+            if (!loaded.saveSettings(false)) return smokeFail("music volume not saved");
+            c4::Settings expected = inGame;
+            expected.music_volume = 41;
+            if (readConf() != canonical(expected) || effects->value() != 55) return smokeFail("runtime merge lost a key");
+
+            // New launcher controls write the same keys and ranges as the in-game Settings panel.
+            auto *deadzone = loaded.findChild<QSpinBox *>("runtimeGamepadDeadzone");
+            auto *refresh = loaded.findChild<QSpinBox *>("runtimeRefreshRate");
+            auto *mode = loaded.findChild<QComboBox *>("runtimeFullscreenMode");
+            auto *interpolation = loaded.findChild<QComboBox *>("runtimeFrameInterpolation");
+            auto *language = loaded.findChild<QComboBox *>("runtimeLanguage");
+            auto *gamepad = loaded.findChild<QCheckBox *>("runtimeGamepad");
+            auto *vibration = loaded.findChild<QCheckBox *>("runtimeVibration");
+            auto *pack = loaded.findChild<QLineEdit *>("runtimeUiPack");
+            auto *packEnabled = loaded.findChild<QCheckBox *>("runtimeUiPackEnabled");
+            auto *world = loaded.findChild<QLineEdit *>("runtimeWorldTexturePack");
+            auto *worldMode = loaded.findChild<QComboBox *>("runtimeWorldTexturePackMode");
+            if (!deadzone || !refresh || !mode || !interpolation || !language || !gamepad || !vibration || !pack || !packEnabled
+                || !world || !worldMode) return smokeFail("runtime controls missing");
+            if (world->text() != worldPack || worldMode->currentIndex() != 2) return smokeFail("world texture pack not shown");
+            if (deadzone->minimum() != 5 || deadzone->maximum() != 90 || music->minimum() != 0 || music->maximum() != 100
+                || effects->maximum() != 100 || refresh->minimum() != 0 || refresh->maximum() != 1000)
+                return smokeFail("runtime control ranges differ from the game");
+            if (mode->isEnabled() || refresh->isEnabled()) return smokeFail("fullscreen mode editable while windowed");
+            loaded.fullscreen_->setChecked(true);
+            if (!refresh->isEnabled() || !mode->isEnabled()) return smokeFail("fullscreen mode locked while fullscreen");
+            gamepad->setChecked(true);
+            if (!deadzone->isEnabled()) return smokeFail("deadzone locked with gamepad on");
+            auto *hud = loaded.findChild<QComboBox *>("runtimeHudLayout");
+            if (!hud || hud->currentIndex() != 2) return smokeFail("hud layout not shown");
+            hud->setCurrentIndex(1);
+            controls->setCurrentIndex(1); mode->setCurrentIndex(0); refresh->setValue(75);
+            interpolation->setCurrentIndex(1); language->setCurrentIndex(0); deadzone->setValue(90); vibration->setChecked(false);
+            pack->setText(emptyPack); packEnabled->setChecked(true);
+            if (loaded.saveSettings(false) || readConf() != canonical(expected)) return smokeFail("pack without manifest.json accepted");
+            pack->setText(worldPack);
+            if (loaded.saveSettings(false) || readConf() != canonical(expected)) return smokeFail("world pack accepted as UI pack");
+            pack->setText(goodPack); world->setText(goodPack);
+            if (loaded.saveSettings(false) || readConf() != canonical(expected)) return smokeFail("UI pack accepted as world pack");
+            worldMode->setCurrentIndex(1);
+            if (!loaded.saveSettings(false)) return smokeFail("valid ui pack refused");
+            expected.world_texture_pack = QFile::encodeName(goodPack).toStdString();
+            expected.world_texture_pack_enabled = c4::WorldTexturePackMode::Off;
+            expected.hud_layout = c4::HudLayout::Centered;
+            expected.key_bindings = c4::wasd_key_bindings; expected.fullscreen_mode = c4::FullscreenMode::Borderless;
+            expected.refresh_rate = 75; expected.frame_interpolation = c4::FrameInterpolation::Off; expected.language = "en";
+            expected.gamepad = true; expected.gamepad_deadzone = 90; expected.vibration = false; expected.ui_pack_enabled = true;
+            if (readConf() != canonical(expected)) return smokeFail("new runtime controls not persisted exactly");
+            if (controls->model()->flags(controls->model()->index(2, 0)) & Qt::ItemIsEnabled)
+                return smokeFail("custom key preset selectable without custom bindings");
+        }
+        // Version 1 upgrades like the game: defaults shown, file untouched until a launcher edit writes version 2.
+        const QByteArray v1("version 1\ngame_dir \"/g\"\nrenderer \"opengl\"\nwidth 800\nheight 600\nfullscreen off\n"
+                            "vsync on\nframe_limit 60\nrt_effects 0\nquality original\nsource_stq 2\n");
+        if (!writeConf(v1)) return smokeFail("v1 fixture");
+        {
+            Launcher upgraded(true);
+            if (!upgraded.runtimeControls_->loadError().isEmpty() || !runtimeOwnedFieldsEqual(upgraded.runtimeControls_->requested(), {}))
+                return smokeFail("v1 runtime.conf not upgraded to defaults");
+            if (!upgraded.saveSettings(false) || readConf() != v1) return smokeFail("untouched v1 rewritten");
+            upgraded.findChild<QSpinBox *>("runtimeMusicVolume")->setValue(50);
+            if (!upgraded.saveSettings(false)) return smokeFail("v1 edit not saved");
+            c4::Settings expected;
+            expected.game_dir = "/g"; expected.width = 800; expected.height = 600; expected.source_profile.stq = 2;
+            expected.music_volume = 50;
+            if (!readConf().startsWith("version 2\n") || readConf() != canonical(expected)) return smokeFail("v1 upgrade write");
+            // 0.1.4 reads only version 1: its file is kept for a rollback.
+            QFile v1Snapshot(confPath + ".v1.bak");
+            if (!v1Snapshot.open(QIODevice::ReadOnly) || v1Snapshot.readAll() != v1) return smokeFail("v1 snapshot not kept");
+        }
+        // A later release's runtime.conf (newer version, extra fields) loads; its fields survive an edit byte-for-byte.
+        const QByteArray future("version 3\nwidth 1024\nnext_gen_field  \"a b\" 2\n");
+        if (!writeConf(future)) return smokeFail("future fixture");
+        {
+            Launcher later(true);
+            if (!later.runtimeControls_->loadError().isEmpty()) return smokeFail("newer runtime.conf refused");
+            later.findChild<QSpinBox *>("runtimeMusicVolume")->setValue(60);
+            if (!later.saveSettings(false)) return smokeFail("newer runtime.conf edit not saved");
+            const QByteArray saved = readConf();
+            if (!saved.startsWith("version 3\n") || !saved.contains("\nwidth 1024\n") || !saved.contains("\nmusic_volume 60\n")
+                || !saved.endsWith("next_gen_field  \"a b\" 2\n")) return smokeFail("newer runtime.conf fields not preserved");
+        }
+        // Forward again after a rollback to 0.1.4: launcher start brings the kept newer settings back.
+        {
+            c4::Settings newer;
+            newer.music_volume = 25;
+            const QByteArray newerBytes = canonical(newer), olderBytes("version 1\nwidth 800\nheight 600\n");
+            QFile snapshot(confPath + ".v2.bak");
+            if (newerBytes.isEmpty() || !writeConf(olderBytes) || !snapshot.open(QIODevice::WriteOnly)
+                || snapshot.write(newerBytes) != newerBytes.size() || !snapshot.flush()) return smokeFail("rollback snapshot fixture");
+            snapshot.close();
+            Launcher forward(true);
+            QFile kept(confPath + ".v1.bak");
+            if (readConf() != newerBytes || QFileInfo::exists(snapshot.fileName()) || !kept.open(QIODevice::ReadOnly)
+                || kept.readAll() != olderBytes || !forward.log_->toPlainText().contains(snapshot.fileName()))
+                return smokeFail("newer settings not restored at launcher start");
+            if (forward.runtimeControls_->requested().music_volume != 25) return smokeFail("restored settings not shown");
+            // Rolled back to 0.1.4 in this launcher: it may neither write the newer format nor start the older game.
+            const QString moved = runtimeConfSwitchMessage({{"action", "restored"}, {"legacy_reader", true}, {"path", confPath},
+                                                            {"kept", snapshot.fileName()}, {"kept_schema", 2}, {"restored_schema", 1}},
+                                                           "0.1.4", false);
+            if (!moved.contains("0.1.4") || !moved.contains(snapshot.fileName()) || !moved.contains(confPath)
+                || !runtimeConfSwitchMessage({{"action", "unchanged"}, {"legacy_reader", true}}, "0.1.4", false).isEmpty())
+                return smokeFail("rollback settings message");
+            forward.setProperty("integrationRoot", work.path());
+            forward.runtimeControls_->setOlderRelease("0.1.4");
+            auto *music = forward.findChild<QSpinBox *>("runtimeMusicVolume");
+            auto *status = forward.findChild<QLabel *>("runtimeLoadStatus");
+            if (!music || music->isEnabled() || !status || !status->text().contains("Restart activated launcher"))
+                return smokeFail("older release does not lock runtime controls");
+            music->setValue(90);
+            if (!forward.saveSettings(false) || readConf() != newerBytes) return smokeFail("newer launcher wrote runtime.conf for 0.1.4");
+            forward.launch_->click();
+            if (!forward.property("operationError").toString().contains("0.1.4") || forward.property("nativeRunning").toBool())
+                return smokeFail("newer launcher started the 0.1.4 game");
+            forward.runtimeControls_->setOlderRelease({});
+            if (!music->isEnabled()) return smokeFail("runtime controls stay locked after forward activation");
+            QFile::remove(kept.fileName());
+        }
+        // Files the game refuses lock the controls, are never rewritten, and block Play with the game's reason.
+        for (const QByteArray refused : {QByteArray("version 1\nlanguage tr\n"), QByteArray("version 3\nwidth wide\n"),
+                                        QByteArray("version 2\nbogus 1\n"), QByteArray("version 2\nmusic_volume 101\n"),
+                                        QByteArray("version 2\nbind_jump 82\n")}) {
+            if (!writeConf(refused)) return smokeFail("refused fixture");
+            Launcher invalid(true);
+            invalid.setProperty("integrationRoot", work.path());
+            auto *language = invalid.findChild<QComboBox *>("runtimeLanguage");
+            if (invalid.runtimeControls_->loadError().isEmpty() || !language || language->isEnabled())
+                return smokeFail("refused runtime.conf accepted");
+            if (!invalid.saveSettings(false) || readConf() != refused) return smokeFail("refused runtime.conf rewritten");
+            invalid.launch_->click();
+            if (!invalid.property("operationError").toString().contains("runtime.conf") || invalid.property("nativeRunning").toBool())
+                return smokeFail("Play not blocked by refused runtime.conf");
+            if (refused.startsWith("version 3")) {
+                // Removing the file outside the launcher unlocks it on the next save.
+                QFile::remove(confPath);
+                if (!invalid.saveSettings(false) || !invalid.runtimeControls_->loadError().isEmpty() || !language->isEnabled())
+                    return smokeFail("fixed runtime.conf stays locked");
+            }
+        }
+        QFile::remove(confPath);
         return true;
     }
     bool smokeAdditions() {

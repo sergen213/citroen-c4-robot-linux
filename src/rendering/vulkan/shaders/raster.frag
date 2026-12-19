@@ -10,6 +10,9 @@
 #include "../../quality/quality_pbr.glsl"
 #include "../../quality/quality_post.glsl"
 #include "../../quality/quality_shadow.glsl"
+#include "../../quality/quality_shadow_soft.glsl"
+#include "../../quality/quality_environment.glsl"
+#include "../../quality/quality_velocity.glsl"
 
 layout(constant_id = 1) const bool overlayPass = false;
 layout(constant_id = 3) const bool effectPass = false;
@@ -65,6 +68,10 @@ layout(set = 0, binding = 11, std140) uniform QualityUniforms {
     vec4 effects;
     vec4 post;
     vec4 sampling;
+    vec4 display;
+    vec4 environment; // water, haze density, HDR sky gain, RT water reflections
+    vec4 horizon;     // linear authored sky horizon, haze maximum opacity
+    vec4 zenith;      // linear authored sky zenith, haze height falloff
 } quality;
 
 layout(set = 0, binding = 13, std140) uniform ShadowUniforms {
@@ -124,6 +131,11 @@ layout(location = 1) out vec4 positionOutput;
 layout(location = 2) out vec4 normalOutput;
 layout(location = 3) out vec4 materialOutput;
 layout(location = 4) out vec4 sunOutput;
+// Scene raster only (raster_temporal.vert): motion vectors for TAA/motion blur.
+layout(location = 5) out vec2 velocityOutput;
+layout(location = 15) in vec4 currentClip;
+layout(location = 16) in vec4 previousClip;
+#define C4_SCENE_VELOCITY
 #endif
 
 const uint FixedFunction = 0;
@@ -277,6 +289,11 @@ float shadowVisibility(vec3 surfaceNormal) {
     if (cascade < 0) return 1.0;
     float cosine = dot(c4_pbr_unit(surfaceNormal),
                        c4_pbr_unit(-shadow.sunDirection.xyz));
+    if (shadow.params.z > 0.0) // Soft shadows: params.z is the light's angular tangent.
+        return c4_quality_shadow_array_pcss(shadowMaps,
+            shadow.matrices[cascade] * vec4(worldPosition, 1.0), float(cascade),
+            vec2(shadow.params.y), cosine, shadow.constantBias[cascade], shadow.slopeBias[cascade],
+            shadow.params.z, gl_FragCoord.xy);
     return c4_quality_shadow_array_pcf(shadowMaps,
         shadow.matrices[cascade] * vec4(worldPosition, 1.0), float(cascade),
         vec2(shadow.params.y), cosine, shadow.constantBias[cascade], shadow.slopeBias[cascade]);
@@ -295,8 +312,38 @@ vec3 enhancedPbr(vec3 sourceDirectSrgb, vec3 sourceResidualSrgb,
     vec3 view = normalEffect ? tangentView
                             : sourceLighting.state.viewPosition.xzy - worldPosition;
     vec3 light = normalEffect ? tangentSun : -sun.directionType.xzy;
+    // Enhanced specular AA (option bit 2); callers run this in draw-uniform control flow.
+    if ((uint(frame.renderOptions.w) & 2u) != 0u)
+        roughness = c4_quality_specular_aa(roughness, dFdx(normal), dFdy(normal),
+            normalEffect ? length(normal) : 1.0);
     return c4_quality_source_sun_metallic(sourceDirectSrgb, sourceResidualSrgb,
         metallic, roughness, mask, normal, view, light) * visibility;
+}
+
+// Enhanced material option bits in frame.renderOptions.w: 1 Fresnel reflections, 2 specular AA.
+bool fresnelReflections() { return (uint(frame.renderOptions.w) & 1u) != 0u; }
+
+// Authored cube-reflection blend (EnvCube TFACTOR alpha / CubeNormal skill9), never
+// the PBR actor floor. perPixel adds the CubeNormalCar FX fresnel factor.
+float authoredReflection(vec4 normalSample, bool perPixel) {
+    uint technique = material.config.x;
+    if (technique == EnvCubeMix || technique == EnvCubeAlpha) return material.textureFactor.a;
+    if (technique >= CubeNormalOptim && technique <= CubeNormalMix) {
+        float weight = material.skills[2].x;
+        if (perPixel && technique == CubeNormalCar)
+            weight *= c4_cube_normal_fresnel(normalSample, tangentView);
+        return weight;
+    }
+    return 0.0;
+}
+
+// Enhanced Fresnel clear coat: the prepared IBL seen through a smooth coat
+// (roughness .1), weighted by the authored blend head-on and a mirror at grazing.
+vec3 fresnelCoat(vec3 normal, float authored, out float weight) {
+    vec3 view = c4_pbr_unit(frame.viewPosition.xzy - worldPosition);
+    weight = c4_quality_fresnel_weight(authored, dot(normal, view));
+    return textureLod(modernPrefiltered, reflect(-view, normal).xzy,
+        0.1 * material.environment.x).rgb;
 }
 
 vec3 environmentFreeResidual(vec4 colorSample, vec4 normalSample, vec3 residual) {
@@ -335,6 +382,13 @@ vec3 modernEnvironment(vec3 albedo, vec3 normal) {
         material.modern.y, material.modern.z, normal, view, irradiance, prefiltered);
 }
 
+// Soft particles: positive view distance of a window depth (same GL-style projection
+// and (z + w) / 2 remap as raster.vert); draw.diffuse = P[2][2], P[3][2], P[2][3], P[3][3].
+float effectViewDepth(float depth) {
+    float n = depth * 2.0 - 1.0;
+    return abs((draw.diffuse.y - n * draw.diffuse.w) / (n * draw.diffuse.z - draw.diffuse.x));
+}
+
 vec3 sourceEncoded(vec3 linear) {
     return clamp(vec3(c4_post_srgb(max(linear.r, 0.0)),
                       c4_post_srgb(max(linear.g, 0.0)),
@@ -370,6 +424,11 @@ void main() {
     } else if (effectPass) {
         baseColor = sourceColor * vertexDiffuse;
         baseColor.rgb = clamp(baseColor.rgb, 0.0, 1.0);
+        // Enhanced soft particles: fade over draw.uvRect.x^-1 world units into nearer scene depth.
+        if (draw.uvRect.x > 0.0) {
+            float scene = texelFetch(entSkin2, ivec2(gl_FragCoord.xy), 0).r;
+            baseColor.a *= clamp((effectViewDepth(scene) - effectViewDepth(gl_FragCoord.z)) * draw.uvRect.x, 0.0, 1.0);
+        }
     } else {
         baseColor = sourceMaterial(sourceColor, sourceNormal, albedo,
                                    collectSunless, sunlessRgb);
@@ -430,7 +489,15 @@ void main() {
                     vec4(indirect, baseColor.a), vertexFog).rgb;
             }
             indirect = c4_quality_srgb_to_linear(max(indirect, vec3(0.0)));
-            if (ibl) indirect += modernEnvironment(albedo, surfaceNormal) *
+            if (ibl && fresnelReflections()) {
+                // The environment-free residual keeps (1 - authored) of the base;
+                // the coat takes `weight` of it instead (energy-conserving blend).
+                float authored = authoredReflection(sourceNormal, true);
+                float weight;
+                vec3 coat = fresnelCoat(surfaceNormal, authored, weight);
+                indirect = indirect * ((1.0 - weight) / max(1.0 - authored, 1.0e-3))
+                    + weight * coat * (fixedFunction ? vertexFog : 1.0);
+            } else if (ibl) indirect += modernEnvironment(albedo, surfaceNormal) *
                 (fixedFunction ? vertexFog : 1.0);
             vec3 direct = enhancedPbr(sourceFull - sourceResidual, sourceResidual,
                 sourceNormal, surfaceNormal, visibility);
@@ -441,6 +508,13 @@ void main() {
         } else {
             if (quality.effects.w > 0.0) {
                 baseColor.rgb = c4_quality_srgb_to_linear(clamp(baseColor.rgb, 0.0, 1.0));
+                // Enhanced particle glow: bright sprites scaled in linear HDR for bloom.
+                // Only the hot, opaque core (by blended intensity) is lifted, never the faint
+                // low-alpha square around spark sprites whose texels are bright everywhere.
+                if (effectPass && draw.uvRect.y > 0.0 && draw.uvRect.y != 1.0) {
+                    float hot = smoothstep(0.15, 0.6, max(max(baseColor.r, baseColor.g), baseColor.b) * baseColor.a);
+                    baseColor.rgb *= mix(1.0, draw.uvRect.y, hot);
+                }
                 if (collectSunless) {
                     sunlessRgb = c4_quality_srgb_to_linear(clamp(sunlessRgb, 0.0, 1.0));
                 }
@@ -461,8 +535,63 @@ void main() {
             }
         }
     }
-    positionOutput = skyPass ? vec4(0.0) : vec4(worldPosition, 1.0);
-    normalOutput = skyPass ? vec4(0.0) : vec4(surfaceNormal, 1.0);
     bool receiver = !skyPass && !overlayPass && !effectPass && !hudMesh && !shadowPass;
-    materialOutput = receiver ? vec4(material.modern.xyz, material.environment.z) : vec4(0.0);
+    // Optional Enhanced water/atmosphere/sky (zero uniforms in Original): linear math,
+    // re-encoded when the target keeps source sRGB values.
+    bool linearTarget = quality.effects.w > 0.0;
+    bool viewKnown = frame.fogParams.w > 0.0;
+    vec3 skyHorizon = quality.environment.z > 0.0
+        ? c4_env_hdr_sky(quality.horizon.rgb, quality.environment.z) : quality.horizon.rgb;
+    float waterFresnel = -1.0;
+    if (skyPass && quality.environment.z > 0.0 && linearTarget) {
+        baseColor.rgb = c4_env_hdr_sky(baseColor.rgb, quality.environment.z);
+    }
+    if (receiver && viewKnown && material.config.x == Water && quality.environment.x > 0.0) {
+        vec2 bumpUV = c4TextureTransform(uv1, material.textureTransform);
+        vec3 toEye = frame.viewPosition.xzy - worldPosition;
+        vec3 waterNormal = c4_env_water_normal(texture(mtlSkin1, bumpUV).rg,
+            texture(mtlSkin1, c4_env_water_detail_uv(bumpUV)).rg, length(toEye));
+        vec3 sunLinear = c4_source_sun_known(C4_SOURCE_STATE_ARG)
+            ? frame.sunColor.rgb * 2.0 * shadowVisibility(vec3(0.0, 0.0, 1.0)) : vec3(0.0);
+        vec3 skyZenith = quality.environment.z > 0.0
+            ? c4_env_hdr_sky(quality.zenith.rgb, quality.environment.z) : quality.zenith.rgb;
+        bool traced = quality.environment.w > 0.0;
+        vec3 base = linearTarget ? baseColor.rgb
+                                 : c4_quality_srgb_to_linear(clamp(baseColor.rgb, 0.0, 1.0));
+        vec3 water = c4_env_water(base, waterNormal, toEye, -frame.sunDirection.xzy, sunLinear,
+                                  skyHorizon, skyZenith, !traced, waterFresnel);
+        baseColor.rgb = linearTarget ? water : clamp(c4_env_linear_to_srgb(water), 0.0, 1.0);
+        surfaceNormal = waterNormal;
+        if (!traced) waterFresnel = -1.0;
+    }
+    if (receiver && viewKnown && quality.environment.y > 0.0) {
+        float haze = c4_env_haze_amount(frame.viewPosition.xzy, worldPosition,
+            quality.environment.y, quality.zenith.w, quality.horizon.w);
+        baseColor.rgb = linearTarget ? mix(baseColor.rgb, skyHorizon, haze)
+            : clamp(c4_env_linear_to_srgb(mix(c4_quality_srgb_to_linear(
+                  clamp(baseColor.rgb, 0.0, 1.0)), skyHorizon, haze)), 0.0, 1.0);
+        sunOutput.rgb *= 1.0 - haze;
+    }
+    positionOutput = skyPass ? vec4(0.0) : vec4(worldPosition, 1.0);
+#ifdef C4_SCENE_VELOCITY
+    velocityOutput = c4_velocity(currentClip, previousClip);
+#endif
+    normalOutput = skyPass ? vec4(0.0) : vec4(surfaceNormal, 1.0);
+    // Enhanced Fresnel: RT reflections receive the negated per-material authored blend
+    // (glass uses dielectric F0); rt.comp applies the view-dependent
+    // coat weight. Per-material constants keep temporal material matching stable.
+    vec3 receiverMaterial = material.modern.xyz;
+    if (fresnelReflections() && material.modern.z > 0.0) {
+        bool cube = material.config.x == EnvCubeMix || material.config.x == EnvCubeAlpha ||
+            (material.config.x >= CubeNormalOptim && material.config.x <= CubeNormalMix);
+        float authored = cube ? authoredReflection(vec4(0.0), false) : material.modern.z;
+        // Glass: physical dielectric F0 (Schlick 0.04 head-on, mirror at grazing). Its
+        // authored cube blend lights a dim interior cube under alpha blending; reused
+        // against bright RT sky hits it veiled the whole window.
+        if (material.config.x == EnvCubeAlpha) authored = 0.04;
+        receiverMaterial.z = -authored;
+    }
+    materialOutput = receiver ? vec4(receiverMaterial, material.environment.z) : vec4(0.0);
+    // RT reflections replace the water sky term: low roughness, fresnel reflectivity.
+    if (waterFresnel >= 0.0) materialOutput.xyz = vec3(0.0, 0.04, waterFresnel);
 }

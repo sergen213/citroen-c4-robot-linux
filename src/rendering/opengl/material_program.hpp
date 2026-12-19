@@ -6,6 +6,7 @@
 #include "rendering/SourceLighting.hpp"
 #include "rendering/opengl/gl.hpp"
 #include "rendering/opengl/quality_material.hpp"
+#include "rendering/opengl/environment_material.hpp"
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -24,6 +25,8 @@ class OriginalMaterialProgram {
     InspectionGL& gl_;
     GLuint program_{};
     std::optional<QualityMaterialUniforms> quality_;
+    std::optional<EnvironmentMaterialUniforms> environment_;
+    bool sky_pass_{};
     const rendering::RenderScene* scene_{};
     const rendering::Instance* transformed_instance_{};
     bool fixed_normal_uploaded_{};
@@ -183,7 +186,7 @@ void main() {
 
     static std::string fragment_source() {
         return std::string("#version 120\n") + rendering::normal_shader + rendering::fixed_shader +
-            rendering::source_lighting_shader + quality_material_glsl() + R"GLSL(
+            rendering::source_lighting_shader + quality_material_glsl() + environment_material_glsl() + R"GLSL(
 uniform int technique, passIndex, overlayMode;
 uniform bool textured, fixedAlphaModulate, inspectionImage;
 uniform sampler2D baseImage, normalImage, lightImage, bumpImage, terrainImage;
@@ -295,13 +298,21 @@ void main() {
         nativeResidualSrgb = result.rgb - sourceDirectSrgb;
         if (technique >= 7 && technique <= 9) {
             // Original full RGBA and cutoff above still use authored skill9.
-            float weight = qmReflectivity;
+            float weight = qmFresnel ? reflectionWeight : qmReflectivity;
             if (technique == 8) weight *= c4_cube_normal_fresnel(normalSample, tangentView);
+            // Enhanced Fresnel: the authored skill9 blend head-on, a clear-coat mirror at grazing.
+            if (qmFresnel) weight = c4_quality_fresnel_weight(weight,
+                dot(c4_pbr_unit(normalSample.rgb * 2.0 - vec3(1.0)), c4_pbr_unit(tangentView)));
             nativeResidualSrgb = skill1.x * sourceAmbient.rgb
                 * mix(baseSample.rgb, cubeSample.rgb, weight);
         } else if (technique == 10 || technique == 11) {
+            // Enhanced Fresnel keeps the authored TFACTOR blend head-on instead of the
+            // .35 actor floor, rising toward a clear-coat mirror at grazing angles.
+            float weight = qmFresnel ? c4_quality_fresnel_weight(textureFactorAlpha,
+                dot(c4_pbr_unit(nativeWorldNormal), c4_pbr_unit(qmViewPosition - nativeWorldPosition)))
+                : qmReflectivity;
             vec3 residual = clamp(c4FixedEnvironment(baseSample.rgb, sourceIndirectDiffuse,
-                cubeSample.rgb, qmReflectivity) + sourceIndirectSpecular, 0.0, 1.0);
+                cubeSample.rgb, weight) + sourceIndirectSpecular, 0.0, 1.0);
             nativeResidualSrgb = c4_source_apply_fog(sourceLighting,
                 vec4(residual, result.a), vertexFog).rgb;
         }
@@ -309,7 +320,16 @@ void main() {
     result = c4_apply_quality(result, normalSample,
         nativeWorldPosition, nativeWorldNormal, tangentView, tangentSun,
         sourceDirectSrgb, nativeResidualSrgb);
-    gl_FragColor = result;
+    vec2 waterA = vec2(0.5), waterB = vec2(0.5);
+    if (technique == 19 && qeEnvironment.x > 0.0) {
+        vec2 bumpUV = c4TextureTransform(uv1, textureTransform);
+        waterA = texture2D(bumpImage, bumpUV).rg;
+        waterB = texture2D(bumpImage, c4_env_water_detail_uv(bumpUV)).rg;
+    }
+    result = c4_apply_environment(result, nativeWorldPosition, technique == 19, waterA, waterB);
+    gl_FragData[0] = result;
+    // Enhanced SSAO normal; discarded unless the scene enables its second draw buffer.
+    gl_FragData[1] = c4_quality_view_normal(nativeWorldNormal);
 }
 )GLSL";
     }
@@ -353,6 +373,7 @@ public:
                 lighting_locations_[i] = gl_.glGetUniformLocation(program_, name.c_str());
             }
             quality_.emplace(gl_, program_);
+            environment_.emplace(gl_, program_);
             use();
             for (int unit = 0; unit < 6; ++unit)
                 integer(static_cast<Uniform>(BaseImage + unit), unit);
@@ -384,6 +405,7 @@ public:
     void bind_frame(const rendering::FrameSnapshot& frame) {
         use();
         scene_ = &frame.scene;
+        sky_pass_ = false;
         camera_ = frame.camera.view_projection;
         transformed_instance_ = nullptr;
         fixed_normal_uploaded_ = false;
@@ -404,15 +426,18 @@ public:
         transformed_instance_ = nullptr;
         fixed_normal_uploaded_ = false;
         // Keep target HDR encoding, but sky is neither shadowed nor PBR-lit.
+        sky_pass_ = true;
         bind_quality_frame(quality, nullptr);
         quality_->pbr_enabled = false;
     }
 
     void bind_quality_frame(const rendering::quality::OpenGLQuality* quality,
                             const rendering::quality::ShadowCascades* cascades,
-                            const std::array<float, 4>* nativePositiveDepthRow = nullptr) {
+                            const std::array<float, 4>* nativePositiveDepthRow = nullptr,
+                            const QualityMatrix* viewFromWorld = nullptr) {
         use();
-        quality_->bind_frame(gl_, uniforms_, quality, cascades, visuals_, nativePositiveDepthRow);
+        quality_->bind_frame(gl_, uniforms_, quality, cascades, visuals_, nativePositiveDepthRow, viewFromWorld);
+        environment_->bind_frame(uniforms_, quality, *quality_, scene_, sky_pass_);
     }
 
     rendering::RasterState bind_instance(const rendering::Instance& instance, const rendering::MaterialPass& pass,
@@ -557,7 +582,9 @@ public:
             fixed_normal_uploaded_ = true;
         }
         integer(TechniqueId, static_cast<int>(technique));
-        integer(Textured, state.entity_skins[0].has_value() || instance.texture_index.has_value());
+        integer(Textured, (technique == Technique::FixedFunction ? state.entity_skins[0]
+            : rendering::material_texture(state, rendering::TextureRole::Color)).has_value() ||
+            instance.texture_index.has_value());
         integer(FixedAlphaModulate, alpha && alpha->modulate_diffuse);
         integer(PassIndex, static_cast<int>(passIndex));
         integer(OverlayMode, overlayMode);

@@ -129,14 +129,25 @@ float c4_post_srgb(float linearValue) {
     return 1.055 * pow(linearValue, 1.0 / 2.4) - 0.055;
 }
 
-// exposureMultiplier is 2^EV, not EV. aces >= 0.5 selects the standard fitted
-// ACES filmic curve; otherwise Reinhard. Input is scene-linear internal HDR,
-// output is [0,1] sRGB SDR (IEC 61966-2-1), NOT the Original gamma equation.
-vec3 c4_quality_tone_map(vec3 linearHdr, float exposureMultiplier, float aces) {
+// exposureMultiplier is 2^EV, not EV. mode: 0 Reinhard, 1 fitted ACES,
+// 2 Neutral. Input is the scene-linear internal HDR the raster decodes from
+// the authored sRGB colours. Neutral re-encodes every colour whose brightest
+// channel is at most 0.8 linear (0.91 encoded) unchanged, so the authored
+// colours and the original sepia grade survive exactly; brighter values roll
+// off toward 1 with their hue kept. Reinhard and ACES are filmic curves: they
+// brighten midtones and desaturate highlights, which looks cooler and greyer
+// than the original. Output is [0,1] sRGB SDR; the Original gamma ramp follows.
+vec3 c4_quality_tone_map(vec3 linearHdr, float exposureMultiplier, float mode) {
     if (!(exposureMultiplier >= 0.0) || !c4_post_finite(exposureMultiplier)) return vec3(0.0);
     vec3 exposed = c4_post_rgb(c4_post_rgb(linearHdr) * exposureMultiplier);
     vec3 mapped;
-    if (aces >= 0.5) {
+    if (mode >= 1.5) {
+        const float knee = 0.8;
+        float peak = max(exposed.r, max(exposed.g, exposed.b));
+        mapped = exposed;
+        if (peak > knee)
+            mapped *= (knee + (1.0 - knee) * (1.0 - exp(-(peak - knee) / (1.0 - knee)))) / peak;
+    } else if (mode >= 0.5) {
         mapped = (exposed * (2.51 * exposed + vec3(0.03)))
             / (exposed * (2.43 * exposed + vec3(0.59)) + vec3(0.14));
     } else {

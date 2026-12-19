@@ -399,6 +399,7 @@ inline void write_runtime_diagnostics(const std::filesystem::path& path,
         json.write("\"active_shadows\":{\n");
         json.field("mode", diagnostics.authored_source_shadows ? "authored" :
                    diagnostics.active_shadow_cascades ? "supplemental" : "off");
+        json.field("vehicle", diagnostics.authored_source_shadows && diagnostics.active_shadow_cascades != 0);
         json.field("cascades", diagnostics.active_shadow_cascades);
         json.field("size", diagnostics.active_shadow_size, true);
         json.write("},\n");

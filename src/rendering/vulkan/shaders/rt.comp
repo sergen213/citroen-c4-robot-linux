@@ -4,6 +4,8 @@
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_buffer_reference_uvec2 : require
 #extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_ballot : require
 #include "../../material_fixed.glsl"
 #include "../../material_normal.glsl"
 #include "../../quality/quality_pbr.glsl"
@@ -50,9 +52,15 @@ layout(set = 0, binding = 12) uniform samplerCube irradiance_environment;
 layout(set = 0, binding = 13) uniform samplerCube prefiltered_environment;
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer VertexFloats { float values[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer IndexWords { uint values[]; };
-layout(push_constant) uniform Push { vec4 camera; uvec4 config; vec4 environment; } pushData;
-// camera.w = numeric native optional flags (bit 0 HQ, bit 1 HDR).
-// config = {width, height, independent effect bits 1/2/4, frameIndex}.
+layout(push_constant) uniform Push { vec4 camera; uvec4 config; vec4 environment; uvec4 samples; uvec4 target; } pushData;
+// camera.w = numeric native optional flags (bit 1 HDR).
+// config = {traced width, height, independent effect bits 1/2/4, frameIndex}.
+// samples = {reflection, shadow, GI rays per pixel, 0}.
+// target = {full width, height, reduced (bool), jitter phase}: a reduced trace samples the
+// full-size G-buffer at a per-frame jittered point of each traced texel's footprint (so the
+// temporal denoiser accumulates every full-size pixel) and stores the RT change
+// (color - base), alpha 0 marking texels without geometry, for rt_upsample.comp.
+const vec2 TRACE_JITTER[4] = vec2[4](vec2(0.25, 0.25), vec2(0.75, 0.75), vec2(0.75, 0.25), vec2(0.25, 0.75));
 // environment = {prefiltered max LOD, prepared bool, 0, 0}; prepared cubes are linear.
 // sourceVisuals.sunDirection.w = known bool; xyz stays in original shader space.
 
@@ -159,7 +167,9 @@ float normalOptimAlpha(InstanceData instance, MeshData mesh, uvec3 triangle,
         tangentView += weights[i] * vertexView;
         tangentSun += weights[i] * vertexSun;
     }
-    vec4 normalSample = textureLod(textures[nonuniformEXT(instance.sourceTextures.x)], uv, 0.0);
+    // Known-unassigned mtlSkin1: the original effect binds a NULL stage, which D3D9 samples as (0,0,0,1).
+    vec4 normalSample = instance.sourceTextures.x == 0xffffffffu ? vec4(0.0, 0.0, 0.0, 1.0)
+        : textureLod(textures[nonuniformEXT(instance.sourceTextures.x)], uv, 0.0);
     return c4_normal_shade(colorSample, normalSample, tangentView, tangentSun,
                            instance.materialAmbient, instance.skill1, 1.0).a;
 }
@@ -185,8 +195,9 @@ bool alphaAccept(uint instanceIndex, uint primitive, vec2 barycentric) {
 struct Surface { vec3 color; vec3 normal; };
 bool traceSurface(vec3 origin, vec3 direction, float maximumDistance, out Surface hit) {
     rayQueryEXT query;
-    // Force triangle candidates through explicit opaque confirmation; no face cull.
-    rayQueryInitializeEXT(query, scene, gl_RayFlagsNoOpaqueEXT, 0xff,
+    // Opaque instances commit in hardware; alpha-tested instances are TLAS-flagged
+    // no-opaque and reach alphaAccept. No face cull.
+    rayQueryInitializeEXT(query, scene, gl_RayFlagsNoneEXT, 0xff,
         origin, 0.001, direction, maximumDistance);
     while (rayQueryProceedEXT(query)) {
         if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionTriangleEXT
@@ -232,7 +243,7 @@ bool traceSurface(vec3 origin, vec3 direction, float maximumDistance, out Surfac
 }
 bool traceShadow(vec3 origin, vec3 direction) {
     rayQueryEXT query;
-    rayQueryInitializeEXT(query, scene, gl_RayFlagsNoOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+    rayQueryInitializeEXT(query, scene, gl_RayFlagsTerminateOnFirstHitEXT,
         0xff, origin, 0.001, direction, 10000.0);
     while (rayQueryProceedEXT(query)) {
         if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionTriangleEXT
@@ -256,20 +267,25 @@ vec3 environmentRadiance(vec3 linearRadiance) {
     return mix(1.055 * pow(value, vec3(1.0 / 2.4)) - 0.055, 12.92 * value,
                lessThanEqual(value, vec3(0.0031308)));
 }
-void main() {
+// counts = {reflection, shadow, gi, validPixels} queries issued by this pixel.
+void shadePixel(inout uvec4 counts) {
     uvec2 coordinate = gl_GlobalInvocationID.xy;
     if (any(greaterThanEqual(coordinate, pushData.config.xy))) return;
-    ivec2 pixel = ivec2(coordinate);
+    bool reduced = pushData.target.z != 0u;
+    ivec2 pixel = reduced
+        ? min(ivec2((vec2(coordinate) + TRACE_JITTER[pushData.target.w & 3u]) * vec2(pushData.target.xy) / vec2(pushData.config.xy)),
+              ivec2(pushData.target.xy) - 1)
+        : ivec2(coordinate);
     vec3 base = texelFetch(baseColor, pixel, 0).rgb;
     vec4 position = texelFetch(worldPosition, pixel, 0);
     vec3 normal = texelFetch(worldNormal, pixel, 0).xyz;
     float normalLengthSquared = dot(normal, normal);
     if (position.a <= 0.0 || any(isnan(position)) || any(isinf(position))
         || any(isnan(normal)) || any(isinf(normal)) || normalLengthSquared < 1e-8) {
-        imageStore(rawColor, pixel, vec4(base, 1.0));
+        imageStore(rawColor, ivec2(coordinate), reduced ? vec4(0.0) : vec4(base, 1.0));
         return;
     }
-    atomicAdd(counters.validPixels, 1u);
+    counts.w = 1u;
     normal *= inversesqrt(normalLengthSquared);
     vec3 fromCamera = position.xyz - pushData.camera.xyz;
     float cameraDistanceSquared = dot(fromCamera, fromCamera);
@@ -279,33 +295,36 @@ void main() {
     vec3 origin = position.xyz + normal * bias;
     randomState = (coordinate.x * 1973u + coordinate.y * 9277u + pushData.config.w * 26699u) ^ 0x68bc21ebu;
     randomState |= 1u;
-    bool highQuality = (uint(pushData.camera.w) & 1u) != 0u;
     vec4 receiver = texelFetch(material_receiver, pixel, 0);
     float roughness = clamp(receiver.y, 0.04, 1.0);
-    float reflectivity = clamp(receiver.z, 0.0, 1.0);
+    // Enhanced Fresnel receivers store the negated authored blend: apply the same
+    // view-dependent clear-coat weight as raster (glass stays see-through head-on).
+    float reflectivity = receiver.z < 0.0
+        ? c4_quality_fresnel_weight(-receiver.z, dot(normal, incoming))
+        : clamp(receiver.z, 0.0, 1.0);
     vec3 sunDirection = sourceVisuals.sunDirection.w > 0.5
         ? normalize(sourceVisuals.sunDirection.xyz.xzy) : SUN_DIRECTION;
-    // Native optional quality: bounded reflection/shadow/GI budgets are 2/4/2
-    // for HQ and 1/1/1 for baseline; disabled effects issue no queries.
+    // Per-effect ray counts come from the ray budget (8 = 2/4/2, baseline 1/1/1);
+    // disabled effects issue no queries.
     vec3 color = base;
     if ((pushData.config.z & 2u) != 0u) {
-        uint sampleCount = highQuality ? 4u : 1u;
+        uint sampleCount = pushData.samples.y;
         float visibility = 0.0;
         for (uint sampleIndex = 0u; sampleIndex < sampleCount; ++sampleIndex) {
             vec3 direction = sunSample(sunDirection);
-            atomicAdd(counters.shadow, 1u);
+            ++counts.y;
             bool blocked = traceShadow(origin, direction);
             visibility += blocked && dot(normal, direction) > 0.0 ? 0.0 : 1.0;
         }
         color -= texelFetch(sun_direct, pixel, 0).rgb * (1.0 - visibility / float(sampleCount));
     }
     if ((pushData.config.z & 4u) != 0u) {
-        uint sampleCount = highQuality ? 2u : 1u;
+        uint sampleCount = pushData.samples.z;
         vec3 radiance = vec3(0.0);
         for (uint sampleIndex = 0u; sampleIndex < sampleCount; ++sampleIndex) {
             vec3 direction = cosineHemisphere(normal);
             Surface hit;
-            atomicAdd(counters.gi, 1u);
+            ++counts.z;
             if (traceSurface(origin, direction, 10000.0, hit))
                 radiance += hitRadiance(hit, sunDirection);
             else if (pushData.environment.y > 0.5)
@@ -316,12 +335,12 @@ void main() {
         color += GI_GAIN * base * (radiance / float(sampleCount));
     }
     if ((pushData.config.z & 1u) != 0u && reflectivity > 0.0) {
-        uint sampleCount = highQuality ? 2u : 1u;
+        uint sampleCount = pushData.samples.x;
         vec3 radiance = vec3(0.0);
         for (uint sampleIndex = 0u; sampleIndex < sampleCount; ++sampleIndex) {
             vec3 direction = reflectionSample(normal, incoming, roughness);
             Surface hit;
-            atomicAdd(counters.reflection, 1u);
+            ++counts.x;
             if (traceSurface(origin, direction, 10000.0, hit))
                 radiance += hitRadiance(hit, sunDirection);
             else if (pushData.environment.y > 0.5)
@@ -332,5 +351,18 @@ void main() {
         }
         color = mix(color, radiance / float(sampleCount), reflectivity);
     }
-    imageStore(rawColor, pixel, vec4(color, 1.0));
+    imageStore(rawColor, ivec2(coordinate), reduced ? vec4(color - base, 1.0) : vec4(color, 1.0));
+}
+void main() {
+    uvec4 counts = uvec4(0u);
+    shadePixel(counts);
+    // One atomic per counter and subgroup instead of one per query: 4K frames issued
+    // tens of millions of same-address atomics. Sums are unchanged.
+    counts = subgroupAdd(counts);
+    if (subgroupElect()) {
+        if (counts.x != 0u) atomicAdd(counters.reflection, counts.x);
+        if (counts.y != 0u) atomicAdd(counters.shadow, counts.y);
+        if (counts.z != 0u) atomicAdd(counters.gi, counts.z);
+        if (counts.w != 0u) atomicAdd(counters.validPixels, counts.w);
+    }
 }

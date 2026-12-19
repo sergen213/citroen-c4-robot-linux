@@ -1,5 +1,6 @@
 #include "quality.hpp"
 #include "rendering/quality/ShadowCascades.hpp"
+#include "rendering/VehicleShadowScene.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -38,7 +39,9 @@ struct QualityPasses::Impl {
     GpuTimeline* timeline{};
     struct Buffer { VkBuffer buffer{}; VkDeviceMemory memory{}; void* mapped{}; };
     struct Target { VkImage image{}; VkDeviceMemory memory{}; VkImageView view{}; VkFramebuffer framebuffer{}; VkExtent2D extent{}; };
-    enum Slot : unsigned { Normal, Ao, AoHorizontal, AoFiltered, Bright, BloomHorizontal, BloomFiltered, Mapped, Antialiased, SlotCount };
+    // Slots from Antialiased on run at the output size; TaaA/TaaB alternate as
+    // the temporal resolve's output and the next frame's history.
+    enum Slot : unsigned { Normal, Ao, AoHorizontal, AoFiltered, Bright, BloomHorizontal, BloomFiltered, Mapped, Antialiased, Focused, Sharpened, TaaA, TaaB, Blurred, SlotCount };
     Context context;
     VkDevice device{};
     VkExtent2D extent{};
@@ -62,12 +65,16 @@ struct QualityPasses::Impl {
     VulkanShadowUniforms shadow_data{};
     unsigned shadow_resolution{};
     bool initialized{}, shadow_readable{};
-    static constexpr std::array<unsigned,SlotCount> modes{9,10,11,12,13,14,15,16,17};
+    static constexpr std::array<unsigned,SlotCount> modes{9,10,11,12,13,14,15,16,17,19,18,20,20,21};
     static constexpr std::array<VkFormat,SlotCount> formats{
         VK_FORMAT_R16G16B16A16_SFLOAT,
         VK_FORMAT_R16_SFLOAT,VK_FORMAT_R16_SFLOAT,VK_FORMAT_R16_SFLOAT,
         VK_FORMAT_R16G16B16A16_SFLOAT,VK_FORMAT_R16G16B16A16_SFLOAT,VK_FORMAT_R16G16B16A16_SFLOAT,
-        VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM};
+        VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_R8G8B8A8_UNORM,
+        VK_FORMAT_R16G16B16A16_SFLOAT,VK_FORMAT_R16G16B16A16_SFLOAT,VK_FORMAT_R8G8B8A8_UNORM};
+    VkExtent2D output_extent{};
+    unsigned taa_parity{};
+    bool taa_history{};
 
     explicit Impl(const Context& value):context(value),device(value.device) {
         if(!device || !context.physical) throw std::invalid_argument("Vulkan quality requires a live physical/device pair");
@@ -205,8 +212,8 @@ struct QualityPasses::Impl {
         globals_buffer=make_buffer(sizeof(VulkanGlobals)); quality_buffer=make_buffer(sizeof(quality::QualityUniforms));
         matrices_buffer=make_buffer(sizeof(PostMatrices)); shadows_buffer=make_buffer(sizeof(VulkanShadowUniforms));
         std::memset(shadows_buffer.mapped,0,sizeof(VulkanShadowUniforms));
-        std::array<VkDescriptorSetLayoutBinding,10> bindings{};
-        constexpr std::array<unsigned,10> numbers{0,1,2,3,4,5,6,7,11,14};
+        std::array<VkDescriptorSetLayoutBinding,12> bindings{};
+        constexpr std::array<unsigned,12> numbers{0,1,2,3,4,5,6,7,8,9,11,14};
         for(unsigned i=0;i<bindings.size();++i) {
             bindings[i].binding=numbers[i]; bindings[i].descriptorCount=1;
             bindings[i].descriptorType=(numbers[i]==1 || numbers[i]>=10)?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -216,22 +223,26 @@ struct QualityPasses::Impl {
         check(vkCreateDescriptorSetLayout(device,&layout,nullptr,&descriptor_layout),"create quality descriptor layout");
         VkPipelineLayoutCreateInfo pipeline{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO}; pipeline.setLayoutCount=1; pipeline.pSetLayouts=&descriptor_layout;
         check(vkCreatePipelineLayout(device,&pipeline,nullptr,&pipeline_layout),"create quality pipeline layout");
-        const std::array<VkDescriptorPoolSize,2> sizes{{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,7*SlotCount},{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,3*SlotCount}}};
+        const std::array<VkDescriptorPoolSize,2> sizes{{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,9*SlotCount},{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,3*SlotCount}}};
         VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; pool.maxSets=SlotCount; pool.poolSizeCount=2; pool.pPoolSizes=sizes.data();
         check(vkCreateDescriptorPool(device,&pool,nullptr,&descriptor_pool),"create quality descriptor pool");
         std::array<VkDescriptorSetLayout,SlotCount> layouts{}; layouts.fill(descriptor_layout);
         VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; allocation.descriptorPool=descriptor_pool; allocation.descriptorSetCount=SlotCount; allocation.pSetLayouts=layouts.data();
         check(vkAllocateDescriptorSets(device,&allocation,sets.data()),"allocate persistent quality sets");
-        VkShaderModule vertex{},fragment{};
+        VkShaderModule vertex{},fragment{},temporal_fragment{};
+        const auto release=[&]{for(auto* module:{&vertex,&fragment,&temporal_fragment})if(*module)vkDestroyShaderModule(device,*module,nullptr);};
         try {
-            vertex=shader("fullscreen.vert.spv"); fragment=shader("compose.frag.spv");
-            for(unsigned i=0;i<SlotCount;++i) { passes[i]=make_pass(formats[i],false); pipelines[i]=make_pipeline(vertex,fragment,i); }
-        } catch(...) { if(vertex)vkDestroyShaderModule(device,vertex,nullptr);if(fragment)vkDestroyShaderModule(device,fragment,nullptr);throw; }
-        vkDestroyShaderModule(device,vertex,nullptr); vkDestroyShaderModule(device,fragment,nullptr);
+            vertex=shader("fullscreen.vert.spv"); fragment=shader("compose.frag.spv"); temporal_fragment=shader("post_temporal.frag.spv");
+            for(unsigned i=0;i<SlotCount;++i) {
+                passes[i]=make_pass(formats[i],false);
+                pipelines[i]=make_pipeline(vertex,modes[i]>=20?temporal_fragment:fragment,i);
+            }
+        } catch(...) { release(); throw; }
+        release();
         if(shadow_format!=VK_FORMAT_UNDEFINED)shadow_pass=make_pass(shadow_format,true);
         initialized=true;
     }
-    void clear_targets() noexcept { for(auto& target:targets)destroy(target); extent={}; }
+    void clear_targets() noexcept { for(auto& target:targets)destroy(target); extent=output_extent={}; taa_history=false; }
     void clear_shadows() noexcept {
         for(auto& frame:shadow_frames){if(frame)vkDestroyFramebuffer(device,frame,nullptr);frame={};}
         for(auto& view:shadow_layers){if(view)vkDestroyImageView(device,view,nullptr);view={};}
@@ -252,19 +263,20 @@ struct QualityPasses::Impl {
         if(linear)vkDestroySampler(device,linear,nullptr);if(nearest)vkDestroySampler(device,nearest,nullptr);
         linear={};nearest={};initialized=false;caps={};shadow_format=VK_FORMAT_UNDEFINED;
     }
-    void resize(VkExtent2D size,const quality::ResolvedGraphics& graphics) {
-        if(!size.width || !size.height)throw std::invalid_argument("Vulkan quality extent is empty");
+    void resize(VkExtent2D size,VkExtent2D output,const quality::ResolvedGraphics& graphics) {
+        if(!size.width || !size.height || !output.width || !output.height)throw std::invalid_argument("Vulkan quality extent is empty");
         if(!initialized){try{initialize();}catch(...){destroy();throw;}}
+        if(graphics.taa!=settings.taa)taa_history=false;
         settings=graphics;
-        if(size.width!=extent.width || size.height!=extent.height) {
+        if(size.width!=extent.width || size.height!=extent.height || output.width!=output_extent.width || output.height!=output_extent.height) {
             clear_targets();
             try {
                 for(unsigned i=0;i<SlotCount;++i) {
-                    VkExtent2D target_size=size;
+                    VkExtent2D target_size=i>=Antialiased?output:size;
                     if(i>=Bright && i<=BloomFiltered)target_size={std::max(1u,size.width/2),std::max(1u,size.height/2)};
                     targets[i]=make_target(target_size,formats[i],passes[i]);
                 }
-                extent=size;
+                extent=size;output_extent=output;
             }catch(...){clear_targets();throw;}
         }
         // Capabilities retain the explicit resource probe; Off owns no CSM atlas.
@@ -289,27 +301,30 @@ struct QualityPasses::Impl {
             }
             }
         }
-        caps.fxaa=caps.ssao=caps.bloom=caps.internal_hdr=true;
+        caps.fxaa=caps.ssao=caps.bloom=caps.internal_hdr=caps.sharpen=caps.depth_of_field=caps.taa=caps.motion_blur=true;
         if(shadow.image){caps.max_shadow_cascades=4;caps.max_shadow_size=std::max(caps.max_shadow_size,shadow_resolution);}
     }
-    void update_set(unsigned slot,VkImageView scene,VkImageView depth,VkImageView normal,VkImageView ao,VkImageView bloom,VkImageLayout depth_layout) {
-        const std::array<VkDescriptorImageInfo,7> images{{
+    void update_set(unsigned slot,VkImageView scene,VkImageView depth,VkImageView normal,VkImageView ao,VkImageView bloom,VkImageLayout depth_layout,
+                    VkImageView history=VK_NULL_HANDLE,VkImageView velocity=VK_NULL_HANDLE) {
+        const std::array<VkDescriptorImageInfo,9> images{{
             {linear,scene,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {linear,scene,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {linear,scene,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {nearest,depth,depth_layout},
             {nearest,normal,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {nearest,ao,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-            {linear,bloom,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}}};
-        const std::array<unsigned,7> image_bindings{0,2,3,4,5,6,7};
+            {linear,bloom,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {linear,history?history:scene,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {nearest,velocity?velocity:scene,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}}};
+        const std::array<unsigned,9> image_bindings{0,2,3,4,5,6,7,8,9};
         const std::array<VkDescriptorBufferInfo,3> buffers{{
             {globals_buffer.buffer,0,sizeof(VulkanGlobals)},
             {quality_buffer.buffer,0,sizeof(quality::QualityUniforms)},
             {matrices_buffer.buffer,0,sizeof(PostMatrices)}}};
         const std::array<unsigned,3> buffer_bindings{1,11,14};
-        std::array<VkWriteDescriptorSet,10> writes{};
-        for(unsigned i=0;i<7;++i) { writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=sets[slot];writes[i].dstBinding=image_bindings[i];writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;writes[i].pImageInfo=&images[i]; }
-        for(unsigned i=0;i<3;++i) {auto& write=writes[i+7];write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;write.dstSet=sets[slot];write.dstBinding=buffer_bindings[i];write.descriptorCount=1;write.descriptorType=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;write.pBufferInfo=&buffers[i];}
+        std::array<VkWriteDescriptorSet,12> writes{};
+        for(unsigned i=0;i<9;++i) { writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=sets[slot];writes[i].dstBinding=image_bindings[i];writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;writes[i].pImageInfo=&images[i]; }
+        for(unsigned i=0;i<3;++i) {auto& write=writes[i+9];write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;write.dstSet=sets[slot];write.dstBinding=buffer_bindings[i];write.descriptorCount=1;write.descriptorType=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;write.pBufferInfo=&buffers[i];}
         vkUpdateDescriptorSets(device,static_cast<unsigned>(writes.size()),writes.data(),0,nullptr);
     }
     void draw(VkCommandBuffer command,unsigned slot) {
@@ -323,21 +338,25 @@ struct QualityPasses::Impl {
         vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline_layout,0,1,&sets[slot],0,nullptr);
         vkCmdDraw(command,3,1,0,0);vkCmdEndRenderPass(command);++stats.post_passes;
     }
-    QualityOutput post(VkCommandBuffer command,VkImageView input,VkImageView resolved_depth,VkImageView world_normal,const CameraState& camera,const VulkanGlobals& globals,bool input_hdr) {
-        stats.post_passes=0;stats.fxaa=stats.ssao=stats.bloom=stats.internal_hdr=false;
-        const bool active=settings.post_aa==quality::PostAA::Fxaa || settings.ssao || settings.bloom || settings.internal_hdr || settings.exposure_ev!=0.f;
+    QualityOutput post(VkCommandBuffer command,VkImageView input,VkImageView resolved_depth,VkImageView world_normal,const CameraState& camera,const VulkanGlobals& globals,bool input_hdr,const TemporalInput& temporal) {
+        stats.post_passes=0;stats.fxaa=stats.ssao=stats.bloom=stats.internal_hdr=stats.taa=stats.motion_blur=false;
+        const bool active=settings.post_aa==quality::PostAA::Fxaa || settings.ssao || settings.bloom || settings.internal_hdr || settings.exposure_ev!=0.f
+            || settings.sharpen>0.f || settings.depth_of_field || settings.taa || settings.motion_blur;
         if(!active)return {VK_NULL_HANDLE,input,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,0};
         if(!initialized || !extent.width)throw std::logic_error("Vulkan quality prepare must precede record_post");
-        if(!input || (settings.ssao && (!resolved_depth || !world_normal)))throw std::invalid_argument("Vulkan quality missing resolved depth/normal input");
+        if(!input || (settings.ssao && (!resolved_depth || !world_normal)) || ((settings.depth_of_field || settings.taa) && !resolved_depth)
+            || ((settings.taa || settings.motion_blur) && !temporal.velocity))throw std::invalid_argument("Vulkan quality missing resolved depth/normal/velocity input");
         auto effective=settings;effective.internal_hdr=effective.internal_hdr && input_hdr;
         VulkanGlobals post_globals=globals;
         post_globals.world_to_view=camera.view;
         std::memcpy(globals_buffer.mapped,&post_globals,sizeof(post_globals));
-        const auto uniform=quality::quality_uniforms(effective,extent.width,extent.height);
+        auto uniform=quality::quality_uniforms(effective,extent.width,extent.height);
+        const bool history=settings.taa && taa_history && !temporal.reset;
+        uniform.temporal={temporal.jitter_uv[0],temporal.jitter_uv[1],history?0.f:1.f,float(extent.width)/float(output_extent.width)};
         std::memcpy(quality_buffer.mapped,&uniform,sizeof(uniform));
         PostMatrices matrices{};
-        if(settings.ssao) {
-            if(!camera.projection_known)throw std::runtime_error("SSAO requires the actual propagated camera projection");
+        if(settings.ssao || settings.depth_of_field) {
+            if(!camera.projection_known)throw std::runtime_error("SSAO/depth of field requires the actual propagated camera projection");
             matrices.projection=camera.projection;
             // raster.vert applies these same GL->Vulkan clip changes.
             for(unsigned c=0;c<4;++c){matrices.projection[c*4+1]=-matrices.projection[c*4+1];matrices.projection[c*4+2]=(matrices.projection[c*4+2]+matrices.projection[c*4+3])*.5f;}
@@ -352,7 +371,8 @@ struct QualityPasses::Impl {
         std::memcpy(matrices_buffer.mapped,&matrices,sizeof(matrices));
         // Every descriptor names a real sampled input. Unused specialization
         // bindings use input rather than unread/uninitialized output attachments.
-        auto render=[&](unsigned slot,VkImageView scene,VkImageView depth,VkImageView normal,VkImageView ao,VkImageView bloom,VkImageLayout depth_layout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL){update_set(slot,scene,depth,normal,ao,bloom,depth_layout);draw(command,slot);};
+        auto render=[&](unsigned slot,VkImageView scene,VkImageView depth,VkImageView normal,VkImageView ao,VkImageView bloom,VkImageLayout depth_layout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VkImageView history_view=VK_NULL_HANDLE,VkImageView velocity=VK_NULL_HANDLE){update_set(slot,scene,depth,normal,ao,bloom,depth_layout,history_view,velocity);draw(command,slot);};
         VkImageView ao=input,bloom=input;
         if(settings.ssao) {
             render(Normal,input,resolved_depth,world_normal,input,input,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
@@ -372,12 +392,31 @@ struct QualityPasses::Impl {
         render(Mapped,input,input,input,ao,bloom);stats.internal_hdr=effective.internal_hdr;
         if(timeline)timeline->mark(command,"tonemap");
         unsigned final_slot=Mapped;
-        if(settings.post_aa==quality::PostAA::Fxaa){render(Antialiased,targets[Mapped].view,input,input,input,input);final_slot=Antialiased;stats.fxaa=true;if(timeline)timeline->mark(command,"fxaa");}
+        if(settings.taa){
+            // Resolve into one history target while reading the other; the result
+            // is this frame's image and next frame's history.
+            const unsigned resolved=taa_parity?TaaB:TaaA,previous=taa_parity?TaaA:TaaB;
+            // Without history the shader ignores it; bind a written image, not a fresh target.
+            render(resolved,targets[Mapped].view,resolved_depth,input,input,input,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                   history?targets[previous].view:targets[Mapped].view,temporal.velocity);
+            final_slot=resolved;taa_parity^=1u;taa_history=true;stats.taa=true;
+            if(timeline)timeline->mark(command,"taa");
+        }
+        if(settings.motion_blur){
+            render(Blurred,targets[final_slot].view,input,input,input,input,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_NULL_HANDLE,temporal.velocity);
+            final_slot=Blurred;stats.motion_blur=true;
+            if(timeline)timeline->mark(command,"motion_blur");
+        }
+        if(settings.post_aa==quality::PostAA::Fxaa){render(Antialiased,targets[final_slot].view,input,input,input,input);final_slot=Antialiased;stats.fxaa=true;if(timeline)timeline->mark(command,"fxaa");}
+        if(settings.depth_of_field){render(Focused,targets[final_slot].view,resolved_depth,input,input,input,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);final_slot=Focused;if(timeline)timeline->mark(command,"dof");}
+        if(settings.sharpen>0.f){render(Sharpened,targets[final_slot].view,input,input,input,input);final_slot=Sharpened;if(timeline)timeline->mark(command,"sharpen");}
         return {targets[final_slot].image,targets[final_slot].view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,stats.post_passes};
     }
     void record_shadow(VkCommandBuffer command,const FrameSnapshot& frame,const SourceLightingState& lighting,void* user,ShadowDraw callback) {
         shadow_data={};stats.shadow_cascades=stats.shadow_size=0;
-        if(authored_source_shadows(frame.scene)){
+        // Authored STQ shadows own the world; vehicle shadows add only the car/robot map.
+        const bool vehicle=vehicle_shadow_mode(frame.scene,settings);
+        if(authored_source_shadows(frame.scene)&&!vehicle){
             std::memcpy(shadows_buffer.mapped,&shadow_data,sizeof(shadow_data));
             return;
         }
@@ -400,9 +439,11 @@ struct QualityPasses::Impl {
                 // vecSunDir polarity nor a fabricated sun enters this volume.
                 const auto& rays=directional->direction_type;
                 const std::array<float,3> sun_rays{rays[0],rays[2],rays[1]};
-                const auto cascades=quality::build_shadow_cascades(inverse_vp,sun_rays,
-                    frame.camera.clip_near,frame.camera.clip_far,-1,1,count,
-                    shadow_resolution,quality::native_shadow_split_lambda,padding);
+                const auto cascades=vehicle
+                    ? quality::build_vehicle_shadow(vehicle_shadow_bounds(frame),sun_rays,shadow_resolution)
+                    : quality::build_shadow_cascades(inverse_vp,sun_rays,
+                        frame.camera.clip_near,frame.camera.clip_far,-1,1,count,
+                        shadow_resolution,quality::native_shadow_split_lambda,padding);
                 if(cascades) {
                     shadow_data.matrices=cascades->matrices;shadow_data.splits=cascades->split_depths;
                     for(unsigned i=0;i<3;++i){
@@ -410,12 +451,13 @@ struct QualityPasses::Impl {
                         shadow_data.view_position[i]=frame.camera.view_position[i];
                         shadow_data.sun_direction[i]=sun_rays[i];
                     }
-                    shadow_data.params={static_cast<float>(count),1.f/static_cast<float>(shadow_resolution),0,0};
-                    for(unsigned i=0;i<count;++i){
+                    shadow_data.params={static_cast<float>(cascades->count),1.f/static_cast<float>(shadow_resolution),
+                                        settings.soft_shadow_light,0};
+                    for(unsigned i=0;i<cascades->count;++i){
                         shadow_data.constant_bias[i]=cascades->depth_bias[i][0];
                         shadow_data.slope_bias[i]=cascades->depth_bias[i][1];
                     }
-                    stats.shadow_cascades=count;stats.shadow_size=shadow_resolution;
+                    stats.shadow_cascades=cascades->count;stats.shadow_size=shadow_resolution;
                 }
             }
         }
@@ -446,10 +488,10 @@ struct QualityPasses::Impl {
 };
 QualityPasses::QualityPasses(const Context& context):impl_(std::make_unique<Impl>(context)){}
 QualityPasses::~QualityPasses()=default;
-void QualityPasses::prepare(VkExtent2D extent,const quality::ResolvedGraphics& settings){impl_->resize(extent,settings);}
+void QualityPasses::prepare(VkExtent2D render,VkExtent2D output,const quality::ResolvedGraphics& settings){impl_->resize(render,output,settings);}
 void QualityPasses::record_shadows(VkCommandBuffer command,const FrameSnapshot& frame,const SourceLightingState& lighting,void* user,ShadowDraw draw){impl_->record_shadow(command,frame,lighting,user,draw);}
 void QualityPasses::set_timeline(GpuTimeline* timeline) noexcept{impl_->timeline=timeline;}
-QualityOutput QualityPasses::record_post(VkCommandBuffer command,VkImageView color,VkImageView depth,VkImageView normal,const CameraState& camera,const VulkanGlobals& globals,bool hdr){return impl_->post(command,color,depth,normal,camera,globals,hdr);}
+QualityOutput QualityPasses::record_post(VkCommandBuffer command,VkImageView color,VkImageView depth,VkImageView normal,const CameraState& camera,const VulkanGlobals& globals,bool hdr,const TemporalInput& temporal){return impl_->post(command,color,depth,normal,camera,globals,hdr,temporal);}
 VkImageView QualityPasses::shadow_view()const noexcept{return impl_->shadow.view;}
 VkSampler QualityPasses::shadow_sampler()const noexcept{return impl_->nearest;}
 VkBuffer QualityPasses::shadow_uniform_buffer()const noexcept{return impl_->shadows_buffer.buffer;}

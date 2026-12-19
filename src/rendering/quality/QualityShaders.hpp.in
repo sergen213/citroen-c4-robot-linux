@@ -2,6 +2,8 @@
 
 namespace c4::rendering::quality {
 inline constexpr char post_shader[] = R"C4QUALITY(@C4_QUALITY_POST_SHADER@)C4QUALITY";
+inline constexpr char display_shader[] = R"C4QUALITY(@C4_QUALITY_DISPLAY_SHADER@)C4QUALITY";
 inline constexpr char pbr_shader[] = R"C4QUALITY(@C4_QUALITY_PBR_SHADER@)C4QUALITY";
 inline constexpr char shadow_shader[] = R"C4QUALITY(@C4_QUALITY_SHADOW_SHADER@)C4QUALITY";
+inline constexpr char environment_shader[] = R"C4QUALITY(@C4_QUALITY_ENVIRONMENT_SHADER@)C4QUALITY";
 } // namespace c4::rendering::quality

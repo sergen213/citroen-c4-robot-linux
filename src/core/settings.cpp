@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cerrno>
 #include <charconv>
 #include <cctype>
@@ -17,6 +18,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 namespace c4 {
 namespace {
@@ -24,12 +26,20 @@ namespace {
 using namespace rendering::quality;
 using assets::SourceProfile;
 
-constexpr std::array<std::pair<std::string_view, std::string_view>, 11> graphics_options{{
+constexpr auto graphics_options = std::to_array<std::pair<std::string_view, std::string_view>>({
     {"--msaa", "msaa"}, {"--post-aa", "post_aa"}, {"--ssao", "ssao"},
     {"--shadows", "shadows"}, {"--pbr", "pbr"}, {"--internal-hdr", "internal_hdr"},
     {"--bloom", "bloom"}, {"--exposure-ev", "exposure_ev"}, {"--tone-map", "tone_map"},
-    {"--texture-filter", "texture_filter"}, {"--denoising", "denoising"}
-}};
+    {"--texture-filter", "texture_filter"}, {"--denoising", "denoising"},
+    {"--soft-particles", "soft_particles"}, {"--particle-glow", "particle_glow"},
+    {"--particle-smoothing", "particle_smoothing"},
+    {"--sharpen", "sharpen"}, {"--dof", "dof"},
+    {"--taa", "taa"}, {"--render-scale", "render_scale"}, {"--motion-blur", "motion_blur"},
+    {"--vehicle-shadows", "vehicle_shadows"}, {"--soft-shadows", "soft_shadows"},
+    {"--enhanced-water", "enhanced_water"}, {"--atmosphere", "atmosphere"}, {"--hdr-sky", "hdr_sky"},
+    {"--rt-resolution-scale", "rt_resolution_scale"}, {"--rt-ray-budget", "rt_ray_budget"},
+    {"--fresnel-reflections", "fresnel_reflections"}, {"--specular-aa", "specular_aa"}
+});
 
 struct SourceOption {
     std::string_view flag, key;
@@ -76,8 +86,7 @@ void source_option(Settings& settings, std::string_view key, std::string_view va
         if (key != option.key) continue;
         settings.source_profile.*option.member =
             static_cast<std::uint8_t>(number<unsigned>(value, 0, option.maximum, key));
-        if (option.member == &SourceProfile::cgm) settings.source_cgm_explicit = true;
-        if (option.member == &SourceProfile::stq) settings.source_stq_explicit = true;
+        if (auto* flag = source_selector_explicit(settings, option.member)) *flag = true;
         return;
     }
     invalid(key, "unknown original source selector");
@@ -150,6 +159,24 @@ std::string_view frame_interpolation_name(FrameInterpolation mode) {
     return mode == FrameInterpolation::On ? "on" : mode == FrameInterpolation::Off ? "off" : "auto";
 }
 
+HudLayout hud_layout(std::string_view value, std::string_view field) {
+    if (value == "auto") return HudLayout::Auto;
+    if (value == "centered") return HudLayout::Centered;
+    if (value == "edges") return HudLayout::Edges;
+    invalid(field, "expected auto, centered or edges");
+}
+
+WorldTexturePackMode world_texture_pack_mode(std::string_view value, std::string_view field) {
+    if (value == "auto") return WorldTexturePackMode::Auto;
+    if (value == "off") return WorldTexturePackMode::Off;
+    if (value == "on") return WorldTexturePackMode::On;
+    invalid(field, "expected auto, off or on");
+}
+
+std::string_view world_texture_pack_mode_name(WorldTexturePackMode mode) {
+    return mode == WorldTexturePackMode::On ? "on" : mode == WorldTexturePackMode::Off ? "off" : "auto";
+}
+
 void renderer(std::string_view value) {
     if (value != "opengl" && value != "vulkan") invalid("renderer", "expected opengl or vulkan");
 }
@@ -182,11 +209,32 @@ void graphic_option(GraphicSettings& graphics, std::string_view key, std::string
     } else if (key == "pbr") graphics.pbr = toggle(value, key);
     else if (key == "internal_hdr") graphics.internal_hdr = toggle(value, key);
     else if (key == "bloom") graphics.bloom = toggle(value, key);
+    else if (key == "soft_particles") graphics.soft_particles = toggle(value, key);
+    else if (key == "particle_glow") graphics.particle_glow = toggle(value, key);
+    else if (key == "particle_smoothing") graphics.particle_smoothing = toggle(value, key);
+    else if (key == "vehicle_shadows") graphics.vehicle_shadows = toggle(value, key);
+    else if (key == "soft_shadows") graphics.soft_shadows = toggle(value, key);
+    else if (key == "enhanced_water") graphics.enhanced_water = toggle(value, key);
+    else if (key == "atmosphere") graphics.atmosphere = toggle(value, key);
+    else if (key == "hdr_sky") graphics.hdr_sky = toggle(value, key);
+    else if (key == "sharpen") graphics.sharpen = number<unsigned>(value, 0, 100, key);
+    else if (key == "rt_resolution_scale") {
+        graphics.rt_resolution_scale = number<unsigned>(value, 50, 100, key);
+        if (!rendering::quality::valid_rt_resolution_scale(*graphics.rt_resolution_scale)) invalid(key, "expected 50, 75 or 100 percent");
+    }
+    else if (key == "rt_ray_budget") graphics.rt_ray_budget = number<unsigned>(value, 1, 8, key);
+    else if (key == "fresnel_reflections") graphics.fresnel_reflections = toggle(value, key);
+    else if (key == "specular_aa") graphics.specular_aa = toggle(value, key);
+    else if (key == "dof") graphics.depth_of_field = toggle(value, key);
+    else if (key == "taa") graphics.taa = toggle(value, key);
+    else if (key == "motion_blur") graphics.motion_blur = toggle(value, key);
+    else if (key == "render_scale") graphics.render_scale = number<unsigned>(value, 50, 100, key);
     else if (key == "exposure_ev") graphics.exposure_ev = static_cast<float>(decimal(value, -10.0, 10.0, key));
     else if (key == "tone_map") {
         if (value == "reinhard") graphics.tone_mapping = ToneMapping::Reinhard;
         else if (value == "aces") graphics.tone_mapping = ToneMapping::Aces;
-        else invalid(key, "expected reinhard or aces");
+        else if (value == "neutral") graphics.tone_mapping = ToneMapping::Neutral;
+        else invalid(key, "expected reinhard, aces or neutral");
     } else if (key == "texture_filter") {
         if (value == "original") graphics.texture_filtering = TextureFiltering::Original;
         else if (value == "trilinear") graphics.texture_filtering = TextureFiltering::Trilinear;
@@ -210,13 +258,21 @@ void validate_graphics(const GraphicSettings& graphics) {
         invalid("post_aa", "invalid post antialiasing");
     if (graphics.shadows && static_cast<unsigned>(*graphics.shadows) > static_cast<unsigned>(ShadowQuality::High))
         invalid("shadows", "invalid shadow quality");
-    if (graphics.tone_mapping && static_cast<unsigned>(*graphics.tone_mapping) > static_cast<unsigned>(ToneMapping::Aces))
+    if (graphics.tone_mapping && static_cast<unsigned>(*graphics.tone_mapping) > static_cast<unsigned>(ToneMapping::Neutral))
         invalid("tone_map", "invalid tone mapping");
     if (graphics.texture_filtering
         && static_cast<unsigned>(*graphics.texture_filtering) > static_cast<unsigned>(TextureFiltering::Anisotropic))
         invalid("texture_filter", "invalid texture filtering");
     if (graphics.denoising && static_cast<unsigned>(*graphics.denoising) > static_cast<unsigned>(Denoising::High))
         invalid("denoising", "invalid denoising quality");
+    if (graphics.sharpen && *graphics.sharpen > 100)
+        invalid("sharpen", "expected 0..100 percent");
+    if (graphics.render_scale && (*graphics.render_scale < 50 || *graphics.render_scale > 100))
+        invalid("render_scale", "expected 50..100 percent");
+    if (graphics.rt_resolution_scale && !rendering::quality::valid_rt_resolution_scale(*graphics.rt_resolution_scale))
+        invalid("rt_resolution_scale", "expected 50, 75 or 100 percent");
+    if (graphics.rt_ray_budget && (*graphics.rt_ray_budget < 1 || *graphics.rt_ray_budget > 8))
+        invalid("rt_ray_budget", "expected 1..8 rays per pixel");
     if (graphics.exposure_ev && (!std::isfinite(*graphics.exposure_ev)
         || *graphics.exposure_ev < -10.0f || *graphics.exposure_ev > 10.0f))
         invalid("exposure_ev", "expected a finite decimal in -10..10");
@@ -263,6 +319,11 @@ void validate_persistent(const Settings& settings) {
     if (const auto error = key_bindings_error(settings.key_bindings); !error.empty())
         invalid("key bindings", error);
     path_string(settings.ui_pack.native(), "ui_pack");
+    path_string(settings.world_texture_pack.native(), "world_texture_pack");
+    if (static_cast<unsigned>(settings.world_texture_pack_enabled) > static_cast<unsigned>(WorldTexturePackMode::On))
+        invalid("world_texture_pack_enabled", "expected auto, off or on");
+    if (static_cast<unsigned>(settings.hud_layout) > static_cast<unsigned>(HudLayout::Edges))
+        invalid("hud_layout", "expected auto, centered or edges");
     checked_range(settings.rt_effects, std::uint32_t{0}, std::uint32_t{7}, "rt_effects");
     if (settings.rt_effects && settings.renderer != "vulkan")
         invalid("rt_effects", "ray-tracing effects require renderer vulkan");
@@ -302,6 +363,10 @@ assets::SourceProfile effective_source_profile(const Settings& settings) {
     auto profile = settings.source_profile;
     if (settings.graphics.preset == rendering::quality::Preset::Enhanced ||
         settings.graphics.preset == rendering::quality::Preset::Ultra) {
+        // The game's own 4x texture tiers. MTQ2 also doubles the original particle budget
+        // and so changes effect randomness (C4.wdl:304-305), never vehicle state.
+        if (!settings.source_atq_explicit) profile.atq = 2;
+        if (!settings.source_mtq_explicit) profile.mtq = 2;
         if (!settings.source_cgm_explicit) profile.cgm = 3;
         if (!settings.source_stq_explicit)
             profile.stq = settings.graphics.preset == rendering::quality::Preset::Ultra ? 3 : 2;
@@ -309,12 +374,27 @@ assets::SourceProfile effective_source_profile(const Settings& settings) {
     return profile;
 }
 
+bool* source_selector_explicit(Settings& settings, std::uint8_t assets::SourceProfile::* member) noexcept {
+    if (member == &SourceProfile::atq) return &settings.source_atq_explicit;
+    if (member == &SourceProfile::mtq) return &settings.source_mtq_explicit;
+    if (member == &SourceProfile::stq) return &settings.source_stq_explicit;
+    if (member == &SourceProfile::cgm) return &settings.source_cgm_explicit;
+    return nullptr;
+}
+
+bool source_selector_is_explicit(const Settings& settings, std::uint8_t assets::SourceProfile::* member) noexcept {
+    const auto* flag = source_selector_explicit(const_cast<Settings&>(settings), member);
+    return flag && *flag;
+}
+
 bool source_profile_requires_restart(const Settings& active, const Settings& requested,
                                      const assets::SourceProfile& loaded) {
     // Modern preset changes apply to rendering now, and source defaults on the next world load.
     const bool changed = requested.source_profile != active.source_profile ||
                          requested.source_cgm_explicit != active.source_cgm_explicit ||
-                         requested.source_stq_explicit != active.source_stq_explicit;
+                         requested.source_stq_explicit != active.source_stq_explicit ||
+                         requested.source_atq_explicit != active.source_atq_explicit ||
+                         requested.source_mtq_explicit != active.source_mtq_explicit;
     return changed && effective_source_profile(requested) != loaded;
 }
 
@@ -323,6 +403,15 @@ bool frame_interpolation_enabled(const Settings& settings) noexcept {
         return settings.frame_interpolation == FrameInterpolation::On;
     // The quality base, not the Custom label a renderer pick or single override produces.
     return settings.graphics.preset != Preset::Original;
+}
+
+bool hud_edges_enabled(const Settings& settings) noexcept {
+    if (settings.hud_layout != HudLayout::Auto) return settings.hud_layout == HudLayout::Edges;
+    return settings.graphics.preset != Preset::Original;
+}
+
+std::string_view hud_layout_name(HudLayout layout) noexcept {
+    return layout == HudLayout::Edges ? "edges" : layout == HudLayout::Centered ? "centered" : "auto";
 }
 
 void copy_live_settings(Settings& to, const Settings& from) {
@@ -334,8 +423,11 @@ void copy_live_settings(Settings& to, const Settings& from) {
     to.gamepad_deadzone = from.gamepad_deadzone;
     to.vibration = from.vibration;
     to.frame_interpolation = from.frame_interpolation;
+    to.hud_layout = from.hud_layout;
     to.ui_pack = from.ui_pack;
     to.ui_pack_enabled = from.ui_pack_enabled;
+    to.world_texture_pack = from.world_texture_pack;
+    to.world_texture_pack_enabled = from.world_texture_pack_enabled;
 }
 
 void copy_display_settings(Settings& to, const Settings& from) {
@@ -374,18 +466,15 @@ std::optional<std::filesystem::path> selected_ui_pack(const Settings& settings) 
     return std::nullopt;
 }
 
-std::filesystem::path config_path() {
-    std::filesystem::path base;
-    if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg) {
-        base = xdg;
-        if (!base.is_absolute()) invalid("XDG_CONFIG_HOME", "must be an absolute path");
-    } else {
-        const char* home = std::getenv("HOME");
-        if (!home || !std::filesystem::path(home).is_absolute())
-            invalid("HOME", "must be an absolute path when XDG_CONFIG_HOME is unset or empty");
-        base = std::filesystem::path(home) / ".config";
-    }
-    return base / "citroen-c4-robot" / "runtime.conf";
+std::optional<std::filesystem::path> selected_world_texture_pack(const Settings& settings) {
+    const bool enabled = settings.world_texture_pack_enabled == WorldTexturePackMode::Auto
+        ? settings.graphics.preset != Preset::Original
+        : settings.world_texture_pack_enabled == WorldTexturePackMode::On;
+    if (!enabled) return std::nullopt;
+    if (const char* environment = std::getenv("C4_WORLD_TEXTURE_PACK"); environment && *environment)
+        return std::filesystem::path(environment);
+    if (!settings.world_texture_pack.empty()) return settings.world_texture_pack;
+    return std::nullopt;
 }
 
 Settings load_settings(const std::filesystem::path& path) {
@@ -400,7 +489,7 @@ Settings load_settings(const std::filesystem::path& path) {
     Settings settings;
     // Keys from index version2_first on exist only in version 2 files; version 1 files upgrade to defaults.
     constexpr std::size_t version2_first = 29;
-    constexpr std::array<std::string_view, 48> keys{
+    constexpr auto keys = std::to_array<std::string_view>({
         "version", "game_dir", "renderer", "width", "height", "fullscreen", "vsync", "frame_limit", "rt_effects",
         "quality", "msaa", "post_aa", "ssao", "shadows", "pbr", "internal_hdr", "bloom", "exposure_ev", "tone_map",
         "backend_override", "texture_filter", "denoising",
@@ -408,11 +497,18 @@ Settings load_settings(const std::filesystem::path& path) {
         "fullscreen_mode", "refresh_rate", "language", "music_volume", "effects_volume",
         "gamepad", "gamepad_deadzone", "vibration", "ui_pack", "ui_pack_enabled", "bind_accelerate",
         "bind_brake", "bind_left", "bind_right", "bind_transform", "bind_jump", "bind_handbrake", "bind_camera",
-        "frame_interpolation"
-    };
-    std::uint64_t seen = 0;
+        "frame_interpolation", "soft_particles", "particle_glow", "particle_smoothing",
+        "world_texture_pack", "world_texture_pack_enabled", "sharpen", "dof", "hud_layout",
+        "vehicle_shadows", "soft_shadows", "enhanced_water", "atmosphere", "hdr_sky",
+        "rt_resolution_scale", "rt_ray_budget", "fresnel_reflections", "specular_aa",
+        "taa", "render_scale", "motion_blur"
+    });
+    std::bitset<keys.size()> seen;
     int version = 0;
     std::string key;
+    // Unknown fields are fatal in a file of this or an older schema. A newer schema only adds fields
+    // (runtime_conf.hpp), so its unknown fields are skipped and kept verbatim: key to end of line.
+    std::vector<std::string> future_keys;
     try {
         while (input >> key) {
             if (key == "material_override") {
@@ -421,14 +517,27 @@ Settings load_settings(const std::filesystem::path& path) {
             }
             std::size_t index = 0;
             while (index < keys.size() && keys[index] != key) ++index;
-            if (index == keys.size()) invalid(key, "unknown config field");
-            const std::uint64_t bit = std::uint64_t{1} << index;
-            if (seen & bit) invalid(key, "duplicate config field");
-            seen |= bit;
-            if (key == "game_dir" || key == "ui_pack") {
+            if (index == keys.size()) {
+                const auto field_char = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; };
+                if ((seen.test(0) && version <= settings_version) || key[0] < 'a' || key[0] > 'z' ||
+                    !std::all_of(key.begin(), key.end(), field_char))
+                    invalid(key, "unknown config field");
+                if (std::find(future_keys.begin(), future_keys.end(), key) != future_keys.end())
+                    invalid(key, "duplicate config field");
+                std::string rest;
+                std::getline(input, rest);
+                if (rest.find_first_not_of(" \t\r") == std::string::npos) invalid(key, "missing config value");
+                future_keys.push_back(key);
+                settings.future_fields.append(key).append(rest) += '\n';
+                continue;
+            }
+            if (seen.test(index)) invalid(key, "duplicate config field");
+            seen.set(index);
+            if (key == "game_dir" || key == "ui_pack" || key == "world_texture_pack") {
                 const auto value = quoted_value(input, key);
                 path_string(value, key);
-                (key == "game_dir" ? settings.game_dir : settings.ui_pack) = value;
+                (key == "game_dir" ? settings.game_dir : key == "ui_pack" ? settings.ui_pack
+                                                                          : settings.world_texture_pack) = value;
             } else if (key == "renderer") {
                 const auto value = quoted_value(input, key);
                 renderer(value);
@@ -436,7 +545,7 @@ Settings load_settings(const std::filesystem::path& path) {
             } else {
                 std::string value;
                 if (!(input >> value)) invalid(key, "missing config value");
-                if (key == "version") version = number<int>(value, 1, settings_version, key);
+                if (key == "version") version = number<int>(value, 1, 999, key);
                 else if (key == "width") settings.width = number<int>(value, 320, 7680, key);
                 else if (key == "fullscreen_mode") {
                     if (value == "borderless") settings.fullscreen_mode = FullscreenMode::Borderless;
@@ -450,7 +559,10 @@ Settings load_settings(const std::filesystem::path& path) {
                 else if (key == "gamepad_deadzone") settings.gamepad_deadzone = number<int>(value, 5, 90, key);
                 else if (key == "vibration") settings.vibration = toggle(value, key);
                 else if (key == "frame_interpolation") settings.frame_interpolation = frame_interpolation(value, key);
+                else if (key == "hud_layout") settings.hud_layout = hud_layout(value, key);
                 else if (key == "ui_pack_enabled") settings.ui_pack_enabled = toggle(value, key);
+                else if (key == "world_texture_pack_enabled")
+                    settings.world_texture_pack_enabled = world_texture_pack_mode(value, key);
                 else if (key.starts_with("bind_")) {
                     const auto action = static_cast<std::size_t>(
                         std::find(binding_keys.begin(), binding_keys.end(), key) - binding_keys.begin());
@@ -467,8 +579,10 @@ Settings load_settings(const std::filesystem::path& path) {
             }
         }
         if (input.bad() || !input.eof()) invalid("config", "read failure");
-        if (!(seen & 1u)) invalid("version", "missing config version");
-        if (version == 1 && (seen >> version2_first) != 0)
+        if (!seen.test(0)) invalid("version", "missing config version");
+        if (version <= settings_version && !future_keys.empty()) invalid(future_keys.front(), "unknown config field");
+        if (version > settings_version) settings.future_version = version;
+        if (version == 1 && (seen >> version2_first).any())
             invalid("version", "version 1 config contains version 2 fields");
         if (const auto error = key_bindings_error(settings.key_bindings); !error.empty())
             invalid("key bindings", error);
@@ -482,7 +596,8 @@ void save_settings(const std::filesystem::path& path, const Settings& settings) 
     validate_persistent(settings);
     path_string(path.native(), "config path");
     std::ostringstream output;
-    output << "version " << settings_version << '\n'
+    const int version = std::max(settings_version, settings.future_version);
+    output << "version " << version << '\n'
            << "game_dir " << std::quoted(settings.game_dir.string()) << '\n'
            << "renderer " << std::quoted(settings.renderer) << '\n'
            << "width " << settings.width << '\n'
@@ -501,6 +616,27 @@ void save_settings(const std::filesystem::path& path, const Settings& settings) 
     if (graphics.pbr) output << "pbr " << (*graphics.pbr ? "on" : "off") << '\n';
     if (graphics.internal_hdr) output << "internal_hdr " << (*graphics.internal_hdr ? "on" : "off") << '\n';
     if (graphics.bloom) output << "bloom " << (*graphics.bloom ? "on" : "off") << '\n';
+    if (graphics.soft_particles) output << "soft_particles " << (*graphics.soft_particles ? "on" : "off") << '\n';
+    if (graphics.particle_glow) output << "particle_glow " << (*graphics.particle_glow ? "on" : "off") << '\n';
+    if (graphics.particle_smoothing)
+        output << "particle_smoothing " << (*graphics.particle_smoothing ? "on" : "off") << '\n';
+    if (graphics.vehicle_shadows)
+        output << "vehicle_shadows " << (*graphics.vehicle_shadows ? "on" : "off") << '\n';
+    if (graphics.soft_shadows) output << "soft_shadows " << (*graphics.soft_shadows ? "on" : "off") << '\n';
+    if (graphics.enhanced_water)
+        output << "enhanced_water " << (*graphics.enhanced_water ? "on" : "off") << '\n';
+    if (graphics.atmosphere) output << "atmosphere " << (*graphics.atmosphere ? "on" : "off") << '\n';
+    if (graphics.hdr_sky) output << "hdr_sky " << (*graphics.hdr_sky ? "on" : "off") << '\n';
+    if (graphics.sharpen) output << "sharpen " << *graphics.sharpen << '\n';
+    if (graphics.rt_resolution_scale) output << "rt_resolution_scale " << *graphics.rt_resolution_scale << '\n';
+    if (graphics.rt_ray_budget) output << "rt_ray_budget " << *graphics.rt_ray_budget << '\n';
+    if (graphics.fresnel_reflections)
+        output << "fresnel_reflections " << (*graphics.fresnel_reflections ? "on" : "off") << '\n';
+    if (graphics.specular_aa) output << "specular_aa " << (*graphics.specular_aa ? "on" : "off") << '\n';
+    if (graphics.depth_of_field) output << "dof " << (*graphics.depth_of_field ? "on" : "off") << '\n';
+    if (graphics.taa) output << "taa " << (*graphics.taa ? "on" : "off") << '\n';
+    if (graphics.render_scale) output << "render_scale " << *graphics.render_scale << '\n';
+    if (graphics.motion_blur) output << "motion_blur " << (*graphics.motion_blur ? "on" : "off") << '\n';
     if (graphics.exposure_ev)
         output << "exposure_ev " << std::setprecision(std::numeric_limits<float>::max_digits10) << *graphics.exposure_ev << '\n';
     if (graphics.tone_mapping) output << "tone_map " << tone_mapping_name(*graphics.tone_mapping) << '\n';
@@ -526,20 +662,28 @@ void save_settings(const std::filesystem::path& path, const Settings& settings) 
     if (settings.vibration) output << "vibration on\n";
     if (settings.frame_interpolation != FrameInterpolation::Auto)
         output << "frame_interpolation " << frame_interpolation_name(settings.frame_interpolation) << '\n';
+    if (settings.hud_layout != HudLayout::Auto)
+        output << "hud_layout " << hud_layout_name(settings.hud_layout) << '\n';
     if (!settings.ui_pack.empty()) output << "ui_pack " << std::quoted(settings.ui_pack.string()) << '\n';
     if (!settings.ui_pack_enabled) output << "ui_pack_enabled off\n";
+    if (!settings.world_texture_pack.empty())
+        output << "world_texture_pack " << std::quoted(settings.world_texture_pack.string()) << '\n';
+    if (settings.world_texture_pack_enabled != WorldTexturePackMode::Auto)
+        output << "world_texture_pack_enabled " << world_texture_pack_mode_name(settings.world_texture_pack_enabled) << '\n';
     for (std::size_t action = 0; action < input_action_count; ++action)
         if (settings.key_bindings[action] != original_key_bindings[action])
             output << binding_keys[action] << ' ' << settings.key_bindings[action] << '\n';
     for (const auto& option : source_options) {
         const auto value = settings.source_profile.*option.member;
         if (value != assets::original_source_profile.*option.member ||
-            (option.member == &SourceProfile::cgm && settings.source_cgm_explicit) ||
-            (option.member == &SourceProfile::stq && settings.source_stq_explicit))
+            source_selector_is_explicit(settings, option.member))
             output << option.key << ' ' << static_cast<unsigned>(value) << '\n';
     }
+    output << settings.future_fields;
     const std::string contents = std::move(output).str();
     if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path());
+    // Releases reading only the replaced file's older schema get it back from its snapshot on rollback.
+    snapshot_older_runtime_conf(path, version);
     TemporaryFile temporary(path);
     if (::fchmod(temporary.descriptor, 0600) != 0) file_error("set config permissions for", path, errno);
     std::size_t written = 0;
@@ -617,6 +761,12 @@ Arguments parse_arguments(int argc, char** argv) {
             settings.graphics.backend_override = true;
         } else if (option == "--frame-limit") settings.frame_limit = number<int>(value(), 0, 1000, option);
         else if (option == "--frame-interpolation") settings.frame_interpolation = frame_interpolation(value(), option);
+        else if (option == "--hud-layout") settings.hud_layout = hud_layout(value(), option);
+        else if (option == "--world-texture-pack") {
+            settings.world_texture_pack = value();
+            path_string(settings.world_texture_pack.native(), option);
+        } else if (option == "--world-texture-pack-enabled")
+            settings.world_texture_pack_enabled = world_texture_pack_mode(value(), option);
         else if (option == "--frames") {
             settings.frames = number<std::uint64_t>(value(), 1, std::numeric_limits<std::uint64_t>::max(), option);
             frames_supplied = true;
@@ -793,12 +943,40 @@ Usage: citroen-c4-robot [options]
                           Scalars must be finite 0..1; omitted reflectivity preserves its source-derived value
   --internal-hdr on|off  Override internal HDR rendering (not HDR display output)
   --bloom on|off         Override bloom
+  --soft-particles on|off Override depth-faded particle edges
+  --particle-glow on|off Override HDR glow of sparks and nitro flames (needs internal HDR)
+  --particle-smoothing on|off Override particle motion smoothing with frame interpolation
+  --vehicle-shadows on|off Override real sun shadows cast by the car and robot (authored world shadows stay)
+  --soft-shadows on|off  Override soft sun shadow edges that widen with distance from the caster
+  --enhanced-water on|off Override Bosphorus water fresnel sky reflection, ripples and sun glint
+  --atmosphere on|off    Override distance haze toward the authored sky horizon colour
+  --hdr-sky on|off       Override bright authored sky highlights in internal HDR (needs internal HDR)
+  --fresnel-reflections on|off Override clear-coat Fresnel reflections on car paint, glass and
+                         mirrors (raster and RT; needs PBR); omitted Enhanced/Ultra=on
+  --specular-aa on|off   Override specular anti-aliasing of sun highlights (no sparkle on
+                         normal-mapped roads/paint; needs PBR); omitted Enhanced/Ultra=on
   --exposure-ev EV       Override exposure, finite decimal -10..10
-  --tone-map reinhard|aces Override tone mapping
+  --tone-map reinhard|aces|neutral Override tone mapping; neutral (Enhanced/Ultra default)
+                         keeps the original colours and only rolls off highlights
   --texture-filter original|trilinear|anisotropic Override texture sampling quality
   --denoising off|standard|high Override ray-tracing denoising quality
-  --source-atq N         Original texture selector, 0..2 (default 0)
-  --source-mtq N         Original texture selector, 0..2 (default 0)
+  --rt-resolution-scale 50|75|100 Trace rays at this percent of the output resolution, then
+                         edge-aware upsample into the denoiser (default 100)
+  --rt-ray-budget N      Rays per pixel across enabled RT effects, 1..8 (each enabled effect
+                         gets at least one); omitted: Ultra with all three effects=8, else 1 per effect
+  --sharpen N            Contrast-adaptive sharpening percent, 0..100 (0 off);
+                         omitted Enhanced/Ultra=40, Original/Custom=0
+  --dof on|off           Far-field depth of field focused on the car (default off)
+  --taa on|off           Temporal anti-aliasing with motion vectors (Vulkan); omitted
+                         Enhanced/Ultra=on, replacing MSAA/FXAA unless those are set
+  --render-scale N       Render at N percent of the output size, 50..100 (default 100);
+                         below 100 TAA upsamples to the output (Vulkan)
+  --motion-blur on|off   Per-object motion blur from the motion vectors (Vulkan, default off)
+  --source-atq N         Original texture tier, 0..2; omitted Enhanced/Ultra=2 (the game's
+                         own high-resolution textures), Original/Custom=0
+  --source-mtq N         Original world texture tier, 0..2; omitted Enhanced/Ultra=2, Original/
+                         Custom=0; 2 also doubles the original particle budget (effect
+                         randomness changes, driving does not)
   --source-stq N         Original shadow textures, 0..3; omitted Enhanced=2, Ultra=3, Original/Custom=0
                          Explicit 0 preserves the supplemental native-shadow path
   --source-cgm N         Original visibility selector, 0..3; explicit 0 preserves Minimum
@@ -814,6 +992,16 @@ Usage: citroen-c4-robot [options]
   --frame-interpolation auto|off|on
                          Blend presented frames between 32 Hz game ticks; auto is off
                          for the Original preset and on otherwise (default auto)
+  --hud-layout auto|centered|edges
+                         Race HUD on wide screens: centered keeps the original 4:3
+                         placement, edges anchors side panels to the screen edges;
+                         auto is centered for Original and edges otherwise (default auto)
+  --world-texture-pack DIR
+                         Enhanced world texture pack built with tools/world_pack
+                         (C4_WORLD_TEXTURE_PACK overrides)
+  --world-texture-pack-enabled auto|off|on
+                         Use the world texture pack; auto is off for the Original
+                         preset and on otherwise (default auto)
   --frames N             Exit after N presents; positive optional safety bound for --source-frames
   --source-frames N      Stop native gameplay after N completed 32 Hz source ticks, 1..10000000
   --capture PATH         Write a frame capture; requires --frames or --source-frames
@@ -862,9 +1050,10 @@ Custom preserves the selected backend/RT. Explicit backend or RT flags make the 
 Material override names are nonempty, case-sensitive and untrimmed; no control bytes or '='.
 Repeat --material-override for distinct names; the last exact-name override wins.
 Material overrides are native approximations, not recovered original physical metadata.
-At world load, unset --source-cgm uses 3 for Enhanced/Ultra, 0 for Original/Custom.
-Explicit source selectors override presets, including CGM0; other selectors default to zero.
-Graphics Apply preserves the loaded source world; inferred CGM preset changes take effect next launch.
+At world load, unset --source-cgm uses 3 and unset --source-atq/--source-mtq use 2 for
+Enhanced/Ultra, 0 for Original/Custom.
+Explicit source selectors override presets, including 0; other selectors default to zero.
+Graphics Apply preserves the loaded source world; inferred preset changes take effect next launch.
 --source-bloom controls the original source selector; --bloom controls modern bloom.
 Asset file/archive paths may be relative to game-dir or absolute.
 World, frozen animation poses and audio are asset inspection, not recovered simulation.

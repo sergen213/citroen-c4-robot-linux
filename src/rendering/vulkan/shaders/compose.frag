@@ -4,6 +4,7 @@
 #include "../../material_bloom.glsl"
 #define C4_QUALITY_TEXTURE texture
 #include "../../quality/quality_post.glsl"
+#include "../../quality/quality_display.glsl"
 
 layout(constant_id = 2) const uint composeMode = 0u;
 
@@ -34,6 +35,9 @@ layout(set = 0, binding = 11, std140) uniform Quality {
     vec4 effects;
     vec4 post;
     vec4 sampling;
+    vec4 display;
+    vec4 environment, horizon, zenith; // Raster-only environment terms (unused here).
+    vec4 temporal; // jitter UV (xy), history reset (z), render/output scale (w).
 } quality;
 layout(set = 0, binding = 14, std140) uniform PostMatrices {
     mat4 projection;
@@ -95,9 +99,24 @@ void main() {
             : clamp(scene * quality.post.x, 0.0, 1.0);
         return;
     }
+    // Output-size passes (after TAA upsampling): texel size from their own input.
+    vec2 inputTexel = 1.0 / vec2(textureSize(sceneColor, 0));
     if (composeMode == 17u) {
-        color = vec4(c4_quality_fxaa(sceneColor, uv, quality.sampling.xy),
+        color = vec4(c4_quality_fxaa(sceneColor, uv, inputTexel),
                      texture(sceneColor, uv).a);
+        return;
+    }
+    if (composeMode == 18u) {
+        color = vec4(c4_quality_sharpen(sceneColor, uv, inputTexel, quality.display.x),
+                     texture(sceneColor, uv).a);
+        return;
+    }
+    if (composeMode == 19u) {
+        // Vulkan UVs grow downward: the chase-camera car sits at v=0.65.
+        color = vec4(c4_quality_depth_of_field(sceneColor, qualityDepth, uv, inputTexel,
+            camera.inverseProjection, vec2(1.0, 0.0), vec2(0.5, 0.65), 1.0,
+            quality.display.z / max(quality.temporal.w, 0.25)),
+            texture(sceneColor, uv).a);
         return;
     }
     if (composeMode == 0u) {

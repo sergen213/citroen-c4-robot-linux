@@ -23,18 +23,12 @@ constexpr float button_w = 180;
 constexpr float prompt_x = 110, prompt_y = 170, prompt_w = 420, prompt_h = 120;
 constexpr std::array<float, 2> prompt_button_x{150, 340};
 constexpr float prompt_button_y = 252, prompt_button_w = 150;
-constexpr std::array<std::array<int, 2>, 7> source_max{{{2, 0}, {2, 0}, {3, 1}, {3, 1}, {2, 0}, {1, 0}, {1, 0}}};
+constexpr std::array<std::array<int, 2>, 7> source_max{{{2, 1}, {2, 1}, {3, 1}, {3, 1}, {2, 0}, {1, 0}, {1, 0}}};
+constexpr std::array<std::uint8_t assets::SourceProfile::*, 7> source_members{
+    &assets::SourceProfile::atq, &assets::SourceProfile::mtq, &assets::SourceProfile::stq, &assets::SourceProfile::cgm,
+    &assets::SourceProfile::shq, &assets::SourceProfile::ano, &assets::SourceProfile::bloom};
 
-template<class T, class Allowed>
-void cycle(std::optional<T>& value, unsigned count, int direction, Allowed allowed) {
-    int index = value ? static_cast<int>(*value) + 1 : 0;
-    for (unsigned n = 0; n <= count; ++n) {
-        index = (index + direction + static_cast<int>(count) + 1) % (static_cast<int>(count) + 1);
-        if (!index) { value.reset(); return; }
-        const auto next = static_cast<T>(index - 1);
-        if (allowed(next)) { value = next; return; }
-    }
-}
+using panel_rows::cycle;
 template<class Container, class Value>
 int index_of(const Container& values, const Value& value) {
     const auto it = std::find(values.begin(), values.end(), value);
@@ -88,29 +82,27 @@ std::string key_name(std::uint16_t key, bool turkish) {
 GraphicsPanel::GraphicsPanel(Resources& resources)
     : resources_(resources),
       font_(resources.add("time_beyazfont_" + std::to_string(resources.tier()) + ".tga", true, true)),
-      white_(resources.add_image(assets::Image{1, 1, {255, 255, 255, 255}})) {}
+      white_(resources.add_image(assets::Image{1, 1, {255, 255, 255, 255}})) {
+    // Area-owned EFFECTS rows, in panel_rows::Group order.
+    constexpr std::array<void (*)(std::vector<panel_rows::Row>&), panel_rows::group_count> groups{
+        panel_rows::materials, panel_rows::lighting, panel_rows::water_sky,
+        panel_rows::post_display, panel_rows::particles, panel_rows::textures, panel_rows::ray_tracing};
+    for (std::size_t group = 0; group < groups.size(); ++group) {
+        extra_groups_[group] = extras_.size();
+        groups[group](extras_);
+    }
+    extra_groups_.back() = extras_.size();
+}
 
 std::string_view GraphicsPanel::t(Text text) const noexcept {
     return draft_.language == "tr" ? text.tr : text.en;
 }
 
 std::string GraphicsPanel::name(std::string_view english) const {
-    if (draft_.language != "tr") {
-        std::string out(english);
-        if (!out.empty()) out[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(out[0])));
-        if (out == "Fxaa" || out == "Aces") for (auto& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-        if (out == "Opengl") out = "OpenGL";
-        if (out == "Vulkan") out = "Vulkan";
-        return out;
-    }
-    static constexpr std::array<std::pair<std::string_view, std::string_view>, 17> turkish{{
-        {"original", "Orijinal"}, {"enhanced", "Gelişmiş"}, {"ultra", "Ultra"}, {"custom", "Özel"},
-        {"trilinear", "Üç doğrusal"}, {"anisotropic", "Anizotropik"}, {"off", "Kapalı"}, {"on", "Açık"},
-        {"fxaa", "FXAA"}, {"low", "Düşük"}, {"high", "Yüksek"}, {"standard", "Standart"},
-        {"reinhard", "Reinhard"}, {"aces", "ACES"}, {"opengl", "OpenGL"}, {"vulkan", "Vulkan"},
-        {"unknown", "Bilinmiyor"}}};
-    for (const auto& [en, tr] : turkish) if (en == english) return std::string(tr);
-    return std::string(english);
+    return panel_rows::display_name(english, draft_.language == "tr");
+}
+panel_rows::Context GraphicsPanel::row_context(const quality::ResolvedGraphics& preset) const {
+    return {draft_, active_, caps_, effective_, preset, draft_.renderer != active_.renderer, draft_.language == "tr"};
 }
 
 void GraphicsPanel::configure(const c4::Settings& active,
@@ -126,8 +118,9 @@ void GraphicsPanel::configure(const c4::Settings& active,
     if (!first) copy_live_settings(active_, draft_);
     if (first) {
         launch_source_ = active.source_profile;
-        launch_cgm_explicit_ = active.source_cgm_explicit;
-        launch_stq_explicit_ = active.source_stq_explicit;
+        launch_effective_ = effective_source_profile(active);
+        for (std::size_t i = 0; i < source_members.size(); ++i)
+            launch_explicit_[i] = source_selector_is_explicit(active, source_members[i]);
     }
     if (first || apply_error.empty()) draft_ = active_;
     caps_ = caps;
@@ -179,7 +172,7 @@ void GraphicsPanel::set_master_volume(int volume) noexcept {
 void GraphicsPanel::open() {
     if (!configured_) return;
     draft_ = active_;
-    tab_ = status_page_ = 0;
+    tab_ = status_page_ = scroll_ = 0;
     focus_ = 0;
     pressed_ = capture_ = -1;
     notice_ = {};
@@ -202,7 +195,7 @@ void GraphicsPanel::set_profile(quality::Preset preset) {
 }
 void GraphicsPanel::select_tab(unsigned tab) {
     tab_ = tab % tab_count;
-    status_page_ = 0;
+    status_page_ = scroll_ = 0;
     capture_ = -1;
     notice_ = {};
     refresh_rows();
@@ -241,7 +234,9 @@ void GraphicsPanel::refresh_rows() {
     const bool turkish = draft_.language == "tr";
     auto add = [&](Control control, Text label, std::string value, std::string applied,
                    Text help, bool enabled = true, Text disabled = {}) -> Row& {
+        if (row_count_ == rows_.size()) rows_.emplace_back();
         auto& row = rows_[row_count_++];
+        row = {};
         row.control = control;
         row.label = t(label);
         row.value = std::move(value);
@@ -264,6 +259,7 @@ void GraphicsPanel::refresh_rows() {
     const Text unsupported{"Not available with the current renderer and GPU (see STATUS).",
                            "Bu çizici ve ekran kartıyla kullanılamıyor (DURUM sekmesine bakın)."};
     const auto display_text = [&](int width, int height) { return format("%d x %d", width, height); };
+    const auto header = [&](Text title) { add(Control::Header, title, "", "", {}, false); };
     switch (tab()) {
     case Tab::Display: {
         const int mode = !draft_.fullscreen ? 0 : draft_.fullscreen_mode == FullscreenMode::Borderless ? 1 : 2;
@@ -364,6 +360,7 @@ void GraphicsPanel::refresh_rows() {
                                 "Işın efektleri Vulkan çizici ve ışın izlemeli ekran kartı gerektirir."};
         const std::array<Text, 3> rt{{{"RT reflections", "IT yansımalar"}, {"RT shadows", "IT gölgeler"},
                                       {"RT global illumination", "IT küresel aydınlatma"}}};
+        header({"Ray tracing", "Işın izleme"});
         const std::array<Text, 3> rt_help{{{"Ray-traced reflections on the car and wet surfaces.", "Araç ve ıslak yüzeylerde ışın izlemeli yansımalar."},
                                            {"Ray-traced sun shadows.", "Işın izlemeli güneş gölgeleri."},
                                            {"Ray-traced indirect light bounce.", "Işın izlemeli dolaylı ışık sekmesi."}}};
@@ -380,21 +377,44 @@ void GraphicsPanel::refresh_rows() {
             {"Original STQ shadow maps", "Orijinal STQ gölge"}, {"Original CGM visibility", "Orijinal CGM görüş"},
             {"Original SHQ shadows", "Orijinal SHQ gölge"}, {"Original ANO selector", "Orijinal ANO seçici"},
             {"Original source bloom", "Orijinal kaynak parıltı"}}};
-        const std::array<std::uint8_t assets::SourceProfile::*, 7> members{
-            &assets::SourceProfile::atq, &assets::SourceProfile::mtq, &assets::SourceProfile::stq, &assets::SourceProfile::cgm,
-            &assets::SourceProfile::shq, &assets::SourceProfile::ano, &assets::SourceProfile::bloom};
-        const bool restart = draft_.source_profile != launch_source_ || draft_.source_cgm_explicit != launch_cgm_explicit_ ||
-                             draft_.source_stq_explicit != launch_stq_explicit_;
-        for (unsigned i = 0; i < members.size(); ++i) {
-            const bool automatic = (i == 2 && !draft_.source_stq_explicit) || (i == 3 && !draft_.source_cgm_explicit);
-            const bool active_auto = (i == 2 && !launch_stq_explicit_) || (i == 3 && !launch_cgm_explicit_);
+        header({"Original selectors", "Orijinal seçiciler"});
+        bool restart = draft_.source_profile != launch_source_;
+        for (std::size_t i = 0; i < source_members.size(); ++i)
+            restart = restart || source_selector_is_explicit(draft_, source_members[i]) != launch_explicit_[i];
+        const auto draft_effective = effective_source_profile(draft_);
+        for (unsigned i = 0; i < source_members.size(); ++i) {
+            const auto member = source_members[i];
+            // Preset-inferred selectors show the tier the preset actually selects.
+            const bool automatic = source_max[i][1] && !source_selector_is_explicit(draft_, member);
+            const auto preset_value = std::string(t({"Preset: ", "Hazır: "})) + std::to_string(draft_effective.*member);
             add(static_cast<Control>(static_cast<unsigned>(Control::SourceAtq) + i), labels[i],
-                automatic ? std::string(t({"Auto (preset)", "Otomatik (hazır)"})) : std::to_string(draft_.source_profile.*members[i]),
-                active_auto ? std::string(t({"Auto", "Otomatik"})) : std::to_string(launch_source_.*members[i]),
+                automatic ? preset_value : std::to_string(draft_.source_profile.*member),
+                std::to_string(launch_effective_.*member),
                 restart ? Text{"Original C4.wdl compile selector. Saved now, applies on next start.",
                                "Orijinal C4.wdl derleme seçicisi. Şimdi kaydedilir, sonraki açılışta uygulanır."}
+                : i == 0 ? Text{"Original texture tier: 0 = original release, 2 = the game's own high-resolution textures "
+                               "(Enhanced and Ultra pick 2). Applies on next start.",
+                               "Orijinal doku düzeyi: 0 = orijinal sürüm, 2 = oyunun kendi yüksek çözünürlüklü dokuları "
+                               "(Gelişmiş ve Ultra 2 seçer). Sonraki açılışta uygulanır."}
+                : i == 1 ? Text{"Original world texture tier: 2 = the game's own high-resolution textures (Enhanced and Ultra "
+                               "pick 2). As in the original, 2 also doubles the particle budget; driving is unchanged.",
+                               "Orijinal dünya dokusu düzeyi: 2 = oyunun kendi yüksek çözünürlüklü dokuları (Gelişmiş ve Ultra "
+                               "2 seçer). Orijinaldeki gibi 2 parçacık sayısını da ikiye katlar; sürüş değişmez."}
                         : Text{"Original C4.wdl compile selector (0 = original release). Applies on next start.",
                                "Orijinal C4.wdl derleme seçicisi (0 = orijinal sürüm). Sonraki açılışta uygulanır."});
+        }
+        constexpr std::array<Text, panel_rows::group_count> groups{{{"Materials", "Malzemeler"},
+            {"Lighting", "Aydınlatma"}, {"Water & Sky", "Su ve gökyüzü"}, {"Post & Display", "Son işlem ve ekran"},
+            {"Particles", "Parçacıklar"}, {"Textures", "Dokular"}, {"Ray tracing", "Işın izleme"}}};
+        const auto context = row_context(preset);
+        for (std::size_t group = 0; group < groups.size(); ++group) {
+            if (extra_groups_[group] == extra_groups_[group + 1]) continue; // No rows yet: no empty title.
+            header(groups[group]);
+            for (auto index = extra_groups_[group]; index < extra_groups_[group + 1]; ++index) {
+                const auto& extra = extras_[index];
+                add(Control::Extra, extra.label, extra.value(context), extra.applied(context), extra.help,
+                    !extra.enabled || extra.enabled(context), extra.disabled).extra = static_cast<int>(index);
+            }
         }
         break;
     }
@@ -473,6 +493,8 @@ void GraphicsPanel::refresh_rows() {
     }
     }
     focus_ = std::clamp(focus_, 0, focus_count() - 1);
+    if (!focusable(focus_)) move_focus(1);
+    scroll(0); // Clamp to the new row count.
 }
 
 void GraphicsPanel::refresh_status() {
@@ -618,7 +640,7 @@ void GraphicsPanel::change(Control control, int direction) {
         if (changing_backend || caps_.internal_hdr) g.exposure_ev = std::clamp(g.exposure_ev.value_or(0.f) + static_cast<float>(direction) * .25f, -10.f, 10.f);
         break;
     case Control::ToneMapping:
-        cycle(g.tone_mapping, 2, direction, [&](quality::ToneMapping) { return changing_backend || caps_.internal_hdr; }); break;
+        cycle(g.tone_mapping, 3, direction, [&](quality::ToneMapping) { return changing_backend || caps_.internal_hdr; }); break;
     case Control::Reflections: case Control::RayShadows: case Control::GlobalIllumination: {
         const auto bit = 1u << (static_cast<unsigned>(control) - static_cast<unsigned>(Control::Reflections));
         if ((draft_.rt_effects & bit) || (supported_rt_effects_ & bit) || (changing_backend && draft_.renderer == "vulkan")) {
@@ -634,13 +656,10 @@ void GraphicsPanel::change(Control control, int direction) {
     case Control::SourceAtq: case Control::SourceMtq: case Control::SourceStq: case Control::SourceCgm:
     case Control::SourceShq: case Control::SourceAno: case Control::SourceBloom: {
         const auto i = static_cast<unsigned>(control) - static_cast<unsigned>(Control::SourceAtq);
-        const std::array<std::uint8_t assets::SourceProfile::*, 7> members{
-            &assets::SourceProfile::atq, &assets::SourceProfile::mtq, &assets::SourceProfile::stq, &assets::SourceProfile::cgm,
-            &assets::SourceProfile::shq, &assets::SourceProfile::ano, &assets::SourceProfile::bloom};
-        auto& value = draft_.source_profile.*members[i];
+        auto& value = draft_.source_profile.*source_members[i];
         const int maximum = source_max[i][0];
         if (source_max[i][1]) { // Auto (preset default) precedes explicit 0..maximum.
-            bool& explicit_value = i == 2 ? draft_.source_stq_explicit : draft_.source_cgm_explicit;
+            bool& explicit_value = *source_selector_explicit(draft_, source_members[i]);
             const int index = step(explicit_value ? value + 1 : 0, direction, static_cast<std::size_t>(maximum) + 2);
             explicit_value = index != 0;
             value = static_cast<std::uint8_t>(index ? index - 1 : 0);
@@ -675,7 +694,7 @@ void GraphicsPanel::change(Control control, int direction) {
         live_changed(); return;
     case Control::StatusPage:
         status_page_ = static_cast<unsigned>(step(static_cast<int>(status_page_), direction, status_pages_)); break;
-    case Control::Count: break;
+    case Control::Header: case Control::Extra: case Control::Count: break;
     }
     refresh_rows();
 }
@@ -754,8 +773,11 @@ GraphicsPanel::Hit GraphicsPanel::hit(float x, float y) const noexcept {
     }
     if (x < tab_x || x >= tab_x + tab_w * tab_count) return {};
     if (y >= tab_y && y < tab_y + tab_h) return {static_cast<int>((x - tab_x) / tab_w), 1};
-    if (y >= row_top && y < row_top + static_cast<float>(row_count_) * row_height)
-        return {static_cast<int>(tab_count) + static_cast<int>((y - row_top) / row_height), x < (value_x + value_end) * .5f ? -1 : 1};
+    const auto shown = std::min(visible_rows, row_count_ - std::min(scroll_, row_count_));
+    if (y >= row_top && y < row_top + static_cast<float>(shown) * row_height) {
+        const int focus = static_cast<int>(tab_count + scroll_) + static_cast<int>((y - row_top) / row_height);
+        return focusable(focus) ? Hit{focus, x < (value_x + value_end) * .5f ? -1 : 1} : Hit{};
+    }
     if (y >= button_y && y < button_y + button_h)
         for (unsigned i = 0; i < button_x.size(); ++i)
             if (x >= button_x[i] && x < button_x[i] + button_w) return {first_button() + static_cast<int>(i), 1};
@@ -770,7 +792,16 @@ void GraphicsPanel::activate(int focus, int direction, bool select) {
         const bool bind = row.control >= Control::Bind0 && row.control <= Control::Bind7;
         if (bind && !select) return; // Left/Right never start key capture.
         const bool live = row.control >= Control::MasterVolume && row.control <= Control::UiPack;
-        if (!pending_ || live || row.control == Control::StatusPage) change(row.control, direction);
+        if (row.control == Control::Extra) {
+            const auto& extra = extras_[static_cast<std::size_t>(row.extra)];
+            if (pending_ && !extra.live) return;
+            quality::GraphicSettings preset_only;
+            preset_only.preset = draft_.graphics.preset;
+            const auto preset = quality::resolve_graphics(preset_only, caps_);
+            extra.change(draft_, row_context(preset), direction);
+            if (extra.live) live_changed();
+            else refresh_rows();
+        } else if (!pending_ || live || row.control == Control::StatusPage) change(row.control, direction);
         return;
     }
     switch (index - row_count_) {
@@ -809,15 +840,24 @@ void GraphicsPanel::input(const MenuInput& input) {
         select_tab((tab_ + (input.page_left ? tab_count - 1 : 1)) % tab_count);
         focus_ = static_cast<int>(tab_);
     }
-    if (input.tab) focus_ = (focus_ + (input.shift ? -1 : 1) + focus_count()) % focus_count();
+    if (input.tab) {
+        focus_ = (focus_ + (input.shift ? -1 : 1) + focus_count()) % focus_count();
+        if (!focusable(focus_)) move_focus(input.shift ? -1 : 1);
+        follow_focus();
+    }
     if (input.up || input.down) {
-        if (focus_ < static_cast<int>(tab_count))
+        if (focus_ < static_cast<int>(tab_count)) {
             focus_ = input.down ? (row_count_ ? static_cast<int>(tab_count) : first_button()) : focus_count() - 1;
-        else {
-            focus_ += input.down ? 1 : -1;
+            if (!focusable(focus_)) move_focus(1);
+        } else {
+            const int direction = input.down ? 1 : -1;
+            focus_ += direction;
+            while (focus_ >= static_cast<int>(tab_count) && focus_ < focus_count() && !focusable(focus_)) focus_ += direction;
             if (focus_ < static_cast<int>(tab_count) || focus_ >= focus_count()) focus_ = static_cast<int>(tab_);
         }
+        follow_focus();
     }
+    if (input.wheel) scroll(-input.wheel * 3);
     if (input.left || input.right) {
         const int direction = input.left ? -1 : 1;
         if (focus_ < static_cast<int>(tab_count)) {
@@ -839,6 +879,29 @@ void GraphicsPanel::input(const MenuInput& input) {
     }
 }
 
+bool GraphicsPanel::focusable(int focus) const noexcept {
+    const int row = focus - static_cast<int>(tab_count);
+    return focus >= 0 && focus < focus_count() &&
+           (row < 0 || row >= static_cast<int>(row_count_) || rows_[static_cast<unsigned>(row)].control != Control::Header);
+}
+void GraphicsPanel::move_focus(int direction) {
+    for (int n = 0; n < focus_count() && !focusable(focus_); ++n)
+        focus_ = (focus_ + direction + focus_count()) % focus_count();
+}
+void GraphicsPanel::scroll(int rows) noexcept {
+    const int maximum = std::max(0, static_cast<int>(row_count_) - static_cast<int>(visible_rows));
+    scroll_ = static_cast<unsigned>(std::clamp(static_cast<int>(scroll_) + rows, 0, maximum));
+}
+void GraphicsPanel::follow_focus() noexcept {
+    const int row = focus_ - static_cast<int>(tab_count);
+    if (row < 0 || row >= static_cast<int>(row_count_)) return;
+    // A group title directly above the first focusable row stays visible with it.
+    int top = row;
+    if (top > 0 && rows_[static_cast<unsigned>(top - 1)].control == Control::Header) --top;
+    if (top < static_cast<int>(scroll_)) scroll_ = static_cast<unsigned>(top);
+    else if (row >= static_cast<int>(scroll_ + visible_rows)) scroll_ = static_cast<unsigned>(row) - visible_rows + 1;
+    scroll(0);
+}
 unsigned GraphicsPanel::status_rows() const noexcept {
     return static_cast<unsigned>(240*resources_.scale_y()/.625f/font_height[resources_.tier()]);
 }
@@ -891,10 +954,16 @@ void GraphicsPanel::draw(Painter& painter) {
         text(painter, t({"SETTING  < / >", "AYAR  < / >"}), value_x, 66);
         text(painter, tab() == Tab::Controls ? t({"ORIGINAL / STATE", "ORİJİNAL / DURUM"}) : t({"CURRENT", "GEÇERLİ"}), applied_x, 66);
     }
-    for (unsigned i = 0; i < row_count_; ++i) {
+    const unsigned shown = std::min(visible_rows, row_count_ - std::min(scroll_, row_count_));
+    for (unsigned i = scroll_; i < scroll_ + shown; ++i) {
         const auto& row = rows_[i];
-        const float y = row_top + static_cast<float>(i) * row_height;
+        const float y = row_top + static_cast<float>(i - scroll_) * row_height;
         const float ty = y + (row_height - 1 - line) * .5f;
+        if (row.control == Control::Header) {
+            solid(label_x-8,y+row_height-3,panel_w-16,1,{.25f,.45f,.52f,1});
+            text(painter, row.label, label_x-4, ty, .85f);
+            continue;
+        }
         const bool focused = focus_ == static_cast<int>(tab_count + i);
         solid(label_x-8,y,panel_w-16,row_height-1,focused ? std::array<float,4>{.12f,.22f,.27f,1} : std::array<float,4>{.055f,.07f,.085f,1});
         const float alpha = row.enabled ? 1.f : .45f;
@@ -902,6 +971,13 @@ void GraphicsPanel::draw(Painter& painter) {
         if (row.enabled && row.control != Control::ResetKeys) { text(painter, "<", value_x, ty, alpha); text(painter, ">", value_end - 6, ty, alpha); }
         text(painter, row.value, value_x + 14, ty, alpha);
         text(painter, row.applied, applied_x, ty, alpha);
+    }
+    if (row_count_ > visible_rows) { // Scroll indicator: track and thumb along the row area's right edge.
+        const float track = static_cast<float>(visible_rows) * row_height - 1, x = panel_x + panel_w - 7;
+        const float thumb = std::max(12.f, track * static_cast<float>(visible_rows) / static_cast<float>(row_count_));
+        const float offset = (track - thumb) * static_cast<float>(scroll_) / static_cast<float>(row_count_ - visible_rows);
+        solid(x,row_top,3,track,{.07f,.09f,.11f,1});
+        solid(x,row_top+offset,3,thumb,{.45f,.7f,.8f,1});
     }
     if (tab() == Tab::Status) {
         const auto begin = static_cast<std::size_t>(status_page_) * status_rows();

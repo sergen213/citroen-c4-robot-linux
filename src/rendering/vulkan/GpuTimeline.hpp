@@ -5,20 +5,25 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace c4::rendering {
 
 // Per-pass GPU timestamps for one frame command buffer. mark(label) closes the
 // span that began at the previous mark; completed frames feed per-label samples.
+// Opt-in (C4_VULKAN_GPU_PASSES=1): each bottom-of-pipe timestamp drains the GPU
+// between passes, which costs about 0.15 ms per frame in Original.
 class GpuTimeline {
 public:
     static constexpr std::uint32_t capacity = 64;
     struct Pass { std::string name; std::uint64_t median_ns{}, p95_ns{}, total_ns{}, frames{}; };
 
     void create(VkDevice device, std::uint32_t timestamp_bits, float period) {
-        if (!timestamp_bits) return;
+        const char* requested = std::getenv("C4_VULKAN_GPU_PASSES");
+        if (!timestamp_bits || !requested || !*requested || std::string_view(requested) == "0") return;
         device_ = device; period_ = period;
         mask_ = timestamp_bits == 64 ? UINT64_MAX : (std::uint64_t(1) << timestamp_bits) - 1;
         VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};

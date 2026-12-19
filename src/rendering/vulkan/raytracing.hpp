@@ -52,6 +52,9 @@ struct RayTracingGBuffer {
     // Selected-SUN contribution only, in the same encoding as color.
     VkImageView material_receiver{}, sun_direct{};
     // Raster transitions all five to SHADER_READ_ONLY_OPTIMAL before record().
+    // Optional per-pixel motion (current - previous UV); used only while
+    // set_motion_vectors(true) says the raster writes it this frame.
+    VkImageView motion_vectors{};
 };
 struct RayTracingEnvironment {
     VkImageView irradiance{}, prefiltered{};
@@ -80,7 +83,9 @@ public:
     RayTracing(const RayTracing&) = delete;
     RayTracing& operator=(const RayTracing&) = delete;
     // Call only after the frame fence. Extent/input-view changes invalidate history.
-    void resize(VkExtent2D extent, RayTracingGBuffer inputs);
+    // resolution_scale (50, 75 or 100 percent) sizes the traced image; below 100 the
+    // rays are upsampled edge-aware to extent before the denoiser.
+    void resize(VkExtent2D extent, RayTracingGBuffer inputs, unsigned resolution_scale = 100);
     // After the frame fence, refresh replacement views/samplers at stable indices.
     // Descriptor count is immutable; changed bindings reject history, not geometry.
     void update_textures(std::span<const RayTracingTexture> textures);
@@ -89,6 +94,9 @@ public:
     void update_environment(RayTracingEnvironment environment);
     // Camera cuts can explicitly reject history; call before recording the cut.
     void invalidate_history() noexcept;
+    // The raster velocity attachment holds this frame's motion: history of moving
+    // objects reprojects with their own motion instead of being rejected.
+    void set_motion_vectors(bool valid) noexcept;
     // Called after previous frame fence and before recording this frame. Copies
     // real completed GPU counters and clears them through the coherent mapping.
     void frame_completed();
@@ -97,18 +105,20 @@ public:
     // source-RGB decode; Original never acquires implicit gamma/tone mapping.
     // Off returns raw output; Standard dispatches one temporal/bilateral pass;
     // High dispatches temporal/bilateral plus two variance-aware a-trous passes.
-    // high_ray_quality independently selects bounded 2/4/2 vs 1/1/1 ray budgets.
+    // ray_budget: rays per valid pixel shared by the enabled effects (shadow 1/2,
+    // reflection and GI 1/4 each, at least one per enabled effect); 0 = one per effect.
     RayTracingOutput record(const FrameSnapshot& frame, VkCommandBuffer command,
                             std::array<float, 3> camera_position,
                             quality::Denoising denoising = quality::Denoising::Standard,
-                            bool high_ray_quality = false, bool input_hdr = false);
+                            unsigned ray_budget = 0, bool input_hdr = false);
     bool supported() const noexcept;
     std::uint32_t enabled_effects() const noexcept;
     std::uint32_t requested_effects() const noexcept;
     void set_timeline(GpuTimeline* timeline) noexcept;
     std::uint32_t available_effects() const noexcept;
-    bool high_quality() const noexcept;
+    bool high_quality() const noexcept; // The 2/4/2 (8-ray) budget is active.
     bool input_hdr() const noexcept;
+    unsigned resolution_scale() const noexcept;
     std::uint32_t ray_budget_per_valid_pixel() const noexcept;
     std::uint32_t spatial_radius() const noexcept;
     // Configured blend weight, not measured history acceptance.

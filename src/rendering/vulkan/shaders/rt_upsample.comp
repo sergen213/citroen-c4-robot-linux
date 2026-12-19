@@ -1,0 +1,74 @@
+#version 460
+// Reduced-resolution ray tracing: joint-bilateral upsample of the traced RT change
+// (color - base, alpha 0 = no geometry) onto the full-size base color. Weights are
+// bilinear x normal similarity x distance to the receiver's plane, using the same
+// full-size G-buffer texels rt.comp traced from, so edges do not bleed across depth.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D tracedChange;
+layout(set = 0, binding = 1) uniform sampler2D worldPosition;
+layout(set = 0, binding = 2) uniform sampler2D worldNormal;
+layout(set = 0, binding = 3) uniform sampler2D baseColor;
+layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D rawColor;
+layout(push_constant) uniform Push { uvec4 extents; uvec4 phase; } pushData; // {full w, h, traced w, h}, {jitter phase}
+const vec2 TRACE_JITTER[4] = vec2[4](vec2(0.25, 0.25), vec2(0.75, 0.75), vec2(0.75, 0.25), vec2(0.25, 0.75));
+
+bool validGeometry(vec4 position, vec3 normal) {
+    return position.a > 0.0 && !any(isnan(position)) && !any(isinf(position))
+        && !any(isnan(normal)) && !any(isinf(normal)) && dot(normal, normal) >= 1e-8;
+}
+// Must match rt.comp's jittered footprint sample.
+ivec2 sourcePixel(ivec2 traced, vec2 full, vec2 low, vec2 jitter) {
+    return min(ivec2((vec2(traced) + jitter) * full / low), ivec2(full) - 1);
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    vec2 full = vec2(pushData.extents.xy), low = vec2(pushData.extents.zw);
+    if (any(greaterThanEqual(pixel, ivec2(full)))) return;
+    vec3 base = texelFetch(baseColor, pixel, 0).rgb;
+    vec4 position = texelFetch(worldPosition, pixel, 0);
+    vec3 normal = texelFetch(worldNormal, pixel, 0).xyz;
+    if (!validGeometry(position, normal)) {
+        imageStore(rawColor, pixel, vec4(base, 1.0)); // rt.comp's output without geometry.
+        return;
+    }
+    normal = normalize(normal);
+    // World footprint of one traced texel from the nearest full-size neighbour.
+    float spacing = 1e20;
+    for (int axis = 0; axis < 2; ++axis) {
+        ivec2 neighbour = min(pixel + (axis == 0 ? ivec2(1, 0) : ivec2(0, 1)), ivec2(full) - 1);
+        vec4 neighbourPosition = texelFetch(worldPosition, neighbour, 0);
+        if (neighbour != pixel && neighbourPosition.a > 0.0)
+            spacing = min(spacing, distance(neighbourPosition.xyz, position.xyz));
+    }
+    float sigma = spacing < 1e19 ? max(0.02, 2.0 * spacing * full.x / low.x) : 0.02;
+
+    vec2 jitter = TRACE_JITTER[pushData.phase.x & 3u];
+    vec2 f = (vec2(pixel) + 0.5) * low / full - jitter;
+    ivec2 origin = ivec2(floor(f));
+    vec2 t = f - vec2(origin);
+    vec3 change = vec3(0.0);
+    float weightSum = 0.0, bestSimilarity = -1.0;
+    vec3 bestChange = vec3(0.0);
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 2; ++x) {
+            ivec2 traced = clamp(origin + ivec2(x, y), ivec2(0), ivec2(low) - 1);
+            vec4 sampleChange = texelFetch(tracedChange, traced, 0);
+            if (sampleChange.a <= 0.0) continue;
+            ivec2 source = sourcePixel(traced, full, low, jitter);
+            vec3 sampleNormal = texelFetch(worldNormal, source, 0).xyz;
+            vec3 samplePosition = texelFetch(worldPosition, source, 0).xyz;
+            float similarity = dot(normal, normalize(sampleNormal));
+            if (similarity > bestSimilarity) { bestSimilarity = similarity; bestChange = sampleChange.rgb; }
+            float plane = dot(samplePosition - position.xyz, normal);
+            float bilinear = (x == 0 ? 1.0 - t.x : t.x) * (y == 0 ? 1.0 - t.y : t.y);
+            float weight = max(bilinear, 1e-3) * pow(max(similarity, 0.0), 8.0)
+                         * exp(-plane * plane / (2.0 * sigma * sigma));
+            change += sampleChange.rgb * weight;
+            weightSum += weight;
+        }
+    }
+    // Isolated texels (thin geometry) take the most similar traced neighbour.
+    change = weightSum > 1e-6 ? change / weightSum : bestChange;
+    imageStore(rawColor, pixel, vec4(base + change, 1.0));
+}

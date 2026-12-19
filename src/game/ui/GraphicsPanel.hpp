@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GraphicsPanelRows.hpp"
 #include "UiResources.hpp"
 #include "core/settings.hpp"
 
@@ -54,6 +55,15 @@ public:
     bool keep_prompt_open() const noexcept { return keep_deadline_.has_value(); }
     bool capturing_key() const noexcept { return capture_ >= 0; }
     Tab tab() const noexcept { return static_cast<Tab>(tab_); }
+    // Focus index: tabs, then the current tab's rows (group titles included), then 3 buttons.
+    int focus() const noexcept { return focus_; }
+    unsigned row_count() const noexcept { return row_count_; }
+    unsigned scroll_offset() const noexcept { return scroll_; } // First visible row.
+    std::string_view row_label(unsigned row) const noexcept { return row < row_count_ ? std::string_view(rows_[row].label) : std::string_view(); }
+    bool row_enabled(unsigned row) const noexcept { return row < row_count_ && rows_[row].enabled; }
+    std::string_view row_value(unsigned row) const noexcept { return row < row_count_ ? std::string_view(rows_[row].value) : std::string_view(); }
+    // Rows that fit between the column titles and the help line; the list scrolls past it.
+    static constexpr unsigned visible_rows = 13;
     // Advances the keep-display countdown; a passed deadline reverts.
     void tick(Clock::time_point now);
     void input(const MenuInput& input);
@@ -75,15 +85,17 @@ private:
         Gamepad, Deadzone, Vibration,
         Language, UiPack,
         StatusPage,
+        Header, // EFFECTS group title; never focused.
+        Extra,  // Area-owned row from GraphicsPanelRows.hpp; Row::extra indexes extras_.
         Count
     };
-    struct Text { std::string_view en, tr; };
-    static constexpr unsigned max_rows = 13;
+    using Text = panel_rows::Text;
     struct Row {
         Control control{};
         std::string label;
         std::string value, applied, help;
         bool enabled{true};
+        int extra{-1};
     };
     struct Hit { int focus{-1}; int direction{1}; };
 
@@ -99,6 +111,11 @@ private:
     void live_changed();
     void capture(std::uint16_t key);
     Hit hit(float x, float y) const noexcept;
+    bool focusable(int focus) const noexcept;
+    void move_focus(int direction);
+    void scroll(int rows) noexcept;
+    void follow_focus() noexcept;
+    panel_rows::Context row_context(const rendering::quality::ResolvedGraphics& preset) const;
     int focus_count() const noexcept { return static_cast<int>(tab_count + row_count_ + 3); }
     int first_button() const noexcept { return static_cast<int>(tab_count + row_count_); }
     void select_tab(unsigned tab);
@@ -117,7 +134,8 @@ private:
     rendering::quality::GraphicsCapabilities caps_;
     rendering::quality::ResolvedGraphics effective_;
     assets::SourceProfile launch_source_{};
-    bool launch_cgm_explicit_{}, launch_stq_explicit_{};
+    assets::SourceProfile launch_effective_{}; // Tiers the loaded world actually uses.
+    std::array<bool, 7> launch_explicit_{};    // Per selector, in source_options order.
     std::optional<bool> observed_vsync_;
     std::uint32_t supported_rt_effects_{}, active_rt_effects_{};
     std::string backend_name_, capability_reason_, apply_error_, status_;
@@ -126,8 +144,10 @@ private:
     std::optional<GraphicsRequest> request_;
     std::optional<c4::Settings> live_request_;
     std::optional<int> master_request_;
-    std::array<Row, max_rows> rows_{};
-    unsigned row_count_{}, tab_{}, status_page_{}, status_pages_{1};
+    std::vector<Row> rows_;
+    std::vector<panel_rows::Row> extras_;
+    std::array<std::size_t, panel_rows::group_count + 1> extra_groups_{}; // extras_ range per group.
+    unsigned row_count_{}, tab_{}, status_page_{}, status_pages_{1}, scroll_{};
     int focus_{}, pressed_{-1}, pressed_direction_{1}, capture_{-1}, prompt_focus_{1};
     int master_volume_{100};
     std::vector<std::size_t> status_lines_;

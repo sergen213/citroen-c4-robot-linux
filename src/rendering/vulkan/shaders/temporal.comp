@@ -13,6 +13,8 @@ layout(set = 0, binding = 8, rgba16f) uniform writeonly image2D outputHistoryNor
 layout(set = 0, binding = 9) uniform sampler2D material_receiver;
 layout(set = 0, binding = 10) uniform sampler2D previousHistoryMaterial;
 layout(set = 0, binding = 11, rgba32f) uniform writeonly image2D outputHistoryMaterial;
+// Raster motion (current - previous UV per pixel); read only with VelocityInput.
+layout(set = 0, binding = 13) uniform sampler2D motionVectors;
 layout(set = 0, binding = 12, std430) buffer Counters {
     uint reflectionRays;
     uint shadowRays;
@@ -29,6 +31,7 @@ const uint HighDenoise = 2u;
 const uint SpatialOnly = 4u;
 const uint VarianceInput = 8u;
 const uint FinalOutput = 16u;
+const uint VelocityInput = 32u;
 
 bool validGeometry(vec4 position, vec3 normal) {
     return position.a > 0.0 && !any(isnan(position)) && !any(isinf(position))
@@ -112,6 +115,10 @@ void filterPixel(out uvec2 temporalCounts) {
     sigma *= float(spatialStep);
     float currentLuminance = luminance(current);
     float edgeVariance = varianceInput ? max(currentSample.a, 0.0) : 0.0;
+    // The variance estimate and the filter visit the same 5x5 taps with the same
+    // inputs; the filter reuses the estimate's spatial weights instead of refetching.
+    float cachedWeights[25];
+    bool weightsCached = false;
     if (highQuality && !varianceInput) {
         // Pass zero estimates noise from accepted current-frame samples, not history alpha.
         float luminanceSum = 0.0;
@@ -122,6 +129,7 @@ void filterPixel(out uvec2 temporalCounts) {
                 ivec2 offset = ivec2(x, y);
                 ivec2 samplePixel = pixel + offset * spatialStep;
                 float weight = spatialWeight(samplePixel, offset, position, normal, material, sigma, planeThreshold);
+                cachedWeights[(y + 2) * 5 + (x + 2)] = weight;
                 if (weight <= 0.0) continue;
                 float sampleLuminance = luminance(texelFetch(rawColor, samplePixel, 0).rgb);
                 luminanceSum += sampleLuminance * weight;
@@ -129,6 +137,7 @@ void filterPixel(out uvec2 temporalCounts) {
                 varianceWeightSum += weight;
             }
         }
+        weightsCached = true;
         if (varianceWeightSum > 0.0) {
             float mean = luminanceSum / varianceWeightSum;
             edgeVariance = max(luminanceSquaredSum / varianceWeightSum - mean * mean, 0.0);
@@ -145,7 +154,8 @@ void filterPixel(out uvec2 temporalCounts) {
         for (int x = -spatialRadius; x <= spatialRadius; ++x) {
             ivec2 offset = ivec2(x, y);
             ivec2 samplePixel = pixel + offset * spatialStep;
-            float weight = spatialWeight(samplePixel, offset, position, normal, material, sigma, planeThreshold);
+            float weight = weightsCached ? cachedWeights[(y + 2) * 5 + (x + 2)]
+                : spatialWeight(samplePixel, offset, position, normal, material, sigma, planeThreshold);
             if (weight <= 0.0) continue;
             vec4 sampleValue = texelFetch(rawColor, samplePixel, 0);
             vec3 sampleColor = sampleValue.rgb;
@@ -185,6 +195,18 @@ void filterPixel(out uvec2 temporalCounts) {
             vec3 ndc = clip.xyz / clip.w;
             // previousVP is OpenGL clip space; raster flips Y for the Vulkan viewport.
             vec2 previousUV = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+            // A surface whose own motion differs from the camera's reprojection by
+            // more than half a pixel is a moving object: follow its motion vector and
+            // validate by normal/material/depth instead of the unmoved world position.
+            bool moving = false;
+            if ((pushData.config.z & VelocityInput) != 0u) {
+                vec2 size = vec2(pushData.config.xy);
+                vec2 movedUV = (vec2(pixel) + 0.5) / size - texelFetch(motionVectors, pixel, 0).rg;
+                if (!any(isnan(movedUV)) && length((movedUV - previousUV) * size) > 0.5) {
+                    previousUV = movedUV;
+                    moving = true;
+                }
+            }
             if (all(greaterThanEqual(previousUV, vec2(0.0)))
                 && all(lessThan(previousUV, vec2(1.0))) && ndc.z >= -1.0 && ndc.z <= 1.0) {
                 ivec2 previousPixel = ivec2(previousUV * vec2(pushData.config.xy));
@@ -194,10 +216,15 @@ void filterPixel(out uvec2 temporalCounts) {
                 if (validGeometry(previousPosition, previousNormal) && matchingMaterial(material, previousMaterial)) {
                     vec4 previousClip = pushData.previousVP * vec4(previousPosition.xyz, 1.0);
                     float worldThreshold = max(0.02, min(sigma, 0.0015 * abs(clip.w) + 0.02));
+                    // Moving: the surface itself moved in the world, so compare its view
+                    // distance (previous camera) with the history sample's within 3 %.
+                    bool positionMatches = moving
+                        ? abs(previousClip.w - clip.w) < 0.03 * max(abs(clip.w), 1.0) + worldThreshold * 8.0
+                        : abs(previousClip.z / previousClip.w - ndc.z) < 0.005
+                          && distance(previousPosition.xyz, position.xyz) < worldThreshold;
                     bool matches = previousClip.w > 1e-6
                         && !any(isnan(previousClip)) && !any(isinf(previousClip))
-                        && abs(previousClip.z / previousClip.w - ndc.z) < 0.005
-                        && distance(previousPosition.xyz, position.xyz) < worldThreshold
+                        && positionMatches
                         && dot(normal, normalize(previousNormal)) > 0.9;
                     if (matches) {
                         // Fetch color from the same validated geometry texel, not across a silhouette.

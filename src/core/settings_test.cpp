@@ -11,6 +11,7 @@
 #include <string>
 #include <utility>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -116,6 +117,23 @@ void corrupt(const std::filesystem::path& path, const std::string& text) {
     rejects([&] { c4::load_settings(path); });
 }
 
+// Selectors Enhanced/Ultra infer when unset: ATQ, MTQ, STQ and CGM.
+constexpr std::array<std::uint8_t SourceProfile::*, 4> inferred_members{
+    &SourceProfile::atq, &SourceProfile::mtq, &SourceProfile::stq, &SourceProfile::cgm};
+bool inferred_selector(std::uint8_t SourceProfile::* member) {
+    c4::Settings probe;
+    return c4::source_selector_explicit(probe, member) != nullptr;
+}
+bool no_explicit_selector(const c4::Settings& settings) {
+    for (const auto member : inferred_members)
+        if (c4::source_selector_is_explicit(settings, member)) return false;
+    return true;
+}
+bool all_inferred_explicit(const c4::Settings& settings) {
+    return settings.source_atq_explicit && settings.source_mtq_explicit &&
+           settings.source_stq_explicit && settings.source_cgm_explicit;
+}
+
 void test_source_cgm_precedence(const std::filesystem::path& path) {
     c4::save_settings(path, {});
     for (const char* preset : {"original", "enhanced", "ultra", "custom"}) {
@@ -123,19 +141,20 @@ void test_source_cgm_precedence(const std::filesystem::path& path) {
         const bool modern = implicit.graphics.preset == quality::Preset::Enhanced ||
                             implicit.graphics.preset == quality::Preset::Ultra;
         SourceProfile defaults = c4::assets::original_source_profile;
+        defaults.atq = defaults.mtq = modern ? 2 : 0; // The game's own high-resolution texture tiers.
         defaults.cgm = modern ? 3 : 0;
         defaults.stq = implicit.graphics.preset == quality::Preset::Ultra ? 3 : modern ? 2 : 0;
-        assert(!implicit.source_cgm_explicit && !implicit.source_stq_explicit);
+        assert(no_explicit_selector(implicit));
         assert(implicit.source_profile == c4::assets::original_source_profile);
         assert(c4::effective_source_profile(implicit) == defaults);
         c4::save_settings(path, implicit);
         const auto restored = c4::load_settings(path);
-        assert(!restored.source_cgm_explicit && !restored.source_stq_explicit);
+        assert(no_explicit_selector(restored));
         assert(restored.source_profile == implicit.source_profile);
         assert(c4::effective_source_profile(restored) == defaults);
         c4::save_settings(path, {});
         for (const auto& control : source_controls) {
-            if (control.member != &SourceProfile::cgm && control.member != &SourceProfile::stq) continue;
+            if (!inferred_selector(control.member)) continue;
             for (unsigned value = 0; value <= control.maximum; ++value) {
                 const auto text = std::to_string(value);
                 auto expected = defaults;
@@ -143,14 +162,15 @@ void test_source_cgm_precedence(const std::filesystem::path& path) {
                 for (const auto& selected :
                      {parse({"--quality", preset, control.option, text.c_str()}).settings,
                       parse({control.option, text.c_str(), "--quality", preset}).settings}) {
-                    assert(selected.source_cgm_explicit == (control.member == &SourceProfile::cgm));
-                    assert(selected.source_stq_explicit == (control.member == &SourceProfile::stq));
+                    for (const auto member : inferred_members)
+                        assert(c4::source_selector_is_explicit(selected, member) == (control.member == member));
                     assert(c4::effective_source_profile(selected) == expected);
                     c4::save_settings(path, selected);
                     const auto restored_selected = c4::load_settings(path);
                     assert(restored_selected.source_profile == selected.source_profile);
-                    assert(restored_selected.source_cgm_explicit == selected.source_cgm_explicit);
-                    assert(restored_selected.source_stq_explicit == selected.source_stq_explicit);
+                    for (const auto member : inferred_members)
+                        assert(c4::source_selector_is_explicit(restored_selected, member) ==
+                               c4::source_selector_is_explicit(selected, member));
                     assert(c4::effective_source_profile(restored_selected) == expected);
                     assert(c4::effective_source_profile(parse({"--quality", preset}).settings) == expected);
                 }
@@ -168,15 +188,15 @@ void test_source_cgm_precedence(const std::filesystem::path& path) {
                 std::ofstream config(path, std::ios::trunc);
                 config << "version 1\n";
                 if (!selectors_first) config << "quality " << preset << '\n';
-                config << "source_stq 0\nsource_cgm 0\n";
+                config << "source_atq 0\nsource_mtq 0\nsource_stq 0\nsource_cgm 0\n";
                 if (selectors_first) config << "quality " << preset << '\n';
             }
             const auto explicit_zero = c4::load_settings(path);
-            assert(explicit_zero.source_stq_explicit && explicit_zero.source_cgm_explicit);
+            assert(all_inferred_explicit(explicit_zero));
             assert(c4::effective_source_profile(explicit_zero) == c4::assets::original_source_profile);
             c4::save_settings(path, explicit_zero);
             const auto restored_zero = c4::load_settings(path);
-            assert(restored_zero.source_stq_explicit && restored_zero.source_cgm_explicit);
+            assert(all_inferred_explicit(restored_zero));
             assert(c4::effective_source_profile(restored_zero) == c4::assets::original_source_profile);
         }
         c4::save_settings(path, {});
@@ -217,7 +237,7 @@ void test_source_cgm_precedence(const std::filesystem::path& path) {
                                      "--source-atq", "0", "--source-mtq", "0", "--source-stq", "0",
                                      "--source-cgm", "0", "--source-shq", "0", "--source-ano", "0",
                                      "--source-bloom", "0"}).settings;
-        assert(all_zero.source_cgm_explicit && all_zero.source_stq_explicit);
+        assert(all_inferred_explicit(all_zero));
         assert(c4::effective_source_profile(all_zero) == c4::assets::original_source_profile);
     }
     const auto ultra = parse({"--quality", "ultra"}).settings;
@@ -227,8 +247,12 @@ void test_source_cgm_precedence(const std::filesystem::path& path) {
     assert(!c4::source_profile_requires_restart(ultra, request, loaded));
     assert(c4::effective_source_profile(request).cgm == 0 && loaded.cgm == 3);
     assert(c4::effective_source_profile(request).stq == 0 && loaded.stq == 3);
+    assert(c4::effective_source_profile(request).atq == 0 && loaded.atq == 2);
+    assert(c4::effective_source_profile(request).mtq == 0 && loaded.mtq == 2);
     request.source_cgm_explicit = true;
     assert(c4::source_profile_requires_restart(ultra, request, loaded));
+    request.source_profile.atq = 2;
+    request.source_profile.mtq = 2;
     request.source_profile.cgm = 3;
     request.source_profile.stq = 3;
     assert(!c4::source_profile_requires_restart(ultra, request, loaded));
@@ -243,6 +267,11 @@ void test_source_cgm_precedence(const std::filesystem::path& path) {
     assert(c4::source_profile_requires_restart(ultra, request, loaded));
     request.source_stq_explicit = false;
     assert(!c4::source_profile_requires_restart(ultra, request, loaded));
+    request = ultra;
+    request.source_atq_explicit = true; // Explicit ATQ0 on Ultra drops the high tier.
+    assert(c4::source_profile_requires_restart(ultra, request, loaded));
+    request.source_profile.atq = 2;
+    assert(!c4::source_profile_requires_restart(ultra, request, loaded));
     c4::save_settings(path, {});
 }
 
@@ -254,7 +283,8 @@ void test_native_settings_v2(const std::filesystem::path& path) {
         const std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
         assert(text.starts_with("version 2\n"));
         for (const char* key : {"fullscreen_mode", "refresh_rate", "language", "music_volume", "effects_volume",
-                                "gamepad", "vibration", "ui_pack", "bind_", "frame_interpolation"})
+                                "gamepad", "vibration", "ui_pack", "bind_", "frame_interpolation",
+                                "world_texture_pack"})
             assert(text.find(key) == std::string::npos);
     }
     c4::Settings requested;
@@ -289,6 +319,39 @@ void test_native_settings_v2(const std::filesystem::path& path) {
         Environment override_pack("C4_UI_PACK", "/override");
         assert(c4::selected_ui_pack(restored) == std::filesystem::path("/override"));
     }
+    {
+        // World texture pack: Auto follows the preset (Original off), explicit modes win,
+        // and the environment replaces only the directory, never the Original default.
+        Environment none("C4_WORLD_TEXTURE_PACK", "");
+        c4::Settings world;
+        world.world_texture_pack = "/packs/c4 world";
+        world.graphics.preset = quality::Preset::Original;
+        assert(!c4::selected_world_texture_pack(world));
+        world.graphics.preset = quality::Preset::Enhanced;
+        assert(c4::selected_world_texture_pack(world) == std::filesystem::path("/packs/c4 world"));
+        world.world_texture_pack_enabled = c4::WorldTexturePackMode::Off;
+        assert(!c4::selected_world_texture_pack(world));
+        world.graphics.preset = quality::Preset::Original;
+        world.world_texture_pack_enabled = c4::WorldTexturePackMode::On;
+        assert(c4::selected_world_texture_pack(world) == std::filesystem::path("/packs/c4 world"));
+        c4::save_settings(path, world);
+        const auto loaded = c4::load_settings(path);
+        assert(loaded.world_texture_pack == "/packs/c4 world");
+        assert(loaded.world_texture_pack_enabled == c4::WorldTexturePackMode::On);
+        world.world_texture_pack_enabled = c4::WorldTexturePackMode::Auto;
+        c4::save_settings(path, world);
+        {
+            std::ifstream saved(path);
+            const std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
+            assert(text.find("world_texture_pack_enabled") == std::string::npos);
+        }
+        Environment override_pack("C4_WORLD_TEXTURE_PACK", "/override");
+        assert(!c4::selected_world_texture_pack(world)); // Original + Auto stays original.
+        world.graphics.preset = quality::Preset::Ultra;
+        assert(c4::selected_world_texture_pack(world) == std::filesystem::path("/override"));
+        world.world_texture_pack.clear();
+        assert(c4::selected_world_texture_pack(world) == std::filesystem::path("/override"));
+    }
 
     // A version 1 file upgrades: new fields take defaults and the next save writes version 2.
     {
@@ -308,6 +371,9 @@ void test_native_settings_v2(const std::filesystem::path& path) {
                              "version 2\nmusic_volume 101\n", "version 2\neffects_volume -1\n",
                              "version 2\nrefresh_rate 1001\n", "version 2\ngamepad_deadzone 4\n",
                              "version 2\nvibration yes\n", "version 2\nui_pack unquoted\n",
+                             "version 2\nworld_texture_pack unquoted\n",
+                             "version 2\nworld_texture_pack_enabled yes\n",
+                             "version 1\nworld_texture_pack_enabled on\n",
                              "version 2\nbind_jump 7\n", "version 2\nbind_jump 41\n",
                              "version 2\nbind_camera 82\n", "version 2\nbind_left 3\n",
                              "version 2\nlanguage tr\nlanguage en\n"})
@@ -420,6 +486,134 @@ void test_material_overrides(const std::filesystem::path& path) {
 
 } // namespace
 
+namespace {
+std::string file_text(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+void write_text(const std::filesystem::path& path, const std::string& text) {
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    file << text;
+    file.close();
+    assert(file.good());
+}
+
+void remove_snapshots(const std::filesystem::path& path) {
+    for (int schema = 1; schema <= 4; ++schema) std::filesystem::remove(c4::runtime_conf_snapshot(path, schema));
+}
+
+// Newer-schema fields survive older readers byte-for-byte; same/older-schema mistakes stay fatal.
+void test_future_schema(const std::filesystem::path& path) {
+    remove_snapshots(path);
+    const std::string future_lines = "hdr_future  \"a  b\" 2\nnext_gen_field 7\n";
+    write_text(path, "version 3\nwidth 1024\nhdr_future  \"a  b\" 2\nlanguage tr\nnext_gen_field 7\n");
+    auto loaded = c4::load_settings(path);
+    assert(loaded.width == 1024 && loaded.language == "tr");
+    assert(loaded.future_version == 3 && loaded.future_fields == future_lines);
+    loaded.music_volume = 40;
+    c4::save_settings(path, loaded);
+    const auto saved = file_text(path);
+    assert(saved.starts_with("version 3\n") && saved.ends_with(future_lines));
+    auto again = c4::load_settings(path);
+    assert(again.music_volume == 40 && again.future_version == 3 && again.future_fields == future_lines);
+    c4::save_settings(path, again);
+    assert(file_text(path) == saved); // A re-save of an unchanged newer file is byte-identical.
+    assert(!std::filesystem::exists(c4::runtime_conf_snapshot(path, 2))); // Same schema: no snapshot.
+    // The version line may follow a newer field; the decision waits for it.
+    write_text(path, "future_key 1\nversion 4\n");
+    loaded = c4::load_settings(path);
+    assert(loaded.future_version == 4 && loaded.future_fields == "future_key 1\n");
+    // Version 2 files written by this release never carry future fields and keep version 2.
+    write_text(path, "version 2\nwidth 800\n");
+    loaded = c4::load_settings(path);
+    assert(loaded.future_version == 0 && loaded.future_fields.empty());
+    c4::save_settings(path, loaded);
+    assert(file_text(path).starts_with("version 2\n"));
+    for (const char* text : {"version 2\nfuture_key 1\n", "future_key 1\nversion 2\n", "version 1\nfuture_key 1\n",
+                             "version 3\nfuture_key 1\nfuture_key 2\n", "version 3\nfuture_key\n",
+                             "version 3\nfuture_key   \nwidth 640\n", "version 3\nFuture_key 1\n", "version 3\n#note 1\n",
+                             "version 3\n2key 1\n", "version 3\nwidth 9000\n", "version 3\nwidth 640\nwidth 800\n",
+                             "version 3\nlanguage de\n", "version 3\nversion 3\n", "version 1000\n", "version 0\n",
+                             "version 3\nbind_jump 82\n"})
+        corrupt(path, text);
+    std::filesystem::remove(path);
+}
+
+// Rollback to a release reading only schema 1 and forward again never loses either generation's settings.
+void test_runtime_conf_generations(const std::filesystem::path& path) {
+    using Action = c4::RuntimeConfSwitch::Action;
+    remove_snapshots(path);
+    std::filesystem::remove(path);
+    assert(c4::runtime_conf_schema(path) == 0);
+    assert(c4::select_runtime_conf(path, true).action == Action::Unchanged);
+    assert(c4::select_runtime_conf(path, false).action == Action::Unchanged);
+    write_text(path, "width 640\n");
+    assert(c4::runtime_conf_schema(path) == 0);
+    write_text(path, "  version   2 \n");
+    assert(c4::runtime_conf_schema(path) == 2);
+
+    // The first save by this release keeps the 0.1.4 (schema 1) file as its snapshot, once per upgrade.
+    const std::string v1 = "version 1\nwidth 1024\nheight 768\nquality original\n";
+    write_text(path, v1);
+    auto settings = c4::load_settings(path);
+    settings.music_volume = 30;
+    c4::save_settings(path, settings);
+    const auto v1_snapshot = c4::runtime_conf_snapshot(path, 1);
+    assert(v1_snapshot == std::filesystem::path(path.string() + ".v1.bak"));
+    assert(file_text(v1_snapshot) == v1);
+    assert(std::filesystem::status(v1_snapshot).permissions() ==
+           (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write));
+    settings.music_volume = 35;
+    c4::save_settings(path, settings);
+    assert(file_text(v1_snapshot) == v1);
+    const std::string v2 = file_text(path);
+    assert(v2.starts_with("version 2\n") && v2.find("music_volume 35\n") != std::string::npos);
+
+    // Rollback to a schema 1 reader: the newer file is kept, the schema 1 settings come back.
+    auto change = c4::select_runtime_conf(path, true);
+    assert(change.action == Action::Restored && change.kept_schema == 2 && change.restored_schema == 1);
+    assert(change.kept == c4::runtime_conf_snapshot(path, 2));
+    assert(file_text(path) == v1 && file_text(change.kept) == v2 && !std::filesystem::exists(v1_snapshot));
+    assert(c4::select_runtime_conf(path, true).action == Action::Unchanged);
+    // The older release changes its settings; forward again restores the newer ones and keeps these.
+    const std::string v1_edited = "version 1\nwidth 800\nheight 600\n";
+    write_text(path, v1_edited);
+    change = c4::select_runtime_conf(path, false);
+    assert(change.action == Action::Restored && change.kept == v1_snapshot && change.restored_schema == 2);
+    assert(file_text(path) == v2 && file_text(v1_snapshot) == v1_edited);
+    assert(!std::filesystem::exists(c4::runtime_conf_snapshot(path, 2)));
+    assert(c4::load_settings(path).music_volume == 35);
+    assert(c4::select_runtime_conf(path, false).action == Action::Unchanged);
+    // Second rollback picks the edited schema 1 settings.
+    assert(c4::select_runtime_conf(path, true).action == Action::Restored && file_text(path) == v1_edited);
+    assert(c4::select_runtime_conf(path, false).action == Action::Restored && file_text(path) == v2);
+
+    // No schema 1 snapshot (fresh 0.1.5 install): the older release starts from defaults, nothing is lost.
+    std::filesystem::remove(v1_snapshot);
+    change = c4::select_runtime_conf(path, true);
+    assert(change.action == Action::Reset && !std::filesystem::exists(path) && file_text(change.kept) == v2);
+    // A deliberately missing file is never resurrected.
+    assert(c4::select_runtime_conf(path, false).action == Action::Unchanged && !std::filesystem::exists(path));
+
+    // Forward restores the newest snapshot; a newer-schema file is left to the tolerant reader.
+    write_text(c4::runtime_conf_snapshot(path, 3), "version 3\nwidth 1600\nnext_gen_field 1\n");
+    write_text(path, v1);
+    change = c4::select_runtime_conf(path, false);
+    assert(change.action == Action::Restored && change.restored_schema == 3);
+    assert(c4::load_settings(path).width == 1600 && file_text(c4::runtime_conf_snapshot(path, 2)) == v2);
+    assert(c4::select_runtime_conf(path, false).action == Action::Unchanged);
+
+    assert(c4::legacy_runtime_conf_reader("0.1.4") && c4::legacy_runtime_conf_reader("0.0.9"));
+    assert(!c4::legacy_runtime_conf_reader("0.1.5") && !c4::legacy_runtime_conf_reader("0.1.5-rc.1"));
+    assert(!c4::legacy_runtime_conf_reader("0.1.10") && !c4::legacy_runtime_conf_reader("1.0.0"));
+    for (const char* version : {"", "0.1", "0.1.x", "0.1.4.2", "v0.1.4"})
+        rejects([&] { c4::legacy_runtime_conf_reader(version); });
+    remove_snapshots(path);
+    std::filesystem::remove(path);
+}
+} // namespace
+
 int main() {
     Directory directory;
     Environment xdg("XDG_CONFIG_HOME", directory.path.c_str());
@@ -442,6 +636,8 @@ int main() {
     test_material_overrides(path);
     test_source_cgm_precedence(path);
     test_native_settings_v2(path);
+    test_future_schema(path);
+    test_runtime_conf_generations(path);
     const SourceProfile maximum_source{2, 2, 3, 3, 2, 1, 1};
     for (const auto& control : source_controls) {
         for (unsigned value = 0; value <= control.maximum; ++value) {
@@ -754,6 +950,198 @@ int main() {
         smoothing.frame_interpolation = c4::FrameInterpolation::On;
         assert(c4::frame_interpolation_enabled(smoothing));
     }
+    {
+        // HUD layout: Auto keeps the authentic 4:3 pillarbox only for Original; explicit modes win.
+        c4::Settings hud;
+        assert(!c4::hud_edges_enabled(hud));
+        hud.graphics.preset = c4::rendering::quality::Preset::Enhanced;
+        assert(c4::hud_edges_enabled(hud));
+        hud.hud_layout = c4::HudLayout::Centered;
+        assert(!c4::hud_edges_enabled(hud));
+        hud.graphics.preset = c4::rendering::quality::Preset::Original;
+        hud.hud_layout = c4::HudLayout::Edges;
+        assert(c4::hud_edges_enabled(hud));
+        const auto display = parse({"--hud-layout", "edges", "--sharpen", "65", "--dof", "on",
+                                    "--taa", "off", "--render-scale", "67", "--motion-blur", "on"}).settings;
+        assert(display.hud_layout == c4::HudLayout::Edges);
+        assert(display.graphics.sharpen == 65u && display.graphics.depth_of_field == true);
+        assert(display.graphics.taa == false && display.graphics.render_scale == 67u &&
+               display.graphics.motion_blur == true);
+        for (const char* value : {"49", "101", "0", "67%"})
+            rejects([&] { parse({"--render-scale", value}); });
+        rejects([&] { parse({"--taa", "yes"}); });
+        assert(parse({"--sharpen", "0"}).settings.graphics.sharpen == 0u);
+        for (const char* value : {"101", "-1", "40%", "", "auto"})
+            rejects([&] { parse({"--sharpen", value}); });
+        for (const char* value : {"on", "left", "Edges", ""})
+            rejects([&] { parse({"--hud-layout", value}); });
+        rejects([&] { parse({"--dof", "1"}); });
+        // runtime.conf keeps only non-default values and restores them exactly.
+        const auto path = std::filesystem::temp_directory_path() /
+            ("c4-display-settings-" + std::to_string(::getpid()) + ".conf");
+        c4::save_settings(path, {});
+        {
+            std::ifstream saved(path);
+            const std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
+            for (const char* key : {"sharpen", "dof", "hud_layout", "taa", "render_scale", "motion_blur"})
+                assert(text.find(key) == std::string::npos);
+        }
+        c4::save_settings(path, display);
+        const auto loaded = c4::load_settings(path);
+        assert(loaded.hud_layout == c4::HudLayout::Edges);
+        assert(loaded.graphics.sharpen == 65u && loaded.graphics.depth_of_field == true);
+        assert(loaded.graphics.taa == false && loaded.graphics.render_scale == 67u && loaded.graphics.motion_blur == true);
+        for (const char* text : {"version 2\nsharpen 101\n", "version 2\ndof yes\n", "version 2\nhud_layout wide\n",
+                                 "version 2\nrender_scale 40\n", "version 2\ntaa 1\n", "version 2\nmotion_blur yes\n"}) {
+            { std::ofstream bad(path, std::ios::trunc); bad << text; }
+            bool rejected = false;
+            try { c4::load_settings(path); } catch (const std::exception&) { rejected = true; }
+            assert(rejected);
+        }
+        std::filesystem::remove(path);
+    }
+    {
+        // Ray-tracing cost controls: 50/75/100 % resolution and 1..8 rays, saved only when set.
+        const auto rt = parse({"--rt-resolution-scale", "75", "--rt-ray-budget", "4"}).settings;
+        assert(rt.graphics.rt_resolution_scale == 75u && rt.graphics.rt_ray_budget == 4u);
+        for (const char* value : {"60", "0", "101", "75%", ""})
+            rejects([&] { parse({"--rt-resolution-scale", value}); });
+        for (const char* value : {"0", "9", "auto", ""})
+            rejects([&] { parse({"--rt-ray-budget", value}); });
+        const auto path = std::filesystem::temp_directory_path() /
+            ("c4-rt-settings-" + std::to_string(::getpid()) + ".conf");
+        c4::save_settings(path, {});
+        {
+            std::ifstream saved(path);
+            const std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
+            for (const char* key : {"rt_resolution_scale", "rt_ray_budget"}) assert(text.find(key) == std::string::npos);
+        }
+        c4::save_settings(path, rt);
+        const auto loaded = c4::load_settings(path);
+        assert(loaded.graphics.rt_resolution_scale == 75u && loaded.graphics.rt_ray_budget == 4u);
+        for (const char* text : {"version 2\nrt_resolution_scale 60\n", "version 2\nrt_ray_budget 9\n"}) {
+            { std::ofstream bad(path, std::ios::trunc); bad << text; }
+            bool rejected = false;
+            try { c4::load_settings(path); } catch (const std::exception&) { rejected = true; }
+            assert(rejected);
+        }
+        std::filesystem::remove(path);
+    }
+    {
+        // Particle presentation overrides: on/off flags, written to runtime.conf only when set.
+        const auto particles = parse({"--soft-particles", "off", "--particle-glow", "on",
+                                      "--particle-smoothing", "off"}).settings;
+        assert(particles.graphics.soft_particles == false && particles.graphics.particle_glow == true &&
+               particles.graphics.particle_smoothing == false);
+        assert(!parse({}).settings.graphics.soft_particles && !parse({}).settings.graphics.particle_glow);
+        for (const char* flag : {"--soft-particles", "--particle-glow", "--particle-smoothing"})
+            for (const char* value : {"1", "yes", ""}) rejects([&] { parse({flag, value}); });
+        const auto path = std::filesystem::temp_directory_path() /
+            ("c4-particle-settings-" + std::to_string(::getpid()) + ".conf");
+        c4::save_settings(path, {});
+        {
+            std::ifstream saved(path);
+            const std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
+            for (const char* key : {"soft_particles", "particle_glow", "particle_smoothing"})
+                assert(text.find(key) == std::string::npos);
+        }
+        c4::save_settings(path, particles);
+        const auto loaded = c4::load_settings(path);
+        assert(loaded.graphics.soft_particles == false && loaded.graphics.particle_glow == true &&
+               loaded.graphics.particle_smoothing == false);
+        assert(c4::rendering::quality::requested_profile(loaded.graphics) == c4::rendering::quality::Preset::Custom);
+        { std::ofstream bad(path, std::ios::trunc); bad << "version 2\nparticle_glow maybe\n"; }
+        bool rejected = false;
+        try { c4::load_settings(path); } catch (const std::exception&) { rejected = true; }
+        assert(rejected);
+        std::filesystem::remove(path);
+    }
+    {
+        // Sun shadow overrides: on/off flags, written to runtime.conf only when set.
+        const auto lighting = parse({"--vehicle-shadows", "off", "--soft-shadows", "on"}).settings;
+        assert(lighting.graphics.vehicle_shadows == false && lighting.graphics.soft_shadows == true);
+        assert(!parse({}).settings.graphics.vehicle_shadows && !parse({}).settings.graphics.soft_shadows);
+        for (const char* flag : {"--vehicle-shadows", "--soft-shadows"})
+            for (const char* value : {"1", "yes", ""}) rejects([&] { parse({flag, value}); });
+        const auto path = std::filesystem::temp_directory_path() /
+            ("c4-lighting-settings-" + std::to_string(::getpid()) + ".conf");
+        c4::save_settings(path, {});
+        {
+            std::ifstream saved(path);
+            const std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
+            for (const char* key : {"vehicle_shadows", "soft_shadows"}) assert(text.find(key) == std::string::npos);
+        }
+        c4::save_settings(path, lighting);
+        const auto loaded = c4::load_settings(path);
+        assert(loaded.graphics.vehicle_shadows == false && loaded.graphics.soft_shadows == true);
+        assert(c4::rendering::quality::requested_profile(loaded.graphics) == c4::rendering::quality::Preset::Custom);
+        // Keys past the old 64-field mask still reject duplicates.
+        { std::ofstream bad(path, std::ios::trunc); bad << "version 2\nsoft_shadows on\nsoft_shadows off\n"; }
+        bool rejected = false;
+        try { c4::load_settings(path); } catch (const std::exception&) { rejected = true; }
+        assert(rejected);
+        // Version 1 files predate these keys.
+        { std::ofstream old(path, std::ios::trunc); old << "version 1\nvehicle_shadows on\n"; }
+        rejected = false;
+        try { c4::load_settings(path); } catch (const std::exception&) { rejected = true; }
+        assert(rejected);
+        std::filesystem::remove(path);
+    }
+    {
+        // Material shading overrides: on/off flags, written to runtime.conf only when set.
+        const auto materials = parse({"--fresnel-reflections", "off", "--specular-aa", "on"}).settings;
+        assert(materials.graphics.fresnel_reflections == false && materials.graphics.specular_aa == true);
+        assert(!parse({}).settings.graphics.fresnel_reflections && !parse({}).settings.graphics.specular_aa);
+        for (const char* flag : {"--fresnel-reflections", "--specular-aa"})
+            for (const char* value : {"1", "yes", ""}) rejects([&] { parse({flag, value}); });
+        const auto path = std::filesystem::temp_directory_path() /
+            ("c4-material-settings-" + std::to_string(::getpid()) + ".conf");
+        c4::save_settings(path, {});
+        {
+            std::ifstream saved(path);
+            const std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
+            for (const char* key : {"fresnel_reflections", "specular_aa"}) assert(text.find(key) == std::string::npos);
+        }
+        c4::save_settings(path, materials);
+        const auto loaded = c4::load_settings(path);
+        assert(loaded.graphics.fresnel_reflections == false && loaded.graphics.specular_aa == true);
+        assert(c4::rendering::quality::requested_profile(loaded.graphics) == c4::rendering::quality::Preset::Custom);
+        { std::ofstream old(path, std::ios::trunc); old << "version 1\nspecular_aa on\n"; }
+        bool rejected = false;
+        try { c4::load_settings(path); } catch (const std::exception&) { rejected = true; }
+        assert(rejected);
+        std::filesystem::remove(path);
+    }
+    {
+        // Water/sky presentation overrides: on/off flags, written to runtime.conf only when set.
+        const auto water = parse({"--enhanced-water", "off", "--atmosphere", "on", "--hdr-sky", "off"}).settings;
+        assert(water.graphics.enhanced_water == false && water.graphics.atmosphere == true &&
+               water.graphics.hdr_sky == false);
+        const auto defaults = parse({}).settings.graphics;
+        assert(!defaults.enhanced_water && !defaults.atmosphere && !defaults.hdr_sky);
+        assert(!parse({"--quality", "enhanced"}).settings.graphics.atmosphere);
+        for (const char* flag : {"--enhanced-water", "--atmosphere", "--hdr-sky"})
+            for (const char* value : {"1", "yes", ""}) rejects([&] { parse({flag, value}); });
+        const auto path = std::filesystem::temp_directory_path() /
+            ("c4-water-sky-settings-" + std::to_string(::getpid()) + ".conf");
+        c4::save_settings(path, {});
+        {
+            std::ifstream saved(path);
+            const std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
+            for (const char* key : {"enhanced_water", "atmosphere", "hdr_sky"})
+                assert(text.find(key) == std::string::npos);
+        }
+        c4::save_settings(path, water);
+        const auto loaded = c4::load_settings(path);
+        assert(loaded.graphics.enhanced_water == false && loaded.graphics.atmosphere == true &&
+               loaded.graphics.hdr_sky == false);
+        assert(c4::rendering::quality::requested_profile(loaded.graphics) == c4::rendering::quality::Preset::Custom);
+        { std::ofstream bad(path, std::ios::trunc); bad << "version 2\natmosphere thick\n"; }
+        bool rejected = false;
+        try { c4::load_settings(path); } catch (const std::exception&) { rejected = true; }
+        assert(rejected);
+        std::filesystem::remove(path);
+    }
     assert(!limits.diagnostics && limits.capture == "frame.ppm");
     assert(parse({"--diagnostics"}).settings.diagnostics);
     assert(limits.mesh == "models/car.mesh" && limits.texture == "images/car.png");
@@ -1061,11 +1449,9 @@ int main() {
                 std::ifstream config(path);
                 const std::string text{std::istreambuf_iterator<char>(config), std::istreambuf_iterator<char>()};
                 const auto field = text.find(std::string(control.key) + " ");
-                if (control.member == &SourceProfile::cgm || control.member == &SourceProfile::stq) {
+                if (inferred_selector(control.member)) {
                     assert(field != std::string::npos);
-                    const auto restored = c4::load_settings(path);
-                    assert(control.member == &SourceProfile::cgm ? restored.source_cgm_explicit :
-                                                                 restored.source_stq_explicit);
+                    assert(c4::source_selector_is_explicit(c4::load_settings(path), control.member));
                 } else {
                     assert(field == std::string::npos);
                 }
@@ -1128,7 +1514,7 @@ int main() {
     rejects([] { parse({}); });
     assert(parse({"--renderer", "vulkan"}).settings.rt_effects == 1);
 
-    for (const char* text : {"", "version 3\n", "version 0\n", "version 1\nunknown 3\n",
+    for (const char* text : {"", "version 0\n", "version 1\nunknown 3\n",
                              "version 1\nwidth 320\nwidth 640\n", "width 640\n",
                              "version 1\nwidth 319\n", "version 1\nheight 4321\n",
                              "version 1\nframe_limit 1001\n", "version 1\nwidth +640\n",

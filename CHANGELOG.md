@@ -21,7 +21,10 @@ Details: [PROGRESS.md](docs/PROGRESS.md), "0.1.5 (unreleased)".
 - In-game Settings menu with 7 tabs (Display, Graphics, Effects, Audio, Controls, Interface, Status), in Turkish and English. It opens from the original settings screen and the pause screen.
 - Separate music and effects volume, rebindable keys for the 8 original actions, a WASD layout, gamepad options (on/off, dead zone, vibration) and a 15-second "keep these display settings?" prompt.
 - `--frame-interpolation auto|off|on` and a "Motion smoothing" row in Settings. It blends presented frames between 32 Hz ticks. It never changes game state. `auto` is off for the Original preset.
+- `--enhanced-water`, `--atmosphere` and `--hdr-sky` (on by default in Enhanced and Ultra, "Water & Sky" rows in Settings): Fresnel sky reflection, ripples from the original wave texture and sun glint on the Bosphorus; slight distance haze toward the original sky's horizon colour; bright cloud highlights in internal HDR. OpenGL and Vulkan; about 0.007 ms at 4K.
 - Optional Enhanced UI pack, selected with `C4_UI_PACK=<folder>` or `ui_pack` in `runtime.conf`. You build it yourself from your own game files; the project does not ship it.
+- Enhanced and Ultra now use the game's own high-resolution textures (original ATQ 2 and MTQ 2 tiers: car and robot paint, roads, buildings up to 4× sharper). Original stays at tier 0, and a value you set yourself always wins. As in the original, MTQ 2 also doubles the particle budget (effect randomness changes, driving does not).
+- Optional Enhanced world texture pack (`--world-texture-pack DIR`, `world_texture_pack` in `runtime.conf`, "Enhanced world textures" in Settings): AI-restored signs, tyres, trees and surfaces that stay low-resolution even at tier 2. You build it yourself with `tools/world_pack/`; the project does not ship it. `auto` is off for the Original preset.
 - Launcher: Validate assets button, per-launch game logs and a Logs tab, extra launch arguments, detection of an existing installation, a first-time setup guide and resolution presets.
 - Offline local leaderboard: every finished race is saved with its time, date, checkpoint splits, player name, car colour and ghost choice. The ghosts of your 20 newest races and your best are kept. The original online rankings are gone and are not recreated.
 - Launcher "Ghosts and records" tab: see the leaderboard, export a ghost in the original `bhlt.rc4` format, import a ghost file (it is checked first and never replaces your active ghost), and choose which kept ghost "BİLGİSAYARIMDAKİ 1." races next. You confirm the change, and the previous file is kept as `bhlt.rc4.bak`.
@@ -31,11 +34,14 @@ Details: [PROGRESS.md](docs/PROGRESS.md), "0.1.5 (unreleased)".
 - `--validate-physics`, `--validate-animation`, `--validate-renderer` and `--benchmark`: measured JSON reports on stdout, exit code 0 only on a pass. `--soak FILE.json`: restart/menu soak with per-cycle memory and object counts.
 - `tests/sanitizers/lsan.supp`: documented LeakSanitizer suppressions for two Mesa driver leaks (radeonsi and RADV), for ASan+UBSan builds.
 - New docs: [BUILDING.md](BUILDING.md), this changelog, [docs/file-formats.md](docs/file-formats.md), [docs/physics.md](docs/physics.md), [docs/animation.md](docs/animation.md), [docs/compatibility.md](docs/compatibility.md).
+- `--rt-resolution-scale 100|75|50` and `--rt-ray-budget 1..8`, plus Effects-tab rows under "Ray tracing". They trace Vulkan ray effects at reduced resolution (jittered, edge-aware upsampled into the denoiser) or with fewer rays per pixel. Ultra's 100 % / 8-ray defaults are unchanged. At 4K Ultra: 13 FPS at 100 %, 19 at 75 %, 28 at 50 %.
 
 ### Changed
 
 - `runtime.conf` is now version 2. Version 1 files still load and are upgraded on the next save. New keys are written only when they differ from the default.
 - The launcher accepts `runtime.conf` version 2.
+- From 0.1.5 on, a `runtime.conf` written by a newer release still loads: keys this release does not know are ignored and written back unchanged. Bad values and duplicate keys are still errors.
+- Rolling back to 0.1.4 no longer stops the game with a `runtime.conf` error. `c4-updater` keeps your 0.1.5 settings in `runtime.conf.v2.bak` and gives 0.1.4 its own version 1 settings back (or its defaults). Updating to 0.1.5 again brings the 0.1.5 settings back. The launcher says what moved and asks you to restart it for 0.1.4.
 
 ### Fixed
 

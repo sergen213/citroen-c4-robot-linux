@@ -34,9 +34,20 @@ inline std::array<float,4> modern_material_data(const NativeMaterialState& sourc
         material_name=="Mtl_kul_robot"||material_name=="Mtl_siyah_car"||
         material_name=="Mtl_siyah_robot");
     reflection=scalar(reflection,0.f);
+    // (The .35 actor floor below is the pre-Fresnel behaviour; with Enhanced
+    // Fresnel reflections the shaders use the authored blend instead.)
     if(actor)reflection=std::max(reflection,.35f);
-    std::array<float,4> result{known?scalar((specular-.04f)/.96f,0.f):0.f,
-        known&&std::isfinite(power)?std::clamp(std::sqrt(2.f/(std::max(power,0.f)+2.f)),.045f,1.f):1.f,
+    // Fixed/FX specular is a Phong highlight intensity, not F0: authored
+    // highlights below ~0.75 (asphalt, paint, plastic, headlight glass) stay
+    // dielectric with F0 0.04; only near-white highlights read as bare metal.
+    // Mapping every highlight linearly to metalness killed their diffuse and
+    // pushed F0 toward white (dark car paint, white "snow" on normal-mapped roads).
+    const float metal=std::clamp((scalar(specular,0.f)-.75f)/.2f,0.f,1.f);
+    std::array<float,4> result{known?metal*metal*(3.f-2.f*metal):0.f,
+        // Blinn-Phong exponent n matches GGX alpha = sqrt(2/(n+2)); the shaders square
+        // perceptual roughness into alpha, so roughness = alpha^(1/2) = (2/(n+2))^(1/4).
+        // Using alpha itself as roughness made every lobe far too sharp (glints).
+        known&&std::isfinite(power)?std::clamp(std::sqrt(std::sqrt(2.f/(std::max(power,0.f)+2.f))),.045f,1.f):1.f,
         reflection,known||cube?1.f:0.f};
     for(const auto& native_override:overrides) {
         if(native_override.material_name!=material_name)continue;

@@ -556,7 +556,7 @@ void Scenario::setup() {
         || !number("Window width", 640) || !number("Window height", 480)
         || !number("Frame limit (0 = unlimited)", 75)
         || !box("VSync (driver/context permitting)", false)
-        || !box("Fullscreen (display desktop size)", false)
+        || !box("Fullscreen", false)
         || !choice("qualityRenderer", "opengl") || !choice("qualityPreset", 0)
         || !line("Native versioned install root", root + "/native")
         || !box("Notify when signed update is available", false)
@@ -1119,7 +1119,7 @@ void Scenario::nativeEvidence() {
     bool valid = true;
     while (stream >> key) {
         if (persisted.contains(QString::fromStdString(key))) { valid = false; break; }
-        if (key == "game_dir" || key == "renderer" || key == "ui_pack") {
+        if (key == "game_dir" || key == "renderer" || key == "ui_pack" || key == "world_texture_pack") {
             stream >> std::ws;
             if (stream.peek() != '"' || !(stream >> std::quoted(text))) { valid = false; break; }
             const auto next = stream.peek();
@@ -1128,16 +1128,20 @@ void Scenario::nativeEvidence() {
             }
             persisted[QString::fromStdString(key)] = QString::fromStdString(text);
         } else if (key == "quality" || key == "post_aa" || key == "shadows" || key == "tone_map"
-            || key == "texture_filter" || key == "denoising" || key == "fullscreen_mode" || key == "language") {
+            || key == "texture_filter" || key == "denoising" || key == "fullscreen_mode" || key == "language"
+            || key == "frame_interpolation" || key == "world_texture_pack_enabled" || key == "hud_layout") {
             if (!(stream >> text)) { valid = false; break; }
             const bool accepted = key == "quality"
                 ? (text == "original" || text == "enhanced" || text == "ultra" || text == "custom")
                 : key == "post_aa" ? (text == "off" || text == "fxaa")
                 : key == "shadows" ? (text == "off" || text == "low" || text == "high")
-                : key == "tone_map" ? (text == "reinhard" || text == "aces")
+                : key == "tone_map" ? (text == "reinhard" || text == "aces" || text == "neutral")
                 : key == "texture_filter" ? (text == "original" || text == "trilinear" || text == "anisotropic")
                 : key == "fullscreen_mode" ? (text == "borderless" || text == "exclusive")
                 : key == "language" ? (text == "en" || text == "tr")
+                : key == "frame_interpolation" || key == "world_texture_pack_enabled"
+                    ? (text == "auto" || text == "off" || text == "on")
+                : key == "hud_layout" ? (text == "auto" || text == "centered" || text == "edges")
                 : (text == "off" || text == "standard" || text == "high");
             if (!accepted) { valid = false; break; }
             persisted[QString::fromStdString(key)] = QString::fromStdString(text);
@@ -1147,7 +1151,8 @@ void Scenario::nativeEvidence() {
             persisted[QString::fromStdString(key)] = value;
         } else if (key == "fullscreen" || key == "vsync" || key == "ssao" || key == "pbr"
             || key == "internal_hdr" || key == "bloom" || key == "backend_override"
-            || key == "gamepad" || key == "vibration" || key == "ui_pack_enabled") {
+            || key == "gamepad" || key == "vibration" || key == "ui_pack_enabled" || key == "soft_particles"
+            || key == "particle_glow" || key == "particle_smoothing" || key == "dof") {
             if (!(stream >> text) || (text != "on" && text != "off")) { valid = false; break; }
             persisted[QString::fromStdString(key)] = text == "on";
         } else if (key == "source_atq" || key == "source_mtq" || key == "source_stq"
@@ -1171,9 +1176,10 @@ void Scenario::nativeEvidence() {
                 || (bind && (value < 0 || value > 511))) { valid = false; break; }
             persisted[QString::fromStdString(key)] = value;
         } else if (key == "version" || key == "width" || key == "height" || key == "frame_limit"
-            || key == "rt_effects" || key == "msaa") {
+            || key == "rt_effects" || key == "msaa" || key == "sharpen") {
             int value = 0;
             if (!(stream >> value) || (key == "rt_effects" && (value < 0 || value > 7))
+                || (key == "sharpen" && (value < 0 || value > 100))
                 || (key == "msaa" && value != 1 && value != 2 && value != 4 && value != 8)) { valid = false; break; }
             persisted[QString::fromStdString(key)] = value;
         } else { valid = false; break; }

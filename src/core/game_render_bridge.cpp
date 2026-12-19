@@ -307,6 +307,8 @@ struct GameRenderBridge::Impl {
             null_material.source_shader_model2 = instance.material_state.source_shader_model2;
             null_material.source_cube_capable = instance.material_state.source_cube_capable;
             null_material.entity_skins = instance.material_state.entity_skins;
+            null_material.entity_skins_known_mask = instance.material_state.entity_skins_known_mask;
+            null_material.effect_entity_skin1 = instance.material_state.effect_entity_skin1;
             if (instance.source_group) {
                 const auto& group = source_model_group(scene, entity.id, *instance.source_group);
                 if (instance.source_skin) {
@@ -521,6 +523,8 @@ struct GameRenderBridge::Impl {
                     std::string_view material = instance.material;
                     if (material_changed) {
                         const auto entity_skins = instance.material_state.entity_skins;
+                        const auto entity_skins_known_mask = instance.material_state.entity_skins_known_mask;
+                        const auto effect_entity_skin1 = instance.material_state.effect_entity_skin1;
                         material = visual.material_identity;
                         if (material.empty()) {
                             instance.material_state = batch.null_material;
@@ -534,6 +538,8 @@ struct GameRenderBridge::Impl {
                             }
                         }
                         instance.material_state.entity_skins = entity_skins;
+                        instance.material_state.entity_skins_known_mask = entity_skins_known_mask;
+                        instance.material_state.effect_entity_skin1 = effect_entity_skin1;
                         instance.material_state.model_material_present = batch.null_material.model_material_present;
                         instance.material.assign(material);
                     } else if (!visual.material_identity_known && batch.body_variants

@@ -992,6 +992,52 @@ void state_checks() {
         auto missing = state;
         missing.entity_skins[0].reset();
         require(!material_has_required_textures(missing),"NormalTShadow requires color");
+        for (unsigned slot=0; slot<2; ++slot) {
+            auto unassigned = state;
+            unassigned.material_skins[slot].reset();
+            unassigned.material_skins_known_mask = 0xfu;
+            require(material_skin_null_bound(unassigned,slot) && material_has_required_textures(unassigned),
+                    "known-unassigned NormalTShadow skin is the original NULL sampler binding");
+        }
+    }
+    {
+        // Mtl_tabela_8_9/Mtl_33/Mtl_kapsul1 at SHQ2: Normal_Optim.fx with skin1 commented out.
+        NativeMaterialState state;
+        state.technique = MaterialTechnique::NormalOptim;
+        state.entity_skins[0] = 7;
+        configure_material_state(state,"",0);
+        require(!material_has_required_textures(state),"unknown Normal_Optim mtlSkin1 is not NULL");
+        state.material_skins_known_mask = 0xfu;
+        require(material_texture_null_bound(state,TextureRole::Normal) &&
+                !material_texture(state,TextureRole::Normal) && material_has_required_textures(state),
+                "known-unassigned Normal_Optim mtlSkin1 samples the D3D9 NULL stage");
+        state.entity_skins[0].reset();
+        require(!material_has_required_textures(state),"NULL mtlSkin1 does not waive entSkin1");
+        NativeMaterialState fixed;
+        fixed.technique = MaterialTechnique::ShadowMap;
+        fixed.entity_skins[0] = 7;
+        fixed.material_skins_known_mask = 0xfu;
+        configure_material_state(fixed,"",0);
+        require(!material_skin_null_bound(fixed,0) && !material_has_required_textures(fixed),
+                "fixed-function stage NULL texture is not the pixel-shader NULL sample");
+        // Mtl_arac_fargovde/atmos: Normal_Mix/CubeNormal_Mix entSkin2 on a single-skin MDL.
+        for (auto technique : {MaterialTechnique::NormalMix, MaterialTechnique::CubeNormalMix}) {
+            NativeMaterialState mix;
+            mix.technique = technique;
+            mix.entity_skins[0] = 7;
+            if (technique == MaterialTechnique::CubeNormalMix) mix.material_skins[0] = 9;
+            mix.material_skins_known_mask = 0xfu;
+            configure_material_state(mix,"",0);
+            require(!material_has_required_textures(mix),"unknown entSkin2 is not NULL");
+            mix.entity_skins_known_mask = 0xeu;
+            require(material_entity_skin_null_bound(mix,1) && material_has_required_textures(mix),
+                    "known-absent entSkin2 with no MATERIAL skin2 samples the D3D9 NULL stage");
+            auto substituted = mix;
+            substituted.material_skins[1] = 11;
+            require(!material_entity_skin_null_bound(substituted,1),
+                    "0x100480b0 substitutes a nonzero MATERIAL skin2 for a missing entSkin2");
+            require(!material_entity_skin_null_bound(mix,0),"entSkin1 falls back to the default bitmap, not NULL");
+        }
     }
     constexpr MaterialTechnique terrains[] = {
         MaterialTechnique::Terrain4A,MaterialTechnique::Terrain4B,MaterialTechnique::Terrain4C,

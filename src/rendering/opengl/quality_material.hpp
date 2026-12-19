@@ -139,20 +139,45 @@ inline std::optional<QualityCameraFrame> quality_camera_frame(const rendering::F
 
 inline std::string quality_material_glsl() {
     static constexpr char adapter[] = R"C4QM(
+// Native world to SSAO view space (GL Enhanced writes the rasterized view normal
+// to COLOR1 for SSAO; only bound while the scene's normal output is enabled).
+uniform mat4 qmViewNormal;
+vec4 c4_quality_view_normal(vec3 worldNormal) {
+    vec3 n = mat3(qmViewNormal) * worldNormal;
+    float lengthSquared = dot(n, n);
+    return lengthSquared > 1.0e-20 ? vec4(n * inversesqrt(lengthSquared) * 0.5 + 0.5, 1.0) : vec4(0.5, 0.5, 0.5, 1.0);
+}
 uniform bool qmEnhanced, qmHdr, qmPbr, qmNormal, qmDirectKnown, qmViewKnown;
 uniform bool qmNormalAlphaMask;
 uniform vec3 qmViewPosition, qmSunDirection;
 uniform float qmMetallic, qmRoughness, qmReflectivity;
+uniform bool qmFresnel, qmSpecularAA; // Enhanced material refinements (PBR only).
 uniform sampler2D qmShadowAtlas;
 uniform int qmCascadeCount;
 uniform mat4 qmLight0, qmLight1, qmLight2, qmLight3;
 uniform vec4 qmTile0, qmTile1, qmTile2, qmTile3, qmSplits, qmViewDepthRow;
 uniform vec2 qmAtlasTexel, qmShadowBias0, qmShadowBias1, qmShadowBias2, qmShadowBias3;
+uniform float qmSoftShadow;
 
 float c4_material_visibility(vec3 world, float normalDotLight) {
     float depth = dot(qmViewDepthRow, vec4(world, 1.0));
     int cascade = c4_quality_shadow_cascade(depth, qmSplits, qmCascadeCount);
     vec4 position = vec4(world, 1.0);
+    if (qmSoftShadow > 0.0) {
+        if (cascade == 0) return c4_quality_shadow_pcss(qmShadowAtlas, qmLight0 * position, qmTile0,
+            qmAtlasTexel, vec2(0.5, 0.5), normalDotLight, qmShadowBias0.x, qmShadowBias0.y,
+            qmSoftShadow, gl_FragCoord.xy);
+        if (cascade == 1) return c4_quality_shadow_pcss(qmShadowAtlas, qmLight1 * position, qmTile1,
+            qmAtlasTexel, vec2(0.5, 0.5), normalDotLight, qmShadowBias1.x, qmShadowBias1.y,
+            qmSoftShadow, gl_FragCoord.xy);
+        if (cascade == 2) return c4_quality_shadow_pcss(qmShadowAtlas, qmLight2 * position, qmTile2,
+            qmAtlasTexel, vec2(0.5, 0.5), normalDotLight, qmShadowBias2.x, qmShadowBias2.y,
+            qmSoftShadow, gl_FragCoord.xy);
+        if (cascade == 3) return c4_quality_shadow_pcss(qmShadowAtlas, qmLight3 * position, qmTile3,
+            qmAtlasTexel, vec2(0.5, 0.5), normalDotLight, qmShadowBias3.x, qmShadowBias3.y,
+            qmSoftShadow, gl_FragCoord.xy);
+        return 1.0;
+    }
     if (cascade == 0) return c4_quality_shadow_pcf(qmShadowAtlas, qmLight0 * position,
         qmTile0, qmAtlasTexel, vec2(0.5, 0.5), normalDotLight, qmShadowBias0.x, qmShadowBias0.y);
     if (cascade == 1) return c4_quality_shadow_pcf(qmShadowAtlas, qmLight1 * position,
@@ -183,6 +208,8 @@ vec4 c4_apply_quality(vec4 result, vec4 normalSample,
     vec3 normal = qmNormal ? normalSample.rgb * 2.0 - vec3(1.0) : nativeWorldNormal;
     vec3 view = qmNormal ? tangentView : qmViewPosition - nativeWorldPosition;
     vec3 light = qmNormal ? tangentSun : -qmSunDirection;
+    // Derivatives stay outside the PBR branch (quad-uniform control flow).
+    vec3 normalDx = dFdx(normal), normalDy = dFdy(normal);
     float nl = max(dot(c4_pbr_unit(normal), c4_pbr_unit(light)), 0.0);
     float visibility = qmDirectKnown && qmViewKnown
         ? c4_material_visibility(nativeWorldPosition, nl) : 1.0;
@@ -191,9 +218,11 @@ vec4 c4_apply_quality(vec4 result, vec4 normalSample,
         // Preserve authored ambient/emissive/lightmap/non-SUN terms. The caller
         // may change only the existing cube RGB mix; no fabricated IBL is added.
         vec3 indirect = c4_quality_srgb_to_linear(max(nativeResidualSrgb, vec3(0.0)));
+        float roughness = qmSpecularAA ? c4_quality_specular_aa(qmRoughness, normalDx, normalDy,
+            qmNormal ? length(normal) : 1.0) : qmRoughness;
         vec3 direct = c4_quality_source_sun_metallic(
             sourceDirectSrgb, result.rgb - sourceDirectSrgb,
-            qmMetallic, qmRoughness, mask, normal, view, light);
+            qmMetallic, roughness, mask, normal, view, light);
         result.rgb = indirect + direct * visibility;
         if (!qmHdr) result.rgb = clamp(c4_material_linear_to_srgb(result.rgb), 0.0, 1.0);
     } else {
@@ -215,7 +244,8 @@ vec4 c4_apply_quality(vec4 result, vec4 normalSample,
 struct QualityMaterialUniforms {
     GLint enhanced, hdr, pbr, normal, direct_known, view_known, alpha_mask;
     GLint metallic, roughness, reflectivity, view_position, sun_direction;
-    GLint shadow_atlas, cascade_count, splits, view_depth_row, atlas_texel;
+    GLint shadow_atlas, cascade_count, splits, view_depth_row, atlas_texel, soft_shadow;
+    GLint fresnel, specular_aa, view_normal;
     std::array<GLint, 4> light{}, tile{}, shadow_bias{};
     std::array<float, 3> frame_sun_color{}, frame_sun_direction{};
     bool pbr_enabled{};
@@ -232,7 +262,9 @@ struct QualityMaterialUniforms {
         view_position = location("qmViewPosition"); sun_direction = location("qmSunDirection");
         shadow_atlas = location("qmShadowAtlas"); cascade_count = location("qmCascadeCount");
         splits = location("qmSplits"); view_depth_row = location("qmViewDepthRow");
-        atlas_texel = location("qmAtlasTexel");
+        atlas_texel = location("qmAtlasTexel"); soft_shadow = location("qmSoftShadow");
+        fresnel = location("qmFresnel"); specular_aa = location("qmSpecularAA");
+        view_normal = location("qmViewNormal");
         constexpr const char* lights[]{"qmLight0", "qmLight1", "qmLight2", "qmLight3"};
         constexpr const char* tiles[]{"qmTile0", "qmTile1", "qmTile2", "qmTile3"};
         constexpr const char* biases[]{"qmShadowBias0", "qmShadowBias1", "qmShadowBias2", "qmShadowBias3"};
@@ -245,12 +277,16 @@ struct QualityMaterialUniforms {
     void bind_frame(InspectionGL& gl, UniformCache& u, const rendering::quality::OpenGLQuality* helper,
                     const rendering::quality::ShadowCascades* cascades,
                     const rendering::NativeGameVisualState& visuals,
-                    const std::array<float, 4>* nativePositiveDepthRow = nullptr) {
+                    const std::array<float, 4>* nativePositiveDepthRow = nullptr,
+                    const QualityMatrix* viewFromWorld = nullptr) {
         const auto* settings = helper ? &helper->resolved() : nullptr;
         const bool active = settings && settings->enhanced();
+        if (viewFromWorld) u.mat4(view_normal, viewFromWorld->data());
         pbr_enabled = active && settings->pbr;
         pbr_active = false;
         u.integer(enhanced, active); u.integer(hdr, active && settings->internal_hdr);
+        u.integer(fresnel, pbr_enabled && settings->fresnel_reflections);
+        u.integer(specular_aa, pbr_enabled && settings->specular_aa);
         u.integer(view_known, visuals.view_inputs_known);
         const std::array<float, 3> eye{visuals.view_position[0], visuals.view_position[2], visuals.view_position[1]};
         const std::array<float, 3> sun{visuals.sun_direction[0], visuals.sun_direction[2], visuals.sun_direction[1]};
@@ -271,10 +307,12 @@ struct QualityMaterialUniforms {
         unsigned count = 0;
         if (active && visuals.view_inputs_known && cascades && helper->shadow_texture()
             && helper->capabilities().max_shadow_size
-            && settings->shadows != rendering::quality::ShadowQuality::Off)
-            count = std::min({cascades->count, settings->shadow_cascades, 4u});
+            && (settings->shadows != rendering::quality::ShadowQuality::Off || settings->vehicle_shadows))
+            count = std::min({cascades->count,
+                std::max(settings->shadow_cascades, settings->vehicle_shadows ? 1u : 0u), 4u});
         u.integer(cascade_count, static_cast<GLint>(count));
         if (!count) return;
+        u.scalar(soft_shadow, settings->soft_shadow_light);
         u.vec4(splits, cascades->split_depths.data());
         const float texel = 1.0f / (2.0f * static_cast<float>(helper->capabilities().max_shadow_size));
         const std::array<float, 2> texels{texel, texel};

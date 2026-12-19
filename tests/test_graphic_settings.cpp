@@ -1,15 +1,20 @@
+#include "rendering/quality/Atmosphere.hpp"
 #include "rendering/quality/GraphicSettings.hpp"
 #include "rendering/quality/QualityDiagnostics.hpp"
 #include "rendering/quality/ShadowCascades.hpp"
+#include "rendering/quality/VehicleShadow.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
 #include <initializer_list>
 #include <limits>
 #include <locale>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 using namespace c4::rendering::quality;
 
@@ -24,6 +29,7 @@ GraphicsCapabilities full_capabilities() {
     caps.trilinear = true;
     caps.max_anisotropy = 16.f;
     caps.temporal_denoise = caps.high_quality_denoise = true;
+    caps.sharpen = caps.depth_of_field = true;
     return caps;
 }
 
@@ -43,6 +49,7 @@ void check_off(const ResolvedGraphics& graphics) {
     assert(graphics.tone_mapping == ToneMapping::Reinhard);
     assert(graphics.texture_filtering == TextureFiltering::Original && graphics.anisotropy == 1.f);
     assert(graphics.denoising == Denoising::Off && graphics.denoise_passes == 0);
+    assert(graphics.sharpen == 0.f && !graphics.depth_of_field && graphics.dof_radius == 0.f);
 }
 
 class DiagnosticLocale : public std::numpunct<char> {
@@ -54,18 +61,18 @@ class DiagnosticLocale : public std::numpunct<char> {
 void check_diagnostics(const GraphicsCapabilities& caps, const ResolvedGraphics& custom,
                        const ResolvedGraphics& fallback) {
     const std::string supported =
-        R"({"sample_counts":[1,2,4,8],"fxaa":true,"ssao":true,"pbr":true,"internal_hdr":true,"bloom":true,"max_shadow_cascades":4,"max_shadow_size":2048,"hdr_display_output":true,"trilinear":true,"max_anisotropy":16,"temporal_denoise":true,"high_quality_denoise":true})";
+        R"({"sample_counts":[1,2,4,8],"fxaa":true,"ssao":true,"pbr":true,"internal_hdr":true,"bloom":true,"max_shadow_cascades":4,"max_shadow_size":2048,"hdr_display_output":true,"trilinear":true,"max_anisotropy":16,"temporal_denoise":true,"high_quality_denoise":true,"sharpen":true,"depth_of_field":true,"taa":false,"motion_blur":false})";
     assert(capabilities_json(caps) == supported);
     GraphicsCapabilities unavailable;
     unavailable.sample_count_mask = 0;
     assert(capabilities_json(unavailable) ==
-        R"({"sample_counts":[1],"fxaa":false,"ssao":false,"pbr":false,"internal_hdr":false,"bloom":false,"max_shadow_cascades":0,"max_shadow_size":0,"hdr_display_output":false,"trilinear":false,"max_anisotropy":1,"temporal_denoise":false,"high_quality_denoise":false})");
+        R"({"sample_counts":[1],"fxaa":false,"ssao":false,"pbr":false,"internal_hdr":false,"bloom":false,"max_shadow_cascades":0,"max_shadow_size":0,"hdr_display_output":false,"trilinear":false,"max_anisotropy":1,"temporal_denoise":false,"high_quality_denoise":false,"sharpen":false,"depth_of_field":false,"taa":false,"motion_blur":false})");
     unavailable.sample_count_mask = 2 | 8 | 16;
     assert(capabilities_json(unavailable).find(R"("sample_counts":[1,2,8])") != std::string::npos);
     unavailable.sample_count_mask = 16;
     assert(capabilities_json(unavailable).find(R"("sample_counts":[1])") != std::string::npos);
     assert(resolved_graphics_json(fallback) ==
-        R"({"requested_preset":"ultra","effective_preset":"ultra","samples":1,"post_aa":"off","ssao":false,"ssao_samples":0,"ssao_radius":0,"ssao_bias":0,"shadows":"off","shadow_cascades":0,"shadow_size":0,"pbr":false,"internal_hdr":false,"exposure_ev":0,"bloom":false,"bloom_strength":0,"tone_mapping":"reinhard","hdr_display_output":false,"texture_filtering":"original","anisotropy":1,"denoising":"off","denoise_passes":0,"fallbacks":511})");
+        R"({"requested_preset":"ultra","effective_preset":"ultra","samples":1,"post_aa":"off","ssao":false,"ssao_samples":0,"ssao_radius":0,"ssao_bias":0,"shadows":"off","shadow_cascades":0,"shadow_size":0,"pbr":false,"internal_hdr":false,"exposure_ev":0,"bloom":false,"bloom_strength":0,"tone_mapping":"reinhard","hdr_display_output":false,"texture_filtering":"original","anisotropy":1,"denoising":"off","denoise_passes":0,"sharpen":0,"depth_of_field":false,"dof_radius":0,"taa":false,"render_scale":1,"motion_blur":false,"soft_particles":true,"particle_softness":12,"particle_glow":false,"particle_glow_gain":1,"particle_smoothing":true,"vehicle_shadows":false,"vehicle_shadow_size":0,"soft_shadows":true,"soft_shadow_light":0.03125,"enhanced_water":true,"atmosphere":true,"hdr_sky":false,"fresnel_reflections":false,"specular_aa":false,"fallbacks":17407})");
 
     auto fractional = custom;
     fractional.ssao_radius = .5f;
@@ -73,7 +80,7 @@ void check_diagnostics(const GraphicsCapabilities& caps, const ResolvedGraphics&
     fractional.exposure_ev = -.125f;
     fractional.bloom_strength = .75f;
     const std::string actual =
-        R"({"requested_preset":"custom","effective_preset":"custom","samples":2,"post_aa":"fxaa","ssao":true,"ssao_samples":16,"ssao_radius":0.5,"ssao_bias":0.25,"shadows":"high","shadow_cascades":4,"shadow_size":2048,"pbr":true,"internal_hdr":true,"exposure_ev":-0.125,"bloom":true,"bloom_strength":0.75,"tone_mapping":"aces","hdr_display_output":true,"texture_filtering":"original","anisotropy":1,"denoising":"standard","denoise_passes":1,"fallbacks":0})";
+        R"({"requested_preset":"custom","effective_preset":"custom","samples":2,"post_aa":"fxaa","ssao":true,"ssao_samples":16,"ssao_radius":0.5,"ssao_bias":0.25,"shadows":"high","shadow_cascades":4,"shadow_size":2048,"pbr":true,"internal_hdr":true,"exposure_ev":-0.125,"bloom":true,"bloom_strength":0.75,"tone_mapping":"aces","hdr_display_output":true,"texture_filtering":"original","anisotropy":1,"denoising":"standard","denoise_passes":1,"sharpen":0,"depth_of_field":false,"dof_radius":0,"taa":false,"render_scale":1,"motion_blur":false,"soft_particles":false,"particle_softness":0,"particle_glow":false,"particle_glow_gain":1,"particle_smoothing":false,"vehicle_shadows":false,"vehicle_shadow_size":0,"soft_shadows":false,"soft_shadow_light":0,"enhanced_water":false,"atmosphere":false,"hdr_sky":false,"fresnel_reflections":false,"specular_aa":false,"fallbacks":0})";
     assert(resolved_graphics_json(fractional) == actual);
     const auto previous_locale = std::locale();
     std::locale::global(std::locale(previous_locale, new DiagnosticLocale));
@@ -195,6 +202,293 @@ void check_denoising(const GraphicsCapabilities& caps) {
         }
     }
 }
+void check_display_filters(const GraphicsCapabilities& caps) {
+    GraphicSettings settings;
+    // Original never sharpens or blurs; Enhanced/Ultra sharpen by default, DOF stays opt-in.
+    const auto original = resolve_graphics(settings, caps);
+    assert(original.sharpen == 0.f && !original.depth_of_field);
+    assert(quality_uniforms(original, 1920, 1080).display == (std::array<float, 4>{}));
+    for (const auto preset : {Preset::Enhanced, Preset::Ultra}) {
+        settings = {};
+        settings.preset = preset;
+        const auto base = resolve_graphics(settings, caps);
+        assert(base.sharpen == .4f && !base.depth_of_field && base.fallbacks == 0);
+        assert(base.effective_preset == preset);
+        settings.sharpen = 0;
+        const auto unsharpened = resolve_graphics(settings, caps);
+        assert(unsharpened.sharpen == 0.f && unsharpened.effective_preset == Preset::Custom);
+        assert(unsharpened.samples == base.samples && unsharpened.post_aa == base.post_aa);
+        settings.sharpen = 100;
+        settings.depth_of_field = true;
+        const auto both = resolve_graphics(settings, caps);
+        assert(both.sharpen == 1.f && both.depth_of_field && both.dof_radius == 8.f && both.fallbacks == 0);
+        // The DOF radius follows the drawable height so the blur looks alike at every resolution.
+        assert(quality_uniforms(both, 3840, 2160).display == (std::array<float, 4>{1.f, 1.f, 16.f, 0.f}));
+        assert(std::abs(quality_uniforms(both, 1280, 720).display[2] * 3.f - 16.f) < 1.e-4f);
+        auto limited = caps;
+        limited.sharpen = limited.depth_of_field = false;
+        const auto unavailable = resolve_graphics(settings, limited);
+        assert(unavailable.sharpen == 0.f && !unavailable.depth_of_field && unavailable.dof_radius == 0.f);
+        assert(unavailable.fallbacks == (SharpenUnavailable | DepthOfFieldUnavailable));
+    }
+    settings = {};
+    settings.sharpen = 101;
+    rejects([&] { resolve_graphics(settings, caps); });
+
+    // TAA replaces MSAA/FXAA in Enhanced/Ultra only where motion vectors exist;
+    // explicit AA overrides still win, and Original never jitters.
+    auto temporal_caps = caps;
+    temporal_caps.taa = temporal_caps.motion_blur = true;
+    assert(!resolve_graphics({}, temporal_caps).taa);
+    for (const auto preset : {Preset::Enhanced, Preset::Ultra}) {
+        settings = {};
+        settings.preset = preset;
+        const auto taa = resolve_graphics(settings, temporal_caps);
+        assert(taa.taa && taa.samples == 1 && taa.post_aa == PostAA::Off && taa.render_scale == 1.f);
+        assert(!taa.motion_blur && taa.fallbacks == 0 && taa.effective_preset == preset);
+        const auto without = resolve_graphics(settings, caps); // GL: the preset keeps MSAA/FXAA, no fallback.
+        assert(!without.taa && without.samples == (preset == Preset::Ultra ? 8u : 4u));
+        assert(without.post_aa == PostAA::Fxaa && without.fallbacks == 0);
+        settings.samples = 4;
+        settings.post_aa = PostAA::Fxaa;
+        const auto combined = resolve_graphics(settings, temporal_caps);
+        assert(combined.taa && combined.samples == 4 && combined.post_aa == PostAA::Fxaa);
+        settings = {};
+        settings.preset = preset;
+        settings.render_scale = 67;
+        settings.motion_blur = true;
+        const auto scaled = resolve_graphics(settings, temporal_caps);
+        assert(scaled.taa && std::abs(scaled.render_scale - .67f) < 1.e-6f && scaled.motion_blur);
+        assert(scaled.effective_preset == Preset::Custom && scaled.fallbacks == 0);
+        const auto scaled_gl = resolve_graphics(settings, caps);
+        assert(!scaled_gl.taa && scaled_gl.render_scale == 1.f && !scaled_gl.motion_blur);
+        assert(scaled_gl.fallbacks == (TaaUnavailable | RenderScaleUnavailable | MotionBlurUnavailable));
+        settings.taa = false;
+        const auto scale_without_taa = resolve_graphics(settings, temporal_caps);
+        assert(!scale_without_taa.taa && scale_without_taa.render_scale == 1.f);
+        assert(scale_without_taa.fallbacks == RenderScaleUnavailable);
+    }
+    settings = {};
+    settings.render_scale = 67; // Original/Custom: a render scale turns TAA on by itself.
+    const auto original_scaled = resolve_graphics(settings, temporal_caps);
+    assert(original_scaled.taa && std::abs(original_scaled.render_scale - .67f) < 1.e-6f);
+    for (const unsigned invalid : {0u, 49u, 101u}) {
+        settings.render_scale = invalid;
+        rejects([&] { resolve_graphics(settings, temporal_caps); });
+    }
+}
+
+void check_particle_effects(const GraphicsCapabilities& caps) {
+    GraphicSettings settings;
+    // Original draws the authored sprites untouched; Enhanced/Ultra soften, glow and smooth them.
+    const auto original = resolve_graphics(settings, caps);
+    assert(!original.soft_particles && !original.particle_glow && !original.particle_smoothing);
+    assert(original.particle_softness == 0.f && original.particle_glow_gain == 1.f);
+    for (const auto preset : {Preset::Enhanced, Preset::Ultra}) {
+        settings = {};
+        settings.preset = preset;
+        const auto base = resolve_graphics(settings, caps);
+        assert(base.soft_particles && base.particle_glow && base.particle_smoothing && base.fallbacks == 0);
+        assert(base.particle_softness == 12.f && base.particle_glow_gain == 3.f && base.effective_preset == preset);
+        // Each one turns off alone.
+        settings.soft_particles = false;
+        const auto hard = resolve_graphics(settings, caps);
+        assert(!hard.soft_particles && hard.particle_softness == 0.f && hard.particle_glow && hard.particle_smoothing);
+        assert(hard.effective_preset == Preset::Custom);
+        settings = {};
+        settings.preset = preset;
+        settings.particle_glow = false;
+        const auto dim = resolve_graphics(settings, caps);
+        assert(dim.soft_particles && !dim.particle_glow && dim.particle_glow_gain == 1.f && dim.particle_smoothing);
+        settings = {};
+        settings.preset = preset;
+        settings.particle_smoothing = false;
+        const auto stepped = resolve_graphics(settings, caps);
+        assert(stepped.soft_particles && stepped.particle_glow && !stepped.particle_smoothing);
+    }
+    // Glow needs internal HDR: Original plus an explicit request still cannot glow without it.
+    settings = {};
+    settings.particle_glow = true;
+    auto limited = caps;
+    limited.internal_hdr = false;
+    const auto no_hdr = resolve_graphics(settings, limited);
+    assert(!no_hdr.particle_glow && no_hdr.particle_glow_gain == 1.f && (no_hdr.fallbacks & ParticleGlowUnavailable));
+    settings.soft_particles = settings.particle_smoothing = true;
+    const auto custom = resolve_graphics(settings, caps);
+    assert(custom.effective_preset == Preset::Custom && custom.soft_particles && custom.particle_smoothing);
+}
+
+void check_materials(const GraphicsCapabilities& caps) {
+    GraphicSettings settings;
+    const auto original = resolve_graphics(settings, caps);
+    assert(!original.fresnel_reflections && !original.specular_aa);
+    for (const auto preset : {Preset::Enhanced, Preset::Ultra}) {
+        settings = {};
+        settings.preset = preset;
+        const auto base = resolve_graphics(settings, caps);
+        assert(base.pbr && base.fresnel_reflections && base.specular_aa);
+        settings.fresnel_reflections = false;
+        const auto plain = resolve_graphics(settings, caps);
+        assert(!plain.fresnel_reflections && plain.specular_aa && plain.effective_preset == Preset::Custom);
+        settings = {};
+        settings.preset = preset;
+        settings.specular_aa = false;
+        const auto sharp = resolve_graphics(settings, caps);
+        assert(sharp.fresnel_reflections && !sharp.specular_aa);
+        // Both refine the PBR path: turning PBR off makes even explicit requests inert.
+        settings = {};
+        settings.preset = preset;
+        settings.pbr = false;
+        settings.fresnel_reflections = settings.specular_aa = true;
+        const auto flat = resolve_graphics(settings, caps);
+        assert(!flat.pbr && !flat.fresnel_reflections && !flat.specular_aa);
+    }
+}
+
+void check_lighting(const GraphicsCapabilities& caps) {
+    GraphicSettings settings;
+    // Original keeps authored shadows and four-tap PCF; Enhanced/Ultra add both.
+    const auto original = resolve_graphics(settings, caps);
+    assert(!original.vehicle_shadows && original.vehicle_shadow_size == 0);
+    assert(!original.soft_shadows && original.soft_shadow_light == 0.f);
+    for (const auto preset : {Preset::Enhanced, Preset::Ultra}) {
+        settings = {};
+        settings.preset = preset;
+        const auto base = resolve_graphics(settings, caps);
+        assert(base.vehicle_shadows && base.vehicle_shadow_size == std::min(2048u, caps.max_shadow_size));
+        assert(base.soft_shadows && base.soft_shadow_light > 0.f && base.fallbacks == 0);
+        settings.vehicle_shadows = false;
+        const auto plain = resolve_graphics(settings, caps);
+        assert(!plain.vehicle_shadows && plain.vehicle_shadow_size == 0 && plain.soft_shadows);
+        assert(plain.effective_preset == Preset::Custom);
+        settings = {};
+        settings.preset = preset;
+        settings.soft_shadows = false;
+        const auto hard = resolve_graphics(settings, caps);
+        assert(hard.vehicle_shadows && !hard.soft_shadows && hard.soft_shadow_light == 0.f);
+        // Raster shadow quality Off leaves the vehicle map independent.
+        settings = {};
+        settings.preset = preset;
+        settings.shadows = ShadowQuality::Off;
+        const auto no_csm = resolve_graphics(settings, caps);
+        assert(no_csm.shadow_cascades == 0 && no_csm.vehicle_shadows && no_csm.vehicle_shadow_size >= 1024);
+    }
+    // No shadow pipeline: an explicit request falls back and reports it; a preset default does not.
+    auto limited = caps;
+    limited.max_shadow_cascades = limited.max_shadow_size = 0;
+    settings = {};
+    settings.preset = Preset::Enhanced;
+    const auto implicit = resolve_graphics(settings, limited);
+    assert(!implicit.vehicle_shadows && !(implicit.fallbacks & VehicleShadowsUnavailable));
+    settings.vehicle_shadows = true;
+    const auto requested = resolve_graphics(settings, limited);
+    assert(!requested.vehicle_shadows && (requested.fallbacks & VehicleShadowsUnavailable));
+
+    // Car, robot and ghost exterior parts cast; blobs, world and other actors do not.
+    assert(vehicle_shadow_resource("C4.wrs::c4_arac_kaporta.MDL#group=0:kaporta"));
+    assert(vehicle_shadow_resource("/game/c4_robot_mekanik.mdl#group=2:x"));
+    assert(vehicle_shadow_resource("ghost_robot.mdl#group=0:a"));
+    assert(!vehicle_shadow_resource("c4_arac_golge.mdl#group=0:golge"));
+    assert(!vehicle_shadow_resource("c4_robot_golge.mdl"));
+    assert(!vehicle_shadow_resource("C4_BALON.MDL#group=0:c4_arac_"));
+    assert(!vehicle_shadow_resource("kopru.MDL"));
+
+    // The fitted map holds the vehicle and the ground straight down the sun rays.
+    VehicleBounds bounds;
+    bounds.add(1000.f, 2000.f, 10.f);
+    bounds.add(1400.f, 2150.f, 140.f);
+    const std::array<float, 3> sun{0.3f, -0.4f, -0.866f};
+    const auto map = build_vehicle_shadow(bounds, sun, 2048);
+    assert(map && map->count == 1 && map->split_depths[0] > 1.0e30f);
+    assert(map->depth_bias[0][0] > 0.f && map->depth_bias[0][1] > map->depth_bias[0][0]);
+    const auto clip = [&](std::array<double, 3> p) {
+        const auto& m = map->matrices[0];
+        std::array<double, 3> r{};
+        for (unsigned row = 0; row < 3; ++row)
+            r[row] = m[row] * p[0] + m[4 + row] * p[1] + m[8 + row] * p[2] + m[12 + row];
+        return r;
+    };
+    const double length = std::sqrt(0.3 * 0.3 + 0.4 * 0.4 + 0.866 * 0.866);
+    const std::array<double, 3> top{1200, 2075, 140};
+    const auto caster = clip(top);
+    const auto ground = clip({top[0] + 600 * 0.3 / length, top[1] - 600 * 0.4 / length, top[2] - 600 * 0.866 / length});
+    for (unsigned i = 0; i < 3; ++i) assert(caster[i] > -1.0 && caster[i] < 1.0);
+    assert(std::abs(ground[0] - caster[0]) < 1e-4 && std::abs(ground[1] - caster[1]) < 1e-4);
+    assert(ground[2] > caster[2] && ground[2] < 1.0);
+    assert(!build_vehicle_shadow(VehicleBounds{}, sun, 2048));
+    assert(!build_vehicle_shadow(bounds, {0.f, 0.f, 0.f}, 2048));
+}
+
+void check_water_sky(const GraphicsCapabilities& caps) {
+    // Six 2x10 faces: sides grey 128 except a white centre band, up face blue, down black.
+    constexpr std::uint32_t face = 2, width = face * 6, height = 10;
+    std::vector<std::uint8_t> strip(std::size_t(width) * height * 4, 0);
+    for (std::uint32_t y = 0; y < height; ++y)
+        for (std::uint32_t x = 0; x < width; ++x) {
+            auto* p = strip.data() + (std::size_t(y) * width + x) * 4;
+            const auto index = x / face;
+            const std::array<std::uint8_t, 3> rgb = index == 5 ? std::array<std::uint8_t, 3>{0, 0, 255}
+                : index == 4 ? std::array<std::uint8_t, 3>{0, 0, 0}
+                : (y >= 4 && y < 6) ? std::array<std::uint8_t, 3>{255, 255, 255}
+                : std::array<std::uint8_t, 3>{128, 128, 128};
+            p[0] = rgb[0]; p[1] = rgb[1]; p[2] = rgb[2]; p[3] = 255;
+        }
+    const auto sky = sky_colours_from_strip(width, height, strip);
+    assert(sky.known && sky.horizon == (std::array<float, 3>{1.f, 1.f, 1.f}));
+    assert(sky.zenith == (std::array<float, 3>{0.f, 0.f, 1.f}));
+    rejects([&] { sky_colours_from_strip(width, height, std::span(strip).first(strip.size() - 4)); });
+
+    GraphicSettings settings;
+    const auto original = resolve_graphics(settings, caps);
+    assert(!original.enhanced_water && !original.atmosphere && !original.hdr_sky);
+    QualityUniforms uniforms;
+    apply_environment_uniforms(uniforms, original, sky, true);
+    // Original never receives a water/haze/sky term, even with RT and a known sky.
+    assert(uniforms.environment == (std::array<float, 4>{}) && uniforms.horizon == (std::array<float, 4>{}));
+    for (const auto preset : {Preset::Enhanced, Preset::Ultra}) {
+        settings = {};
+        settings.preset = preset;
+        const auto base = resolve_graphics(settings, caps);
+        assert(base.enhanced_water && base.atmosphere && base.hdr_sky && base.fallbacks == 0);
+        apply_environment_uniforms(uniforms, base, sky, false);
+        assert(uniforms.environment[0] == 1.f && uniforms.environment[1] > 0.f && uniforms.environment[2] > 0.f);
+        assert(uniforms.environment[3] == 0.f && uniforms.horizon[0] == 1.f && uniforms.zenith[2] == 1.f);
+        apply_environment_uniforms(uniforms, base, sky, true);
+        assert(uniforms.environment[3] == 1.f);
+        // Without the authored sky colours nothing is enabled.
+        apply_environment_uniforms(uniforms, base, SkyColours{}, true);
+        assert(uniforms.environment == (std::array<float, 4>{}));
+        // Each one turns off alone and makes the profile Custom.
+        settings.enhanced_water = false;
+        const auto dry = resolve_graphics(settings, caps);
+        assert(!dry.enhanced_water && dry.atmosphere && dry.hdr_sky && dry.effective_preset == Preset::Custom);
+        apply_environment_uniforms(uniforms, dry, sky, true);
+        assert(uniforms.environment[0] == 0.f && uniforms.environment[3] == 0.f && uniforms.environment[1] > 0.f);
+        settings = {};
+        settings.preset = preset;
+        settings.atmosphere = false;
+        const auto clear = resolve_graphics(settings, caps);
+        assert(clear.enhanced_water && !clear.atmosphere && clear.hdr_sky);
+        apply_environment_uniforms(uniforms, clear, sky, false);
+        assert(uniforms.environment[1] == 0.f && uniforms.environment[0] == 1.f);
+    }
+    // HDR sky needs internal HDR; an explicit request reports the fallback.
+    settings = {};
+    settings.preset = Preset::Enhanced;
+    settings.internal_hdr = false;
+    const auto ldr = resolve_graphics(settings, caps);
+    assert(!ldr.hdr_sky && !(ldr.fallbacks & HdrSkyUnavailable));
+    settings.hdr_sky = true;
+    assert(resolve_graphics(settings, caps).fallbacks & HdrSkyUnavailable);
+    // Original plus one explicit option enables only that option.
+    settings = {};
+    settings.atmosphere = true;
+    const auto haze_only = resolve_graphics(settings, caps);
+    assert(haze_only.effective_preset == Preset::Custom && haze_only.atmosphere && !haze_only.enhanced_water);
+    apply_environment_uniforms(uniforms, haze_only, sky, true);
+    assert(uniforms.environment[0] == 0.f && uniforms.environment[1] > 0.f && uniforms.environment[2] == 0.f);
+}
+
 void check_material_overrides() {
     const auto caps = full_capabilities();
     GraphicSettings settings;
@@ -366,6 +660,11 @@ int main() {
     check_texture_filtering(caps);
     check_denoising(caps);
     check_material_overrides();
+    check_display_filters(caps);
+    check_particle_effects(caps);
+    check_lighting(caps);
+    check_materials(caps);
+    check_water_sky(caps);
     GraphicSettings settings;
     assert(requested_profile(settings) == Preset::Original);
     const auto original = resolve_graphics(settings, caps);
@@ -383,7 +682,7 @@ int main() {
     assert(enhanced.shadows == ShadowQuality::Low && enhanced.shadow_cascades == 2 && enhanced.shadow_size == 1024);
     assert(enhanced.pbr && enhanced.internal_hdr && enhanced.bloom);
     assert(enhanced.bloom_strength == .08f && enhanced.exposure_ev == 0);
-    assert(enhanced.tone_mapping == ToneMapping::Aces && enhanced.fallbacks == 0);
+    assert(enhanced.tone_mapping == ToneMapping::Neutral && enhanced.fallbacks == 0);
     assert(enhanced.texture_filtering == TextureFiltering::Anisotropic && enhanced.anisotropy == 4.f);
     assert(enhanced.denoising == Denoising::Off && enhanced.denoise_passes == 0);
 
@@ -394,7 +693,7 @@ int main() {
     assert(ultra.shadows == ShadowQuality::High && ultra.shadow_cascades == 4 && ultra.shadow_size == 2048);
     assert(ultra.post_aa == enhanced.post_aa && ultra.ssao_radius == enhanced.ssao_radius);
     assert(ultra.ssao_bias == enhanced.ssao_bias && ultra.bloom_strength == enhanced.bloom_strength);
-    assert(ultra.pbr && ultra.internal_hdr && ultra.bloom && ultra.tone_mapping == ToneMapping::Aces);
+    assert(ultra.pbr && ultra.internal_hdr && ultra.bloom && ultra.tone_mapping == ToneMapping::Neutral);
     assert(ultra.effective_preset == Preset::Ultra && ultra.fallbacks == 0);
     assert(ultra.texture_filtering == TextureFiltering::Anisotropic && ultra.anisotropy == 8.f);
     assert(ultra.denoising == Denoising::High && ultra.denoise_passes == 3);
@@ -417,7 +716,7 @@ int main() {
     assert(external_override.shadow_cascades == 4 && external_override.shadow_size == 2048);
     assert(external_override.texture_filtering == TextureFiltering::Anisotropic && external_override.anisotropy == 8.f);
     assert(external_override.pbr && external_override.internal_hdr && external_override.bloom);
-    assert(external_override.tone_mapping == ToneMapping::Aces && external_override.fallbacks == 0);
+    assert(external_override.tone_mapping == ToneMapping::Neutral && external_override.fallbacks == 0);
     assert(external_override.denoising == Denoising::High && external_override.denoise_passes == 3);
     assert(effective_profile(external_override, RendererBackend::Vulkan, 7) == Preset::Custom);
 
@@ -466,6 +765,8 @@ int main() {
     settings.texture_filtering = TextureFiltering::Original;
     settings.exposure_ev = 3;
     settings.tone_mapping = ToneMapping::Aces;
+    settings.sharpen = 0;
+    settings.particle_glow = false; // HDR glow needs internal HDR.
     const auto disabled = resolve_graphics(settings, caps);
     check_off(disabled);
     assert(disabled.effective_preset == Preset::Custom && disabled.fallbacks == HdrUnavailable);
@@ -527,7 +828,8 @@ int main() {
     assert(fallback.requested_preset == Preset::Ultra && fallback.effective_preset == Preset::Ultra);
     assert(fallback.fallbacks == (SamplesUnavailable | FxaaUnavailable | SsaoUnavailable |
                                 ShadowsUnavailable | PbrUnavailable | HdrUnavailable | BloomUnavailable |
-                                TextureFilteringUnavailable | DenoisingUnavailable));
+                                TextureFilteringUnavailable | DenoisingUnavailable | SharpenUnavailable |
+                                ParticleGlowUnavailable));
     assert(!fallback.hdr_display_output);
     assert(effective_profile(fallback, RendererBackend::Vulkan, 7) == Preset::Custom);
     auto filtered_fallback = ultra;
@@ -583,18 +885,19 @@ int main() {
     settings.exposure_ev = 3;
     result = resolve_graphics(settings, limited);
     assert(!result.internal_hdr && !result.bloom && result.exposure_ev == 0);
-    assert(result.tone_mapping == ToneMapping::Reinhard);
-    assert(result.fallbacks == (HdrUnavailable | BloomUnavailable));
+    assert(result.tone_mapping == ToneMapping::Reinhard && !result.particle_glow && result.particle_glow_gain == 1.f);
+    assert(result.fallbacks == (HdrUnavailable | BloomUnavailable | ParticleGlowUnavailable));
     settings.internal_hdr = false;
     result = resolve_graphics(settings, caps);
     assert(!result.internal_hdr && !result.bloom && result.exposure_ev == 0);
-    assert(result.tone_mapping == ToneMapping::Reinhard && result.fallbacks == (HdrUnavailable | BloomUnavailable));
+    assert(result.tone_mapping == ToneMapping::Reinhard &&
+           result.fallbacks == (HdrUnavailable | BloomUnavailable | ParticleGlowUnavailable));
     settings.internal_hdr = true;
     limited = caps;
     limited.bloom = false;
     result = resolve_graphics(settings, limited);
     assert(result.internal_hdr && !result.bloom && result.exposure_ev == 3);
-    assert(result.tone_mapping == ToneMapping::Aces && result.fallbacks == BloomUnavailable);
+    assert(result.tone_mapping == ToneMapping::Neutral && result.fallbacks == BloomUnavailable);
 
     for (const unsigned samples : {0u, 3u, 5u, 16u}) {
         settings = {};
@@ -662,7 +965,7 @@ int main() {
     assert(post_aa_name(PostAA::Off) == "off" && post_aa_name(PostAA::Fxaa) == "fxaa");
     assert(shadow_quality_name(ShadowQuality::Off) == "off" && shadow_quality_name(ShadowQuality::Low) == "low");
     assert(shadow_quality_name(ShadowQuality::High) == "high");
-    assert(tone_mapping_name(ToneMapping::Reinhard) == "reinhard" && tone_mapping_name(ToneMapping::Aces) == "aces");
+    assert(tone_mapping_name(ToneMapping::Reinhard) == "reinhard" && tone_mapping_name(ToneMapping::Aces) == "aces" && tone_mapping_name(ToneMapping::Neutral) == "neutral");
     assert(texture_filtering_name(TextureFiltering::Original) == "original");
     assert(texture_filtering_name(TextureFiltering::Trilinear) == "trilinear");
     assert(texture_filtering_name(TextureFiltering::Anisotropic) == "anisotropic");

@@ -8,6 +8,7 @@ Plan (JSON list), times in seconds since the window first mapped:
   {"at": 30.0, "shots": [0.5, 10], "label": "x"}  every 0.5 s for 10 s
   {"at": 31.0, "click": [519, 312], "hold": 0.3, "settle": 0.15}   source (1024-space) coordinates
   {"at": 40.0, "key": "Escape", "hold": 0.15}
+  {"at": 41.0, "wheel": -3, "over": [512, 400]}   wheel notches (positive up) with the pointer at "over"
   {"at": 0.0, "park": [1200, 940]}                 root coordinates (outside the window)
   {"at": 1.0, "move": [519, 312]}                  pointer motion without a click
   {"at": 90.0, "end": true}
@@ -165,6 +166,17 @@ def main():
                 xtest.fake_input(conn, X.MotionNotify, x=origin.x + round(left + x * scale * fit),
                                  y=origin.y + round(top + y * scale * fit))
                 conn.sync()
+            elif "wheel" in s:
+                x, y = s["over"]
+                origin = root.translate_coords(win, 0, 0)
+                xtest.fake_input(conn, X.MotionNotify, x=origin.x + round(left + x * scale * fit),
+                                 y=origin.y + round(top + y * scale * fit))
+                conn.sync()
+                time.sleep(0.05)
+                for _ in range(abs(s["wheel"])):
+                    press((X.ButtonPress, X.ButtonRelease), 4 if s["wheel"] > 0 else 5, 0.02)
+                    time.sleep(0.05)
+                receipt["inputs"].append({"t": round(time.monotonic() - t0, 3), "wheel": s["wheel"], "over": s["over"]})
             elif "key" in s:
                 code = conn.keysym_to_keycode(XK.string_to_keysym(s["key"]))
                 press((X.KeyPress, X.KeyRelease), code, s.get("hold", 0.15))

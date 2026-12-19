@@ -225,6 +225,7 @@ void Painter::image(std::uint32_t id, float x, float y, float sx, float sy, floa
     quad.layer = layer;
     quad.source_order = source_order;
     quad.filtered = filtered;
+    quad.anchor = anchor;
     quads.push_back(quad);
 }
 void Painter::bitmap_text(std::uint32_t id, int cell_width, int cell_height,
@@ -260,6 +261,7 @@ void Painter::bitmap_text(std::uint32_t id, int cell_width, int cell_height,
             quad.filtered = false;
             quad.layer = layer;
             quad.source_order = source_order;
+            quad.anchor = anchor;
             quads.push_back(quad);
             cursor += advance;
         }
@@ -274,6 +276,7 @@ void Painter::solid(std::uint32_t white, float x, float y, float width, float he
         Quad quad{white,{x,y,width,height},{0,0,1,1},color};
         quad.layer = layer;
         quad.source_order = source_order;
+        quad.anchor = anchor;
         quads.push_back(quad);
     }
 }

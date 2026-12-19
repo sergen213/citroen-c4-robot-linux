@@ -30,6 +30,9 @@ struct EffectFrame {
     std::span<const EffectVertex> vertices;
     std::span<const std::uint32_t> indices;
     std::span<const EffectBatch> batches;
+    // Presentation only, one per batch: the sprite center at the previous published
+    // source frame minus the current one; zero for sprites first drawn this frame.
+    std::span<const std::array<float,3>> motion;
     EffectCounts counts;
     std::uint64_t revision{};
     std::int32_t source_anisotropy_raw{};

@@ -32,32 +32,7 @@ constexpr const char* fullscreen_vertex =
 constexpr const char* post_uniforms =
     "\nvarying vec2 uv; uniform sampler2D image,depthImage,normalImage,aoImage,bloomImage;"
     "uniform vec2 texel,axis; uniform mat4 projection,inverseProjection;"
-    "uniform float exposure,aces,bloomStrength,radius,bias,sampleCount;\n";
-constexpr const char* normal_fragment = R"GLSL(
-#version 120
-varying vec2 uv;
-uniform sampler2D depthImage;
-uniform vec2 texel;
-uniform mat4 inverseProjection;
-vec3 point(vec2 q) {
-    vec4 p=inverseProjection*vec4(q*2.0-1.0,texture2D(depthImage,q).r*2.0-1.0,1.0);
-    return p.xyz/p.w;
-}
-void main() {
-    if(texture2D(depthImage,uv).r>=0.999999){gl_FragColor=vec4(0.5,0.5,1.0,1.0);return;}
-    vec3 p=point(uv);
-    vec3 right=point(uv+vec2(texel.x,0.0))-p;
-    vec3 left=p-point(uv-vec2(texel.x,0.0));
-    vec3 up=point(uv+vec2(0.0,texel.y))-p;
-    vec3 down=p-point(uv-vec2(0.0,texel.y));
-    vec3 dx=dot(right,right)<dot(left,left)?right:left;
-    vec3 dy=dot(up,up)<dot(down,down)?up:down;
-    vec3 n=cross(dx,dy); float length2=dot(n,n);
-    if(length2<=1e-20){gl_FragColor=vec4(0.5,0.5,0.5,1.0);return;}
-    n*=inversesqrt(length2); if(dot(n,-p)<0.0)n=-n;
-    gl_FragColor=vec4(n*0.5+0.5,1.0);
-}
-)GLSL";
+    "uniform float exposure,aces,bloomStrength,radius,bias,sampleCount,sharpness,dofRadius;\n";
 
 // Opaque casters only transform position. Cutouts evaluate source alpha, never
 // source RGB lighting, fog, PBR, reflection RGB or post-processing.
@@ -154,6 +129,7 @@ struct OpenGLQuality::Impl {
     FN(PFNGLUNIFORM1FPROC, glUniform1f);
     FN(PFNGLUNIFORM2FPROC, glUniform2f);
     FN(PFNGLUNIFORMMATRIX4FVPROC, glUniformMatrix4fv);
+    FN(PFNGLDRAWBUFFERSPROC, glDrawBuffers);
 #undef FN
 #define FBO(type, name) type name = entry<type>(#name, #name "EXT")
     FBO(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers);
@@ -169,15 +145,16 @@ struct OpenGLQuality::Impl {
     FBO(PFNGLFRAMEBUFFERRENDERBUFFERPROC, glFramebufferRenderbuffer);
     FBO(PFNGLBLITFRAMEBUFFERPROC, glBlitFramebuffer);
 #undef FBO
-    struct Target { GLuint fbo{}, color{}, depth{}, color_rb{}, depth_rb{}; };
+    // normal_rb: multisample SSAO normal attachment (COLOR1) of the MSAA scene.
+    struct Target { GLuint fbo{}, color{}, depth{}, color_rb{}, depth_rb{}, normal_rb{}; };
     struct Program {
         GLuint id{};
         GLint texel{-1}, axis{-1}, projection{-1}, inverse{-1}, exposure{-1}, aces{-1},
-              bloom{-1}, radius{-1}, bias{-1}, samples{-1};
+              bloom{-1}, radius{-1}, bias{-1}, samples{-1}, sharpness{-1}, dof_radius{-1};
     };
     Target scene_sdr, scene_hdr, normal, ao, ao_temp, composed, sdr, fxaa_target,
-           bloom_a, bloom_b, multisample, shadow;
-    Program copy, tone, fxaa, bright, blur, normals, ssao, bilateral, compose;
+           display, bloom_a, bloom_b, multisample, shadow;
+    Program copy, tone, fxaa, bright, blur, ssao, bilateral, compose, sharpen, focus;
     GLuint shadow_program{};
     GLint shadow_camera{-1}, shadow_model{-1};
     std::array<GLint, ShadowUniformCount> shadow_alpha{};
@@ -187,6 +164,10 @@ struct OpenGLQuality::Impl {
     Diagnostics diag;
     bool fbo_available{}, floating_available{}, multisample_available{}, srgb_available{},
          pbr_connected{}, shadows_connected{}, saved{}, active{}, ended{};
+    // SSAO normals are rasterized by the material program into COLOR1 of the scene
+    // targets (normal.color; normal_rb for MSAA), like Vulkan's world normals.
+    // Reconstructing them from the 24-bit depth buffer terraced distant terrain into stripes.
+    bool scene_normals{}, normal_output{};
     unsigned shadow_size{}, ms_samples{1};
     GLenum ms_format{GL_RGBA8};
     GLint saved_program{}, saved_active{}, saved_read{}, saved_draw{}, saved_rb{}, saved_draw_buffer{};
@@ -273,9 +254,10 @@ struct OpenGLQuality::Impl {
         glDeleteShader(vertex); glDeleteShader(fragment);
         return program;
     }
-    Program post(const char* body, bool helpers = true) {
+    Program post(const char* body, bool helpers = true, bool display_helpers = false) {
         std::string source = "#version 120\n";
         if (helpers) source += post_shader;
+        if (display_helpers) source += display_shader;
         source += post_uniforms; source += body;
         Program p; p.id = link(fullscreen_vertex, source.c_str());
         if (!p.id) return p;
@@ -283,13 +265,14 @@ struct OpenGLQuality::Impl {
         p.texel=loc("texel"); p.axis=loc("axis"); p.projection=loc("projection");
         p.inverse=loc("inverseProjection"); p.exposure=loc("exposure"); p.aces=loc("aces");
         p.bloom=loc("bloomStrength"); p.radius=loc("radius"); p.bias=loc("bias"); p.samples=loc("sampleCount");
+        p.sharpness=loc("sharpness"); p.dof_radius=loc("dofRadius");
         glUseProgram(p.id);
         constexpr std::array<const char*,5> samplers{"image","depthImage","normalImage","aoImage","bloomImage"};
         for (unsigned i=0;i<samplers.size();++i) glUniform1i(loc(samplers[i]),static_cast<GLint>(i));
         return p;
     }
     void release_programs() {
-        for (auto* p : {&copy,&tone,&fxaa,&bright,&blur,&normals,&ssao,&bilateral,&compose}) {
+        for (auto* p : {&copy,&tone,&fxaa,&bright,&blur,&ssao,&bilateral,&compose,&sharpen,&focus}) {
             if (p->id && glDeleteProgram) glDeleteProgram(p->id);
             *p = {};
         }
@@ -303,17 +286,19 @@ struct OpenGLQuality::Impl {
                 if((t.color&&static_cast<GLuint>(binding)==t.color)||(t.depth&&static_cast<GLuint>(binding)==t.depth))binding=0;
             if(t.fbo&&static_cast<GLuint>(saved_draw)==t.fbo)saved_draw=0;
             if(t.fbo&&static_cast<GLuint>(saved_read)==t.fbo)saved_read=0;
-            if((t.color_rb&&static_cast<GLuint>(saved_rb)==t.color_rb)||(t.depth_rb&&static_cast<GLuint>(saved_rb)==t.depth_rb))saved_rb=0;
+            if((t.color_rb&&static_cast<GLuint>(saved_rb)==t.color_rb)||(t.depth_rb&&static_cast<GLuint>(saved_rb)==t.depth_rb)||
+               (t.normal_rb&&static_cast<GLuint>(saved_rb)==t.normal_rb))saved_rb=0;
         }
         if (t.fbo && glDeleteFramebuffers) glDeleteFramebuffers(1,&t.fbo);
         if (t.color) glDeleteTextures(1,&t.color);
         if (t.depth) glDeleteTextures(1,&t.depth);
         if (t.color_rb && glDeleteRenderbuffers) glDeleteRenderbuffers(1,&t.color_rb);
         if (t.depth_rb && glDeleteRenderbuffers) glDeleteRenderbuffers(1,&t.depth_rb);
+        if (t.normal_rb && glDeleteRenderbuffers) glDeleteRenderbuffers(1,&t.normal_rb);
         t = {};
     }
     void release_targets() {
-        for(auto* t : {&scene_sdr,&scene_hdr,&normal,&ao,&ao_temp,&composed,&sdr,&fxaa_target,
+        for(auto* t : {&scene_sdr,&scene_hdr,&normal,&ao,&ao_temp,&composed,&sdr,&fxaa_target,&display,
                        &bloom_a,&bloom_b,&multisample,&shadow}) drop(*t);
     }
     GLuint texture(unsigned w,unsigned h,GLenum format,bool depth=false) {
@@ -368,11 +353,19 @@ struct OpenGLQuality::Impl {
         glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,t.depth_rb);
         GLint depth_samples=0;
         glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_SAMPLES,&depth_samples);
+        GLint normal_samples=color_samples;
+        if(scene_normals) {
+            glGenRenderbuffers(1,&t.normal_rb); glBindRenderbuffer(GL_RENDERBUFFER,t.normal_rb);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER,static_cast<GLsizei>(samples),GL_RGBA8,
+                static_cast<GLsizei>(diag.width),static_cast<GLsizei>(diag.height));
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT1,GL_RENDERBUFFER,t.normal_rb);
+            glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_SAMPLES,&normal_samples);
+        }
         glDrawBuffer(GL_COLOR_ATTACHMENT0); glReadBuffer(GL_COLOR_ATTACHMENT0);
         const GLenum status=glCheckFramebufferStatus(GL_FRAMEBUFFER);
         const bool error=allocation_error();
-        const bool complete=t.fbo&&t.color_rb&&t.depth_rb&&status==GL_FRAMEBUFFER_COMPLETE&&
-            !error&&depth_samples==color_samples;
+        const bool complete=t.fbo&&t.color_rb&&t.depth_rb&&(!scene_normals||t.normal_rb)&&
+            status==GL_FRAMEBUFFER_COMPLETE&&!error&&depth_samples==color_samples&&normal_samples==color_samples;
         if(!complete || color_samples!=static_cast<GLint>(samples)) {
             // A complete rounded-up probe is not exact support or an allocation failure.
             if(!error&&(!probing||!complete||color_samples<static_cast<GLint>(samples)))
@@ -388,8 +381,10 @@ struct OpenGLQuality::Impl {
         caps.fxaa=copy.id&&fxaa.id&&scene_sdr.fbo&&sdr.fbo&&fxaa_target.fbo;
         caps.internal_hdr=copy.id&&tone.id&&scene_hdr.fbo&&sdr.fbo;
         caps.bloom=caps.internal_hdr&&bright.id&&blur.id&&bloom_a.fbo&&bloom_b.fbo;
-        caps.ssao=copy.id&&compose.id&&normals.id&&ssao.id&&bilateral.id&&normal.fbo&&ao.fbo&&ao_temp.fbo&&composed.fbo&&scene_sdr.depth;
+        caps.ssao=copy.id&&compose.id&&scene_normals&&ssao.id&&bilateral.id&&ao.fbo&&ao_temp.fbo&&composed.fbo&&scene_sdr.depth;
         caps.pbr=pbr_connected;
+        caps.sharpen=copy.id&&sharpen.id&&scene_sdr.fbo&&display.fbo&&fxaa_target.fbo;
+        caps.depth_of_field=caps.sharpen&&focus.id&&scene_sdr.depth&&(!scene_hdr.fbo||scene_hdr.depth);
         caps.max_shadow_cascades=shadows_connected&&shadow.fbo&&shadow_program?4u:0u;
         caps.max_shadow_size=caps.max_shadow_cascades?shadow_size:0u;
         diag.floating_targets=caps.internal_hdr; diag.depth_texture=scene_sdr.depth!=0;
@@ -434,10 +429,12 @@ struct OpenGLQuality::Impl {
         glUniformMatrix4fv(p.projection,1,GL_FALSE,projection.data());
         glUniformMatrix4fv(p.inverse,1,GL_FALSE,inverse.data());
         glUniform1f(p.exposure,std::exp2(resolved.exposure_ev));
-        glUniform1f(p.aces,resolved.tone_mapping==ToneMapping::Aces?1.0f:0.0f);
+        glUniform1f(p.aces,static_cast<float>(resolved.tone_mapping));
         glUniform1f(p.bloom,resolved.bloom?resolved.bloom_strength:0.0f);
         glUniform1f(p.radius,resolved.ssao_radius); glUniform1f(p.bias,resolved.ssao_bias);
         glUniform1f(p.samples,static_cast<float>(resolved.ssao_samples));
+        glUniform1f(p.sharpness,resolved.sharpen);
+        glUniform1f(p.dof_radius,resolved.dof_radius*static_cast<float>(diag.height)/1080.0f);
         glActiveTexture(GL_TEXTURE0);
         glBegin(GL_QUADS);
         glTexCoord2f(0,0);glVertex2f(-1,-1); glTexCoord2f(1,0);glVertex2f(1,-1);
@@ -496,17 +493,16 @@ void OpenGLQuality::initialize(unsigned width,unsigned height) {
     s.fxaa=s.post("void main(){gl_FragColor=vec4(c4_quality_fxaa(image,uv,texel),texture2D(image,uv).a);}");
     s.bright=s.post("void main(){gl_FragColor=vec4(c4_quality_bloom_bright(texture2D(image,uv).rgb,1.0),1.0);}");
     s.blur=s.post("void main(){gl_FragColor=vec4(c4_quality_gaussian(image,uv,texel,axis),1.0);}");
-    s.normals.id=s.link(fullscreen_vertex,normal_fragment);
-    if(s.normals.id) {
-        s.normals.texel=s.glGetUniformLocation(s.normals.id,"texel");
-        s.normals.inverse=s.glGetUniformLocation(s.normals.id,"inverseProjection");
-        s.glUseProgram(s.normals.id);s.glUniform1i(s.glGetUniformLocation(s.normals.id,"depthImage"),1);
-    }
     s.ssao=s.post("void main(){float a=c4_quality_ssao(depthImage,normalImage,uv,texel,projection,"
         "inverseProjection,vec2(2.0,-1.0),1.0,radius,bias,int(sampleCount));gl_FragColor=vec4(a,a,a,1.0);}");
     s.bilateral=s.post("void main(){float a=c4_quality_ao_bilateral(image,depthImage,normalImage,uv,texel,axis,"
         "inverseProjection,vec2(2.0,-1.0),1.0,max(radius*0.1,0.001),0.8);gl_FragColor=vec4(a,a,a,1.0);}");
     s.compose=s.post("void main(){vec4 c=texture2D(image,uv);gl_FragColor=vec4(c.rgb*texture2D(aoImage,uv).r,c.a);}",false);
+    s.sharpen=s.post("void main(){gl_FragColor=vec4(c4_quality_sharpen(image,uv,texel,sharpness),"
+        "texture2D(image,uv).a);}",true,true);
+    // GL UVs grow upward: the chase-camera car sits at v=0.35 and screen-down is -v.
+    s.focus=s.post("void main(){gl_FragColor=vec4(c4_quality_depth_of_field(image,depthImage,uv,texel,"
+        "inverseProjection,vec2(2.0,-1.0),vec2(0.5,0.35),-1.0,dofRadius),texture2D(image,uv).a);}",true,true);
     s.shadow_program=s.link(shadow_vertex.c_str(),shadow_fragment.c_str());
     if(s.shadow_program) {
         s.shadow_camera=s.glGetUniformLocation(s.shadow_program,"camera");
@@ -526,7 +522,7 @@ void OpenGLQuality::initialize(unsigned width,unsigned height) {
 void OpenGLQuality::resize(unsigned width,unsigned height) {
     auto& s=*impl_;finish();
     if(!s.fbo_available||!s.copy.id) {s.update_caps();return;}
-    s.save();s.release_targets();s.diag.width=width;s.diag.height=height;
+    s.save();s.release_targets();s.scene_normals=false;s.diag.width=width;s.diag.height=height;
     s.caps.sample_count_mask=1;s.ms_samples=1;
     GLint maximum=0;glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maximum);
     if(!width||!height||maximum<=0||width>static_cast<unsigned>(maximum)||height>static_cast<unsigned>(maximum)) {
@@ -536,6 +532,7 @@ void OpenGLQuality::resize(unsigned width,unsigned height) {
     if(scene) {
         s.target(s.sdr,width,height,GL_RGBA8);
         s.target(s.fxaa_target,width,height,GL_RGBA8);
+        s.target(s.display,width,height,GL_RGBA8);
         s.target(s.normal,width,height,GL_RGBA8);
         if(s.normal.color) {
             glBindTexture(GL_TEXTURE_2D,s.normal.color);
@@ -547,6 +544,17 @@ void OpenGLQuality::resize(unsigned width,unsigned height) {
             s.target(s.bloom_a,width,height,GL_RGBA16F);s.target(s.bloom_b,width,height,GL_RGBA16F);
         }
         s.target(s.composed,width,height,s.scene_hdr.fbo?GL_RGBA16F:GL_RGBA8);
+        GLint draw_buffers=0;glGetIntegerv(GL_MAX_DRAW_BUFFERS,&draw_buffers);
+        if(s.normal.color&&draw_buffers>=2) {
+            s.scene_normals=true;
+            for(auto* t:{&s.scene_sdr,&s.scene_hdr}) {
+                if(!t->fbo) continue;
+                s.glBindFramebuffer(GL_FRAMEBUFFER,t->fbo);
+                s.glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT1,GL_TEXTURE_2D,s.normal.color,0);
+                s.scene_normals=s.scene_normals&&s.glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+            }
+            if(s.allocation_error()) s.scene_normals=false;
+        }
         if(s.multisample_available) {
             GLint max_samples=0;glGetIntegerv(GL_MAX_SAMPLES,&max_samples);
             s.diag.max_samples=static_cast<unsigned>(std::max(max_samples,0));
@@ -588,30 +596,52 @@ bool OpenGLQuality::begin_scene() {
     glBindTexture(GL_TEXTURE_2D,static_cast<GLuint>(s.saved_textures[0]));
     s.glActiveTexture(static_cast<GLenum>(s.saved_active));
     s.glBindFramebuffer(GL_FRAMEBUFFER,s.resolved.samples>1?s.multisample.fbo:scene.fbo);
+    s.normal_output=false;
+    if(s.resolved.ssao) {
+        // Zero normal (unoccluded) wherever no depth-writing material draw lands.
+        glPushAttrib(GL_COLOR_BUFFER_BIT|GL_SCISSOR_BIT);
+        glDisable(GL_SCISSOR_TEST);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        glDrawBuffer(GL_COLOR_ATTACHMENT1);glClearColor(0.5f,0.5f,0.5f,1.0f);glClear(GL_COLOR_BUFFER_BIT);
+        glPopAttrib();
+    }
     glDrawBuffer(GL_COLOR_ATTACHMENT0);glReadBuffer(GL_COLOR_ATTACHMENT0);
     if(s.resolved.samples>1) glEnable(GL_MULTISAMPLE);
     glDepthRange(0,1);
     glViewport(0,0,static_cast<GLsizei>(s.diag.width),static_cast<GLsizei>(s.diag.height));
     s.diag.active_samples=s.resolved.samples;++s.diag.scene_frames;return true;
 }
+void OpenGLQuality::scene_normal_output(bool enabled) {
+    auto& s=*impl_;
+    if(!s.active||s.ended||!s.resolved.ssao||s.normal_output==enabled) return;
+    static constexpr std::array<GLenum,2> buffers{GL_COLOR_ATTACHMENT0,GL_COLOR_ATTACHMENT1};
+    s.glDrawBuffers(enabled?2:1,buffers.data());
+    s.normal_output=enabled;
+}
 void OpenGLQuality::end_scene(const Matrix& projection,const Matrix& inverse) {
     auto& s=*impl_;if(!s.active||s.ended)return;
     auto& scene=s.resolved.internal_hdr?s.scene_hdr:s.scene_sdr;
+    scene_normal_output(false);
     if(s.resolved.samples>1) {
         s.glBindFramebuffer(GL_READ_FRAMEBUFFER,s.multisample.fbo);s.glBindFramebuffer(GL_DRAW_FRAMEBUFFER,scene.fbo);
         s.glBlitFramebuffer(0,0,static_cast<GLint>(s.diag.width),static_cast<GLint>(s.diag.height),0,0,
             static_cast<GLint>(s.diag.width),static_cast<GLint>(s.diag.height),GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT,GL_NEAREST);
+        if(s.resolved.ssao) {
+            // Resolve the rasterized normals too (COLOR1 to COLOR1), then restore both FBOs' buffers.
+            glReadBuffer(GL_COLOR_ATTACHMENT1);glDrawBuffer(GL_COLOR_ATTACHMENT1);
+            s.glBlitFramebuffer(0,0,static_cast<GLint>(s.diag.width),static_cast<GLint>(s.diag.height),0,0,
+                static_cast<GLint>(s.diag.width),static_cast<GLint>(s.diag.height),GL_COLOR_BUFFER_BIT,GL_NEAREST);
+            glReadBuffer(GL_COLOR_ATTACHMENT0);glDrawBuffer(GL_COLOR_ATTACHMENT0);
+        }
         ++s.diag.resolve_passes;
     }
     s.bind_texture(1,scene.depth);s.bind_texture(2,s.normal.color);
     GLuint color=scene.color;
     if(s.resolved.ssao) {
-        s.pass(s.normals,s.normal.fbo,0,projection,inverse);
         s.pass(s.ssao,s.ao.fbo,0,projection,inverse);
         s.pass(s.bilateral,s.ao_temp.fbo,s.ao.color,projection,inverse,1,0);
         s.pass(s.bilateral,s.ao.fbo,s.ao_temp.color,projection,inverse,0,1);
         s.bind_texture(3,s.ao.color);s.pass(s.compose,s.composed.fbo,color,projection,inverse);
-        color=s.composed.color;s.diag.ao_passes+=4;
+        color=s.composed.color;s.diag.ao_passes+=3;
     }
     s.bind_texture(4,0);
     if(s.resolved.internal_hdr) {
@@ -626,23 +656,35 @@ void OpenGLQuality::end_scene(const Matrix& projection,const Matrix& inverse) {
     if(s.resolved.post_aa==PostAA::Fxaa) {
         s.pass(s.fxaa,s.fxaa_target.fbo,color,projection,inverse);color=s.fxaa_target.color;
     }
+    // Display filters ping-pong between the spare display target and the
+    // already consumed FXAA target; depth stays bound on unit 1.
+    const auto display_pass=[&](const Impl::Program& program) {
+        Impl::Target& output=color==s.display.color?s.fxaa_target:s.display;
+        s.pass(program,output.fbo,color,projection,inverse);color=output.color;
+    };
+    if(s.resolved.depth_of_field) display_pass(s.focus);
+    if(s.resolved.sharpen>0.0f) display_pass(s.sharpen);
     s.pass(s.copy,static_cast<GLuint>(s.saved_draw),color,projection,inverse);
     s.ended=true;
 }
 void OpenGLQuality::finish(){impl_->restore();}
 void OpenGLQuality::draw_shadows(std::span<const Matrix> cascades,ShadowDraw draw,void* user) {
     auto& s=*impl_;
-    if(!draw||s.active||!s.resolved.enhanced()||s.resolved.shadows==ShadowQuality::Off||!s.caps.max_shadow_cascades)return;
+    // Vehicle shadows alone (raster shadows Off) still draw one tile.
+    const bool raster=s.resolved.shadows!=ShadowQuality::Off;
+    const unsigned tile_size=raster?s.resolved.shadow_size:std::min(s.resolved.vehicle_shadow_size,s.shadow_size);
+    const unsigned cascade_cap=raster?s.resolved.shadow_cascades:s.resolved.vehicle_shadows?1u:0u;
+    if(!draw||s.active||!s.resolved.enhanced()||!tile_size||!cascade_cap||!s.caps.max_shadow_cascades)return;
     s.save();s.glBindFramebuffer(GL_FRAMEBUFFER,s.shadow.fbo);glDrawBuffer(GL_NONE);glReadBuffer(GL_NONE);
     glDisable(GL_BLEND);glDisable(GL_ALPHA_TEST);glDisable(GL_SCISSOR_TEST);glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);glDepthFunc(GL_LESS);glDepthRange(0,1);glClearDepth(1);glClear(GL_DEPTH_BUFFER_BIT);
     glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);glDisable(GL_POLYGON_OFFSET_FILL);
-    const unsigned count=std::min({static_cast<unsigned>(cascades.size()),s.resolved.shadow_cascades,4u});
+    const unsigned count=std::min({static_cast<unsigned>(cascades.size()),cascade_cap,4u});
     for(unsigned i=0;i<count;++i) {
         const auto tile=shadow_tile(i);
         glViewport(static_cast<GLint>(tile[0]*static_cast<float>(s.shadow_size*2)),
                    static_cast<GLint>(tile[1]*static_cast<float>(s.shadow_size*2)),
-                   static_cast<GLsizei>(s.resolved.shadow_size),static_cast<GLsizei>(s.resolved.shadow_size));
+                   static_cast<GLsizei>(tile_size),static_cast<GLsizei>(tile_size));
         s.glUseProgram(s.shadow_program);s.glUniformMatrix4fv(s.shadow_camera,1,GL_FALSE,cascades[i].data());
         try { draw(user,ShadowPass{s.shadow_program,s.shadow_model,cascades[i],i,s.shadow_alpha}); }
         catch(...) {s.restore();throw;}
@@ -652,7 +694,9 @@ void OpenGLQuality::draw_shadows(std::span<const Matrix> cascades,ShadowDraw dra
 }
 unsigned OpenGLQuality::shadow_texture()const noexcept{return impl_->shadow.depth;}
 std::array<float,4> OpenGLQuality::shadow_tile(unsigned cascade)const noexcept {
-    const float scale=impl_->shadow_size?static_cast<float>(impl_->resolved.shadow_size)/static_cast<float>(impl_->shadow_size*2):0.0f;
+    const auto& r=impl_->resolved;
+    const unsigned tile_size=r.shadows!=ShadowQuality::Off?r.shadow_size:std::min(r.vehicle_shadow_size,impl_->shadow_size);
+    const float scale=impl_->shadow_size?static_cast<float>(tile_size)/static_cast<float>(impl_->shadow_size*2):0.0f;
     return {static_cast<float>(cascade%2)*0.5f,static_cast<float>(cascade/2)*0.5f,scale,scale};
 }
 } // namespace c4::rendering::quality

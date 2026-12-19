@@ -9,6 +9,7 @@
 #include "rendering/opengl/texture_filtering.hpp"
 #include "rendering/opengl/gpu_texture.hpp"
 #include "rendering/quality/OpenGLQuality.hpp"
+#include "rendering/VehicleShadowScene.hpp"
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -158,7 +159,8 @@ class InspectionScene {
         glTexParameteri(target, name, value);
         known.values[parameter] = value;
     }
-    struct ShadowContext { InspectionScene& renderer; const rendering::FrameSnapshot& frame; };
+    // vehicle_only: authored STQ world shadows; only car/robot/ghost parts cast.
+    struct ShadowContext { InspectionScene& renderer; const rendering::FrameSnapshot& frame; bool vehicle_only{}; };
     void sprite_cull(const rendering::Instance& instance) {
         if (!instance.source_sprite) return;
         if (!instance.source_sprite_state_known)
@@ -190,6 +192,7 @@ class InspectionScene {
         glDisable(GL_ALPHA_TEST);
         for (const auto& instance : frame.instances) {
             if (!rendering::instance_visible(instance)) continue;
+            if (context.vehicle_only && !rendering::vehicle_shadow_instance(instance)) continue;
             const auto& state = instance.material_state;
             const auto& mesh = renderer.scene_.meshes.at(instance.mesh_index);
             if (frame.source_effects_enabled && (state.pass_count == 0 || state.pass_count > state.passes.size()))
@@ -366,6 +369,7 @@ class InspectionScene {
     rendering::SamplerState sampler_for(const rendering::NativeMaterialState& state,
                                        std::optional<std::uint32_t> index) const {
         for (unsigned i = 0; i < 4; ++i) if (index && state.entity_skins[i] == index) return state.entity_samplers[i];
+        if (index && state.effect_entity_skin1 == index) return state.entity_samplers[0];
         for (unsigned i = 0; i < 4; ++i) if (index && state.material_skins[i] == index) return state.material_samplers[i];
         return {};
     }
@@ -382,6 +386,9 @@ class InspectionScene {
         } else {
             using R = rendering::TextureRole;
             constexpr std::array roles{R::Color, R::Normal, R::Lightmap, R::Environment, R::BumpDuDv};
+            // A known-unassigned pixel-shader MATERIAL skin (material_texture_null_bound)
+            // stays texture 0: GL samples an incomplete texture as (0,0,0,1), the
+            // D3D9 result for the NULL stage the original effect binds.
             for (unsigned unit = 0; unit < 5; ++unit) {
                 indices[unit] = rendering::material_texture(state, roles[unit]);
                 samplers[unit] = sampler_for(state, indices[unit]);
@@ -762,6 +769,22 @@ public:
                 active_shadow_cascades_ = cascades->count;
                 active_shadow_size_ = settings.shadow_size;
             }
+        } else if (quality_ && camera && frame.visuals && frame.visuals->view_inputs_known && source_sun &&
+                   rendering::vehicle_shadow_mode(scene_, quality_->resolved())) {
+            const auto& sun = source_lighting->lights[sun_slot - 1].direction_type;
+            const std::array<float, 3> native_sun{sun[0], sun[2], sun[1]};
+            const auto& settings = quality_->resolved();
+            const unsigned size = settings.shadow_size ? settings.shadow_size
+                : std::min(settings.vehicle_shadow_size, quality_->capabilities().max_shadow_size);
+            cascades = rendering::quality::build_vehicle_shadow(rendering::vehicle_shadow_bounds(frame),
+                native_sun, size);
+            if (cascades) {
+                ShadowContext context{*this, frame, true};
+                quality_->draw_shadows(std::span<const QualityMatrix>(cascades->matrices.data(), cascades->count),
+                                       draw_shadow, &context);
+                active_shadow_cascades_ = cascades->count;
+                active_shadow_size_ = size;
+            }
         }
         const bool quality_active = quality_ && camera && quality_->begin_scene();
         struct FinishQuality {
@@ -775,8 +798,13 @@ public:
         }
         material_.use();
         material_.bind_frame(frame);
+        // Native world to the SSAO view space of camera->projection: the rasterized
+        // SSAO normals must share the depth reconstruction's view basis.
+        std::optional<QualityMatrix> view_from_world;
+        if (quality_active) view_from_world = quality_matrix_multiply(camera->inverseProjection, frame.camera.view_projection);
         material_.bind_quality_frame(quality_active ? quality_ : nullptr, cascades ? &*cascades : nullptr,
-                                     camera ? &camera->positiveDepthRow : nullptr);
+                                     camera ? &camera->positiveDepthRow : nullptr,
+                                     view_from_world ? &*view_from_world : nullptr);
         gl_.glBlendEquation(GL_FUNC_ADD);
         forget_gl_state(); // Shadow and quality scene setup ran since the frame start.
         const auto draw_instance = [&](const rendering::Instance& instance) {
@@ -801,9 +829,13 @@ public:
             for (std::size_t pass_index = 0; pass_index < draw.passes.size(); ++pass_index) {
                 const auto& pass = draw.passes[pass_index];
                 bind_textures(state, pass, effects_enabled);
-                raster(material_.bind_instance(instance, pass, pass_index, image, alpha, draw, effects_enabled,
-                    quality_active ? quality_->material_overrides()
-                                   : std::span<const rendering::quality::ModernMaterialOverride>{}));
+                const auto pass_raster = material_.bind_instance(instance, pass, pass_index, image, alpha, draw,
+                    effects_enabled, quality_active ? quality_->material_overrides()
+                                                    : std::span<const rendering::quality::ModernMaterialOverride>{});
+                raster(pass_raster);
+                // SSAO normals follow the depth buffer: only opaque depth-writing passes write them.
+                if (quality_active)
+                    quality_->scene_normal_output(pass_raster.depth_test && pass_raster.depth_write && !pass_raster.blend);
                 draw_mesh(instance.mesh_index);
                 if (material_.incomplete_source_state()) ++incomplete_material_draw_calls_;
                 if (quality_active && material_.pbr_active()) ++pbr_draw_calls_;
@@ -818,16 +850,26 @@ public:
         const auto opaque = rendering::source_entity_draw_order(frame, draw_order_);
         for (std::size_t k = 0; k < opaque; ++k) draw_instance(frame.instances[draw_order_[k]]);
         if (scene_.sky && frame.sky) {
+            // Before draw_sky's glPushAttrib, which would otherwise restore the draw buffers.
+            if (quality_active) quality_->scene_normal_output(false);
             draw_sky(frame, quality_active);
             forget_gl_state(); // Its glPopAttrib restored bindings and bound objects' parameters.
             material_.bind_quality_frame(quality_active ? quality_ : nullptr, cascades ? &*cascades : nullptr,
-                                         camera ? &camera->positiveDepthRow : nullptr);
+                                         camera ? &camera->positiveDepthRow : nullptr,
+                                         view_from_world ? &*view_from_world : nullptr);
         }
         for (std::size_t k = opaque; k < draw_order_.size(); ++k) draw_instance(frame.instances[draw_order_[k]]);
         bind_vertex_array(0); // Effects, quality passes and UI use the default vertex array.
+        if (quality_active) quality_->scene_normal_output(false); // Effects write gl_FragColor to every buffer.
         glDepthMask(GL_TRUE);
-        if (frame.effects) effects_.draw(*frame.effects, frame.camera,
-            quality_active && quality_->resolved().internal_hdr);
+        if (frame.effects) {
+            EffectStyle style;
+            if (quality_active) {
+                const auto& resolved = quality_->resolved();
+                style = {resolved.particle_softness, resolved.internal_hdr ? resolved.particle_glow_gain : 1.f};
+            }
+            effects_.draw(*frame.effects, frame.camera, quality_active && quality_->resolved().internal_hdr, style);
+        }
         if (quality_active) quality_->end_scene(camera->projection, camera->inverseProjection);
     }
     std::uint64_t draw_calls() const noexcept { return draw_calls_; }

@@ -126,10 +126,40 @@ struct RtPush {
     std::array<float, 4> camera;
     std::array<std::uint32_t, 4> config;
     std::array<float, 4> environment;
+    std::array<std::uint32_t, 4> samples; // Reflection, shadow, GI rays per pixel; 0.
+    std::array<std::uint32_t, 4> target;  // Full width, height, traced below full size (bool), jitter phase.
 };
 struct TemporalPush { std::array<float, 16> previous_vp; std::array<std::uint32_t, 4> config; };
+struct UpsamplePush { std::array<std::uint32_t, 4> extents, phase; }; // Full/traced width, height; {jitter phase}.
 static_assert(sizeof(GpuMesh) == 80 && sizeof(GpuInstance) == 176 && sizeof(GpuSourceVisuals) == 32);
-static_assert(sizeof(RtPush) == 48 && sizeof(TemporalPush) == 80);
+static_assert(sizeof(RtPush) == 80 && sizeof(TemporalPush) == 80 && sizeof(UpsamplePush) == 32);
+// Rays per pixel for each enabled effect (reflection, shadow, GI). Budget 0 keeps one
+// ray per effect; otherwise shadows get half, reflection and GI a quarter each, by
+// largest remainder, and every enabled effect keeps at least one (8 = 2/4/2).
+std::array<std::uint32_t, 3> ray_samples(std::uint32_t effects, unsigned budget) {
+    std::array<std::uint32_t, 3> samples{};
+    constexpr std::array<unsigned, 3> weights{1, 2, 1};
+    unsigned weight_sum{};
+    for (unsigned i = 0; i < 3; ++i) if (effects & (1u << i)) { samples[i] = 1; weight_sum += weights[i]; }
+    if (!budget || !weight_sum) return samples;
+    std::array<unsigned, 3> remainder{};
+    unsigned assigned{};
+    for (unsigned i = 0; i < 3; ++i) {
+        if (!(effects & (1u << i))) continue;
+        samples[i] = budget * weights[i] / weight_sum;
+        remainder[i] = budget * weights[i] % weight_sum;
+        assigned += samples[i];
+    }
+    while (assigned < budget) {
+        unsigned best = 3;
+        for (unsigned i = 0; i < 3; ++i)
+            if ((effects & (1u << i)) && remainder[i] && (best == 3 || remainder[i] > remainder[best])) best = i;
+        if (best == 3) break;
+        ++samples[best]; remainder[best] = 0; ++assigned;
+    }
+    for (unsigned i = 0; i < 3; ++i) if ((effects & (1u << i)) && !samples[i]) samples[i] = 1;
+    return samples;
+}
 constexpr VkDeviceSize CounterBytes = 6 * sizeof(std::uint32_t);
 }
 
@@ -140,6 +170,9 @@ struct RayTracing::Impl {
     std::string reason;
     std::vector<RayTracingMesh> meshes;
     std::vector<RayTracingTexture> textures;
+    // One storage buffer for every BLAS: a separate allocation per mesh put thousands
+    // of buffer objects into every submission. Declared first so it outlives blas.
+    Buffer blas_storage;
     std::vector<Acceleration> blas;
     std::vector<std::uint64_t> pose_revisions;
     std::vector<GpuInstance> cached_instances;
@@ -152,15 +185,25 @@ struct RayTracing::Impl {
     GpuSourceVisuals cached_source_visuals;
     Acceleration tlas;
     Buffer mesh_data, instance_data, instance_build, scratch, counters, source_visuals_data;
-    VkDeviceSize scratch_alignment{256};
+    VkDeviceSize scratch_alignment{256}, scratch_bytes{};
+    std::vector<VkDeviceSize> update_scratch; // Aligned per-BLAS update scratch bytes.
     VkExtent2D extent{};
     RayTracingGBuffer inputs{};
-    Image raw, fallback_environment;
+    Image raw, raw_low, fallback_environment;
+    // Traced image size: extent scaled by scale_percent (raw_low holds it below 100 %).
+    unsigned scale_percent{100};
+    VkExtent2D trace_extent{};
+    VkImageLayout raw_low_layout{VK_IMAGE_LAYOUT_UNDEFINED};
+    VkDescriptorSet upsample_set{};
+    VkPipelineLayout upsample_pipeline_layout{};
+    VkPipeline upsample_pipeline{};
     RayTracingEnvironment environment{};
     bool fallback_environment_initialized{}, environment_descriptors_ready{};
     std::array<Image, 2> history_color, history_position, history_normal, history_material, denoise_scratch;
     bool images_initialized{}, history_valid{}, history_written{}, submitted{}, active{}, temporal_descriptors_ready{};
-    bool high_quality{}, input_hdr{};
+    bool motion_vectors_valid{};
+    std::array<std::uint32_t, 3> samples{};
+    bool input_hdr{};
     quality::Denoising denoising{quality::Denoising::Off};
     VkImageLayout raw_layout{VK_IMAGE_LAYOUT_UNDEFINED};
     std::array<VkImageLayout, 2> history_color_layout{VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_UNDEFINED};
@@ -197,6 +240,8 @@ struct RayTracing::Impl {
         auto d = context.device;
         if (rt_pipeline) vkDestroyPipeline(d, rt_pipeline, nullptr);
         if (temporal_pipeline) vkDestroyPipeline(d, temporal_pipeline, nullptr);
+        if (upsample_pipeline) vkDestroyPipeline(d, upsample_pipeline, nullptr);
+        if (upsample_pipeline_layout) vkDestroyPipelineLayout(d, upsample_pipeline_layout, nullptr);
         if (rt_pipeline_layout) vkDestroyPipelineLayout(d, rt_pipeline_layout, nullptr);
         if (temporal_pipeline_layout) vkDestroyPipelineLayout(d, temporal_pipeline_layout, nullptr);
         if (descriptor_pool) vkDestroyDescriptorPool(d, descriptor_pool, nullptr);
@@ -234,11 +279,12 @@ struct RayTracing::Impl {
         }
         return result;
     }
-    Image image(VkFormat format, bool cube = false) {
+    Image image(VkFormat format, bool cube = false, VkExtent2D size = {}) {
         Image result; result.device = context.device;
+        if (!size.width) size = extent;
         VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         info.imageType = VK_IMAGE_TYPE_2D; info.format = format;
-        info.extent = cube ? VkExtent3D{1, 1, 1} : VkExtent3D{extent.width, extent.height, 1};
+        info.extent = cube ? VkExtent3D{1, 1, 1} : VkExtent3D{size.width, size.height, 1};
         info.mipLevels = 1; info.arrayLayers = cube ? 6u : 1u; info.samples = VK_SAMPLE_COUNT_1_BIT;
         info.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
         info.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -261,12 +307,22 @@ struct RayTracing::Impl {
     Acceleration acceleration(VkAccelerationStructureTypeKHR type, VkDeviceSize size) {
         Acceleration result; result.device = context.device; result.destroy = destroy_as;
         result.storage = buffer(size, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, false);
+        create_acceleration(result, type, result.storage.buffer, 0, size);
+        return result;
+    }
+    // AS placed in a shared storage buffer at a 256-byte aligned offset.
+    Acceleration acceleration(VkAccelerationStructureTypeKHR type, VkBuffer storage, VkDeviceSize offset, VkDeviceSize size) {
+        Acceleration result; result.device = context.device; result.destroy = destroy_as;
+        create_acceleration(result, type, storage, offset, size);
+        return result;
+    }
+    void create_acceleration(Acceleration& result, VkAccelerationStructureTypeKHR type, VkBuffer storage,
+                             VkDeviceSize offset, VkDeviceSize size) {
         VkAccelerationStructureCreateInfoKHR info{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
-        info.buffer = result.storage.buffer; info.size = size; info.type = type;
+        info.buffer = storage; info.offset = offset; info.size = size; info.type = type;
         check(create_as(context.device, &info, nullptr, &result.handle), "RT acceleration structure creation");
         VkAccelerationStructureDeviceAddressInfoKHR address{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
         address.accelerationStructure = result.handle; result.address = as_address(context.device, &address);
-        return result;
     }
     VkDeviceAddress scratch_address() const {
         return (scratch.address + scratch_alignment - 1) & ~(scratch_alignment - 1);
@@ -374,7 +430,9 @@ struct RayTracing::Impl {
         blas.resize(meshes.size()); pose_revisions.resize(meshes.size());
         cached_instances.resize(capacity); eligible_instances.resize(capacity);
         for (std::size_t i = 0; i < meshes.size(); ++i) pose_revisions[i] = scene.meshes[i].pose_revision;
-        VkDeviceSize scratch_size{};
+        VkDeviceSize scratch_size{}, update_scratch_total{};
+        std::vector<VkDeviceSize> blas_sizes(meshes.size());
+        update_scratch.assign(meshes.size(), 0);
         // Cached mesh geometry is built once; TLAS geometry changes only when dirty.
         for (std::size_t i = 0; i < meshes.size(); ++i) {
             const auto& mesh = meshes[i];
@@ -393,8 +451,22 @@ struct RayTracing::Impl {
             if (triangles > as_properties.maxPrimitiveCount) throw std::runtime_error("RT original mesh exceeds hardware primitive limit");
             VkAccelerationStructureBuildSizesInfoKHR sizes{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
             build_sizes(context.device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &build, &triangles, &sizes);
-            blas[i] = acceleration(build.type, sizes.accelerationStructureSize);
+            blas_sizes[i] = sizes.accelerationStructureSize;
+            update_scratch[i] = (sizes.updateScratchSize + scratch_alignment - 1) & ~(scratch_alignment - 1);
+            update_scratch_total += update_scratch[i];
             scratch_size = std::max({scratch_size, sizes.buildScratchSize, sizes.updateScratchSize}); unique_triangles += triangles;
+        }
+        constexpr VkDeviceSize as_offset_alignment = 256; // VkAccelerationStructureCreateInfoKHR::offset rule.
+        VkDeviceSize blas_bytes{};
+        for (const auto size : blas_sizes) if (size) blas_bytes += (size + as_offset_alignment - 1) & ~(as_offset_alignment - 1);
+        if (blas_bytes) {
+            blas_storage = buffer(blas_bytes, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, false);
+            VkDeviceSize offset{};
+            for (std::size_t i = 0; i < meshes.size(); ++i) {
+                if (!blas_sizes[i]) continue;
+                blas[i] = acceleration(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, blas_storage.buffer, offset, blas_sizes[i]);
+                offset += (blas_sizes[i] + as_offset_alignment - 1) & ~(as_offset_alignment - 1);
+            }
         }
         instance_build = buffer(sizeof(VkAccelerationStructureInstanceKHR) * capacity,
             VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, true);
@@ -416,7 +488,9 @@ struct RayTracing::Impl {
         VkAccelerationStructureBuildSizesInfoKHR sizes{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
         build_sizes(context.device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &build, &capacity, &sizes);
         tlas = acceleration(build.type, sizes.accelerationStructureSize); scratch_size = std::max(scratch_size, sizes.buildScratchSize);
-        scratch = buffer(scratch_size + scratch_alignment, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, false);
+        // Room for batched BLAS refits (each needs its own scratch range), bounded at 64 MiB.
+        scratch_bytes = std::max(scratch_size, std::min<VkDeviceSize>(update_scratch_total, VkDeviceSize(64) << 20));
+        scratch = buffer(scratch_bytes + scratch_alignment, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, false);
         VkSamplerCreateInfo sampler_info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         sampler_info.magFilter = VK_FILTER_NEAREST; sampler_info.minFilter = VK_FILTER_NEAREST;
         sampler_info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
@@ -427,6 +501,7 @@ struct RayTracing::Impl {
             create_descriptors();
             rt_pipeline = pipeline(shaders / "rt.comp.spv", rt_layout, sizeof(RtPush), rt_pipeline_layout);
             temporal_pipeline = pipeline(shaders / "temporal.comp.spv", temporal_layout, sizeof(TemporalPush), temporal_pipeline_layout);
+            upsample_pipeline = pipeline(shaders / "rt_upsample.comp.spv", temporal_layout, sizeof(UpsamplePush), upsample_pipeline_layout);
         } catch (const std::runtime_error& error) {
             reason = std::string("Raster fallback: ray-query/denoising pipeline resources unavailable: ") + error.what();
             return;
@@ -514,6 +589,18 @@ struct RayTracing::Impl {
     bool refit_meshes(const FrameSnapshot& frame, VkCommandBuffer command) {
         if (frame.scene.meshes.size() != meshes.size()) throw std::runtime_error("RT geometry cache changed during playback");
         bool upload_barrier_recorded{};
+        // Independent BLAS updates go to the driver in groups, each with its own scratch
+        // range, followed by one barrier per group instead of one per mesh.
+        std::vector<VkAccelerationStructureGeometryKHR> geometries; geometries.reserve(meshes.size());
+        std::vector<VkAccelerationStructureBuildGeometryInfoKHR> builds; builds.reserve(meshes.size());
+        std::vector<VkAccelerationStructureBuildRangeInfoKHR> ranges; ranges.reserve(meshes.size());
+        std::vector<const VkAccelerationStructureBuildRangeInfoKHR*> range_pointers; range_pointers.reserve(meshes.size());
+        VkDeviceSize scratch_used{};
+        const auto flush = [&] {
+            if (builds.empty()) return;
+            build_as(command, static_cast<std::uint32_t>(builds.size()), builds.data(), range_pointers.data()); as_barrier(command);
+            geometries.clear(); builds.clear(); ranges.clear(); range_pointers.clear(); scratch_used = 0;
+        };
         for (std::size_t i = 0; i < meshes.size(); ++i) {
             if (!blas[i].handle || pose_revisions[i] == frame.scene.meshes[i].pose_revision) continue;
             if (frame.scene.meshes[i].vertices.size() != meshes[i].vertex_count ||
@@ -528,18 +615,22 @@ struct RayTracing::Impl {
                     0, 1, &upload, 0, nullptr, 0, nullptr);
                 upload_barrier_recorded = true;
             }
-            auto geometry = mesh_geometry(meshes[i]);
+            if (scratch_used + update_scratch[i] > scratch_bytes) flush();
+            geometries.push_back(mesh_geometry(meshes[i]));
             VkAccelerationStructureBuildGeometryInfoKHR build{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
             build.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
             build.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
             build.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
             build.srcAccelerationStructure = build.dstAccelerationStructure = blas[i].handle;
-            build.geometryCount = 1; build.pGeometries = &geometry; build.scratchData.deviceAddress = scratch_address();
+            build.geometryCount = 1; build.pGeometries = &geometries.back();
+            build.scratchData.deviceAddress = scratch_address() + scratch_used; scratch_used += update_scratch[i];
+            builds.push_back(build);
             VkAccelerationStructureBuildRangeInfoKHR range{}; range.primitiveCount = meshes[i].index_count / 3;
-            const auto* ranges = &range; build_as(command, 1, &build, &ranges); as_barrier(command);
+            ranges.push_back(range); range_pointers.push_back(&ranges.back());
             ++pending_blas_updates;
             pose_revisions[i] = frame.scene.meshes[i].pose_revision;
         }
+        flush();
         return upload_barrier_recorded;
     }
     VkPipeline pipeline(const std::filesystem::path& path, VkDescriptorSetLayout layout,
@@ -590,28 +681,29 @@ struct RayTracing::Impl {
         }
         check(vkCreateDescriptorSetLayout(context.device, &info, nullptr, &rt_layout), "RT descriptor layout");
         info.flags = 0; info.pNext = nullptr;
-        info.bindingCount = 13;
+        info.bindingCount = 14; // 13: raster motion vectors.
         for (std::uint32_t i = 0; i < info.bindingCount; ++i) bindings[i] = {i,
-            i < 6 || i == 9 || i == 10 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER :
+            i < 6 || i == 9 || i == 10 || i == 13 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER :
             i == 12 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
             1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
         check(vkCreateDescriptorSetLayout(context.device, &info, nullptr, &temporal_layout), "Temporal descriptor layout");
         const std::array<VkDescriptorPoolSize, 5> sizes{{
             {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1},
-            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, texture_descriptor_count + 71u},
-            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 33}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 11},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, texture_descriptor_count + 89u},
+            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 37}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 12},
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}}};
         VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         if (texture_update_after_bind) pool.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
-        pool.maxSets = 9; pool.poolSizeCount = sizes.size(); pool.pPoolSizes = sizes.data();
+        pool.maxSets = 10; pool.poolSizeCount = sizes.size(); pool.pPoolSizes = sizes.data();
         check(vkCreateDescriptorPool(context.device, &pool, nullptr, &descriptor_pool), "RT descriptor pool");
-        std::array<VkDescriptorSetLayout, 9> layouts{};
+        // Set 9: the reduced-resolution upsample (temporal layout, bindings 0-3 and 6 used).
+        std::array<VkDescriptorSetLayout, 10> layouts{};
         layouts.fill(temporal_layout); layouts[0] = rt_layout;
-        std::array<VkDescriptorSet, 9> sets{};
+        std::array<VkDescriptorSet, 10> sets{};
         VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         allocate.descriptorPool = descriptor_pool; allocate.descriptorSetCount = layouts.size(); allocate.pSetLayouts = layouts.data();
         check(vkAllocateDescriptorSets(context.device, &allocate, sets.data()), "RT descriptor sets");
-        rt_set = sets[0]; temporal_sets = {sets[1], sets[2]};
+        rt_set = sets[0]; temporal_sets = {sets[1], sets[2]}; upsample_set = sets[9];
         for (unsigned i = 0; i < 2; ++i)
             for (unsigned pass = 0; pass < 3; ++pass)
                 high_temporal_sets[i][pass] = sets[3 + i * 3 + pass];
@@ -690,8 +782,9 @@ struct RayTracing::Impl {
         }
         if (changed) history_valid = false;
     }
-    void resize(VkExtent2D new_extent, RayTracingGBuffer new_inputs) {
+    void resize(VkExtent2D new_extent, RayTracingGBuffer new_inputs, unsigned new_scale = 100) {
         if (!active) return;
+        if (!quality::valid_rt_resolution_scale(new_scale)) throw std::runtime_error("RT resolution scale must be 50, 75 or 100 percent");
         if (submitted) throw std::runtime_error("RT frame_completed must follow the frame fence before resize");
         if (!new_inputs.color || !new_inputs.world_position || !new_inputs.normal ||
             !new_inputs.material_receiver || !new_inputs.sun_direct)
@@ -717,12 +810,36 @@ struct RayTracing::Impl {
             images_initialized = history_written = false; history_index = 0;
             raw_layout = VK_IMAGE_LAYOUT_UNDEFINED;
             history_color_layout.fill(VK_IMAGE_LAYOUT_UNDEFINED);
+            raw_low = {}; scale_percent = 100;
         }
+        if (new_scale != scale_percent || (new_scale < 100 && !raw_low.image)) {
+            scale_percent = new_scale; raw_low = {}; raw_low_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            if (scale_percent < 100) {
+                trace_extent = {std::max(1u, (extent.width * scale_percent + 99) / 100),
+                                std::max(1u, (extent.height * scale_percent + 99) / 100)};
+                try {
+                    raw_low = image(VK_FORMAT_R16G16B16A16_SFLOAT, false, trace_extent);
+                } catch (const std::runtime_error& error) {
+                    active = false; invalidate_source_coverage();
+                    reason = std::string("Raster fallback: reduced-resolution ray image unavailable: ") + error.what();
+                    return;
+                }
+            }
+        }
+        if (scale_percent == 100) trace_extent = extent;
         inputs = new_inputs; history_valid = false; denoising = quality::Denoising::Off;
         bind_image(rt_set, 1, inputs.color, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         bind_image(rt_set, 2, inputs.world_position, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         bind_image(rt_set, 3, inputs.normal, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        bind_image(rt_set, 4, raw.view, true, VK_IMAGE_LAYOUT_GENERAL);
+        // Below 100 % rt.comp writes the reduced image and the upsample fills raw.
+        bind_image(rt_set, 4, scale_percent < 100 ? raw_low.view : raw.view, true, VK_IMAGE_LAYOUT_GENERAL);
+        if (scale_percent < 100) {
+            bind_image(upsample_set, 0, raw_low.view, false, VK_IMAGE_LAYOUT_GENERAL);
+            bind_image(upsample_set, 1, inputs.world_position, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            bind_image(upsample_set, 2, inputs.normal, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            bind_image(upsample_set, 3, inputs.color, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            bind_image(upsample_set, 6, raw.view, true, VK_IMAGE_LAYOUT_GENERAL);
+        }
         bind_image(rt_set, 10, inputs.material_receiver, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         bind_image(rt_set, 11, inputs.sun_direct, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if (textures.empty()) bind_image(rt_set, 7, inputs.color, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -745,6 +862,8 @@ struct RayTracing::Impl {
                 bind_image(set, 9, inputs.material_receiver, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                 bind_image(set, 10, history_material[previous].view, false, VK_IMAGE_LAYOUT_GENERAL);
                 bind_image(set, 11, history_material[i].view, true, VK_IMAGE_LAYOUT_GENERAL);
+                bind_image(set, 13, inputs.motion_vectors ? inputs.motion_vectors : inputs.world_position, false,
+                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                 VkDescriptorBufferInfo counter_info{counters.buffer, 0, CounterBytes};
                 VkWriteDescriptorSet counter_write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                 counter_write.dstSet = set; counter_write.dstBinding = 12; counter_write.descriptorCount = 1;
@@ -927,7 +1046,9 @@ struct RayTracing::Impl {
                 instance.flags, static_cast<std::uint32_t>(instance.kind)};
             for (std::size_t field = 0; field < data.size(); ++field)
                 if (added || cached.data[field] != data[field]) gpu.data[field] = cached.data[field] = data[field];
-            // Payload changes leave non-opaque BLAS candidate handling and TLAS topology unchanged.
+            // Opaque instances (alpha mode 0) are TLAS-flagged opaque, so a change of
+            // opacity class rebuilds the TLAS; other payload changes leave it unchanged.
+            if (!added && (cached.alpha_policy[0] == 0.0f) != (alpha_mode == 0.0f)) tlas_dirty = true;
             const std::array<float, 4> alpha_policy{alpha_mode, effective_raster.alpha_reference,
                 alpha_mode != 0.0f && normal_optim ? 1.0f : 0.0f,
                 instance.original_alpha ? instance.original_alpha->diffuse_alpha : 0.0f};
@@ -994,7 +1115,7 @@ struct RayTracing::Impl {
         return true;
     }
     RayTracingOutput record(const FrameSnapshot& frame, VkCommandBuffer command, std::array<float, 3> camera,
-                            quality::Denoising requested_denoising, bool high_quality_requested, bool input_hdr_requested) {
+                            quality::Denoising requested_denoising, unsigned ray_budget, bool input_hdr_requested) {
         if (!active) return {};
         if (submitted) throw std::runtime_error("RT frame_completed must follow the frame fence before reuse");
         if (frame.overlay && !frame.overlay->draw_world) {
@@ -1051,7 +1172,11 @@ struct RayTracing::Impl {
                     for (unsigned column = 0; column < 4; ++column)
                         output.transform.matrix[row][column] = instance.model[column * 4 + row];
                 output.instanceCustomIndex = static_cast<std::uint32_t>(i); output.mask = 0xff;
-                output.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+                // rt.comp accepts every alpha-mode-0 candidate unconditionally; hardware
+                // commits those, and only alpha-tested instances reach the shader.
+                output.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
+                    (instance.alpha_policy[0] == 0.0f ? VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR
+                                                      : VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR);
                 output.accelerationStructureReference = blas[instance.data[0]].address;
                 instanced_triangles += meshes[instance.data[0]].index_count / 3;
             }
@@ -1091,15 +1216,36 @@ struct RayTracing::Impl {
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         raw_layout = VK_IMAGE_LAYOUT_GENERAL;
         // Native optional quality/encoding flags share the shader; neither reconstructs source lighting.
-        const auto ray_flags = (high_quality_requested ? 1u : 0u) | (input_hdr_requested ? 2u : 0u);
+        const auto requested_samples = ray_samples(effects, ray_budget);
+        const auto ray_flags = input_hdr_requested ? 2u : 0u;
+        const bool scaled = scale_percent < 100;
+        if (scaled && raw_low_layout != VK_IMAGE_LAYOUT_GENERAL) {
+            transition(command, raw_low.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            raw_low_layout = VK_IMAGE_LAYOUT_GENERAL;
+        }
         RtPush push{{camera[0], camera[1], camera[2], static_cast<float>(ray_flags)},
-                    {extent.width, extent.height, effects, frame_index},
-                    {environment.max_lod, environment.irradiance && environment.prefiltered ? 1.0f : 0.0f, 0, 0}};
+                    {trace_extent.width, trace_extent.height, effects, frame_index},
+                    {environment.max_lod, environment.irradiance && environment.prefiltered ? 1.0f : 0.0f, 0, 0},
+                    {requested_samples[0], requested_samples[1], requested_samples[2], 0},
+                    {extent.width, extent.height, scaled ? 1u : 0u, frame_index & 3u}};
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, rt_pipeline);
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, rt_pipeline_layout, 0, 1, &rt_set, 0, nullptr);
         vkCmdPushConstants(command, rt_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-        vkCmdDispatch(command, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+        vkCmdDispatch(command, (trace_extent.width + 7) / 8, (trace_extent.height + 7) / 8, 1);
         if (timeline) timeline->mark(command, "rt_trace");
+        if (scaled) {
+            // Joint-bilateral upsample of the traced RT change onto the full-size base color.
+            transition(command, raw_low.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            const UpsamplePush upsample{{extent.width, extent.height, trace_extent.width, trace_extent.height}, {frame_index & 3u, 0, 0, 0}};
+            vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, upsample_pipeline);
+            vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, upsample_pipeline_layout, 0, 1, &upsample_set, 0, nullptr);
+            vkCmdPushConstants(command, upsample_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(upsample), &upsample);
+            vkCmdDispatch(command, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+            if (timeline) timeline->mark(command, "rt_upsample");
+        }
         VkImageView output = raw.view;
         pending_denoise_passes = 0;
         if (actual_denoising == quality::Denoising::Off) {
@@ -1142,11 +1288,12 @@ struct RayTracing::Impl {
                         VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
             const auto history_flag = history_valid && input_hdr == input_hdr_requested &&
-                high_quality == high_quality_requested && denoising == actual_denoising ? 1u : 0u;
+                samples == requested_samples && denoising == actual_denoising ? 1u : 0u;
             pending_denoise_passes = high_denoise ? 3u : 1u;
             vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, temporal_pipeline);
             for (unsigned pass = 0; pass < pending_denoise_passes; ++pass) {
-                const auto flags = pass == 0 ? history_flag | (high_denoise ? 2u : 0u) :
+                const auto flags = pass == 0 ? history_flag | (high_denoise ? 2u : 0u) |
+                        (motion_vectors_valid && inputs.motion_vectors ? 32u : 0u) :
                     2u | 4u | 8u | (pass == 2 ? 16u : 0u);
                 TemporalPush temporal{previous_vp, {extent.width, extent.height, flags, 1u << pass}};
                 const auto set = high_denoise ? high_temporal_sets[history_index][pass] : temporal_sets[history_index];
@@ -1180,14 +1327,13 @@ struct RayTracing::Impl {
             0, 0, nullptr, 1, &readback, 0, nullptr);
         previous_vp = frame.camera.view_projection; ++frame_index; submitted = true;
         denoising = actual_denoising;
-        high_quality = high_quality_requested;
+        samples = requested_samples;
         input_hdr = input_hdr_requested;
         return {output, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, effects};
     }
+    bool high_quality() const noexcept { return samples == std::array<std::uint32_t, 3>{2, 4, 2}; }
     std::uint32_t ray_budget_per_valid_pixel() const noexcept {
-        return ((effects & 1u) ? (high_quality ? 2u : 1u) : 0u) +
-               ((effects & 2u) ? (high_quality ? 4u : 1u) : 0u) +
-               ((effects & 4u) ? (high_quality ? 2u : 1u) : 0u);
+        return samples[0] + samples[1] + samples[2];
     }
     bool temporal_denoise_available() const noexcept {
         return active && temporal_pipeline && temporal_descriptors_ready && raw.view &&
@@ -1233,7 +1379,9 @@ struct RayTracing::Impl {
             << last_queries[0] << ",\"shadow\":" << last_queries[1] << ",\"gi\":" << last_queries[2]
             << "},\"last_valid_pixels\":" << last_queries[3]
             << ",\"blas_updates\":" << completed_blas_updates << ",\"tlas_updates\":" << completed_tlas_updates
-            << ",\"high_quality\":" << (active && effects && high_quality ? "true" : "false")
+            << ",\"high_quality\":" << (active && effects && high_quality() ? "true" : "false")
+            << ",\"resolution_scale_percent\":" << scale_percent
+            << ",\"rays_per_valid_pixel\":[" << samples[0] << ',' << samples[1] << ',' << samples[2] << ']'
             << ",\"denoising_mode\":\"" << (denoising_mode() == quality::Denoising::Off ? "off" :
                 denoising_mode() == quality::Denoising::High ? "high" : "standard") << "\""
             << ",\"denoise_passes\":" << denoise_passes()
@@ -1259,7 +1407,7 @@ struct RayTracing::Impl {
         if (last_history_pixels) out << double(last_history[0]) * last_configured_history_weight / double(last_history_pixels);
         else out << "null";
         out << ",\"history_counter_policy\":\"completed_valid_geometry_temporal_pixels_accepted_only_on_committed_finite_blend_64_lane_reduction_two_atomics_per_workgroup\""
-            << ",\"max_rays_per_valid_pixel\":" << (active && effects ? (high_quality ? 8u : 3u) : 0u)
+            << ",\"max_rays_per_valid_pixel\":" << (active && effects ? samples[0] + samples[1] + samples[2] : 0u)
             << ",\"environment_prepared\":" << (environment.irradiance && environment.prefiltered ? "true" : "false")
             << ",\"environment_max_lod\":" << environment.max_lod
             << ",\"sun_direction_known\":" << (cached_source_visuals.sun_direction[3] > 0 ? "true" : "false")
@@ -1289,21 +1437,23 @@ RayTracing::RayTracing(RayTracingContext context, const RenderScene& scene,
                        std::filesystem::path shaders, std::uint32_t effects)
     : impl_(std::make_unique<Impl>(context)) { impl_->initialize(scene, meshes, textures, shaders, effects); }
 RayTracing::~RayTracing() = default;
-void RayTracing::resize(VkExtent2D extent, RayTracingGBuffer inputs) { impl_->resize(extent, inputs); }
+void RayTracing::resize(VkExtent2D extent, RayTracingGBuffer inputs, unsigned resolution_scale) { impl_->resize(extent, inputs, resolution_scale); }
 void RayTracing::update_textures(std::span<const RayTracingTexture> textures) { impl_->update_textures(textures); }
 void RayTracing::update_environment(RayTracingEnvironment environment) { impl_->update_environment(environment); }
 void RayTracing::invalidate_history() noexcept { impl_->history_valid = false; }
+void RayTracing::set_motion_vectors(bool valid) noexcept { impl_->motion_vectors_valid = valid; }
 void RayTracing::frame_completed() { impl_->completed(); }
 RayTracingOutput RayTracing::record(const FrameSnapshot& frame, VkCommandBuffer command, std::array<float, 3> camera,
-                                   quality::Denoising denoising, bool high_ray_quality, bool input_hdr) {
-    return impl_->record(frame, command, camera, denoising, high_ray_quality, input_hdr);
+                                   quality::Denoising denoising, unsigned ray_budget, bool input_hdr) {
+    return impl_->record(frame, command, camera, denoising, ray_budget, input_hdr);
 }
 bool RayTracing::supported() const noexcept { return impl_->active; }
 std::uint32_t RayTracing::enabled_effects() const noexcept { return impl_->effects; }
 std::uint32_t RayTracing::requested_effects() const noexcept { return impl_->requested; }
 void RayTracing::set_timeline(GpuTimeline* timeline) noexcept { impl_->timeline = timeline; }
 std::uint32_t RayTracing::available_effects() const noexcept { return supported() ? 7u : 0u; }
-bool RayTracing::high_quality() const noexcept { return impl_->active && impl_->effects && impl_->high_quality; }
+bool RayTracing::high_quality() const noexcept { return impl_->active && impl_->effects && impl_->high_quality(); }
+unsigned RayTracing::resolution_scale() const noexcept { return impl_->scale_percent; }
 quality::Denoising RayTracing::denoising_mode() const noexcept { return impl_->denoising_mode(); }
 std::uint32_t RayTracing::denoise_passes() const noexcept { return impl_->denoise_passes(); }
 bool RayTracing::temporal_denoise_available() const noexcept { return impl_->temporal_denoise_available(); }

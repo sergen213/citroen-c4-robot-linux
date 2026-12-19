@@ -3,7 +3,7 @@ find_program(C4_GLSLC_EXECUTABLE NAMES glslc REQUIRED)
 
 set(C4_VULKAN_SHADER_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(C4_VULKAN_SHADER_BINARIES)
-foreach(shader IN ITEMS raster.vert raster.frag compose.frag rt.comp temporal.comp fullscreen.vert)
+foreach(shader IN ITEMS raster.vert raster.frag compose.frag rt.comp temporal.comp fullscreen.vert rt_upsample.comp post_temporal.frag)
     set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}")
     set(binary "${C4_VULKAN_SHADER_BUILD_DIR}/${shader}.spv")
     set(shader_dependencies "${source}")
@@ -25,9 +25,12 @@ foreach(shader IN ITEMS raster.vert raster.frag compose.frag rt.comp temporal.co
         list(APPEND shader_dependencies
             "${PROJECT_SOURCE_DIR}/src/rendering/quality/quality_pbr.glsl"
             "${PROJECT_SOURCE_DIR}/src/rendering/quality/quality_post.glsl"
-            "${PROJECT_SOURCE_DIR}/src/rendering/quality/quality_shadow.glsl")
+            "${PROJECT_SOURCE_DIR}/src/rendering/quality/quality_shadow.glsl"
+            "${PROJECT_SOURCE_DIR}/src/rendering/quality/quality_shadow_soft.glsl"
+            "${PROJECT_SOURCE_DIR}/src/rendering/quality/quality_environment.glsl")
     elseif(shader STREQUAL "compose.frag")
-        list(APPEND shader_dependencies "${PROJECT_SOURCE_DIR}/src/rendering/quality/quality_post.glsl")
+        list(APPEND shader_dependencies "${PROJECT_SOURCE_DIR}/src/rendering/quality/quality_post.glsl"
+            "${PROJECT_SOURCE_DIR}/src/rendering/quality/quality_display.glsl")
     endif()
     add_custom_command(
         OUTPUT "${binary}"
@@ -39,6 +42,20 @@ foreach(shader IN ITEMS raster.vert raster.frag compose.frag rt.comp temporal.co
         DEPFILE "${binary}.d"
         VERBATIM)
     list(APPEND C4_VULKAN_SHADER_BINARIES "${binary}")
+    if(shader STREQUAL "raster.vert")
+        # Scene raster variant: TAA jitter and previous-frame positions for motion vectors.
+        set(variant_binary "${C4_VULKAN_SHADER_BUILD_DIR}/raster_temporal.vert.spv")
+        add_custom_command(
+            OUTPUT "${variant_binary}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${C4_VULKAN_SHADER_BUILD_DIR}"
+            COMMAND "${C4_GLSLC_EXECUTABLE}" --target-env=vulkan1.3 -DC4_TEMPORAL
+                -I "${PROJECT_SOURCE_DIR}/src/rendering" -MD -MF "${variant_binary}.d"
+                "${source}" -o "${variant_binary}"
+            DEPENDS ${shader_dependencies}
+            DEPFILE "${variant_binary}.d"
+            VERBATIM)
+        list(APPEND C4_VULKAN_SHADER_BINARIES "${variant_binary}")
+    endif()
     if(shader STREQUAL "raster.frag")
         # Same source, fewer outputs: depth-only raster shadows (alpha-test discard
         # only) and single-attachment composition passes.

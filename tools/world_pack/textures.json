@@ -1,0 +1,192 @@
+{
+ "textures": {
+  "kaynak_atq2.rc4::C_lastik_tex_256.dds": {
+   "class": "vehicle",
+   "method": "gpt",
+   "prompt": "Car tyre and alloy wheel rim texture atlas: dark rubber tread, silver five-spoke rim, small round brake disc at lower right."
+  },
+  "kaynak_kap.rc4::c4_arac_fargovde.MDL#group=0:#skin=0": {
+   "class": "vehicle",
+   "method": "gpt",
+   "prompt": "Two Citroën C4 headlight units, chrome reflector bowls, clear lens and bulbs, on black."
+  },
+  "kaynak_kap.rc4::c4_robot_fargovde.mdl#group=0:#skin=0": {
+   "class": "vehicle",
+   "method": "gpt",
+   "prompt": "Two Citroën C4 headlight units, chrome reflector bowls, clear lens and bulbs, on black."
+  },
+  "kaynak_kap.rc4::c4_arac_arkafar.MDL#group=0:#skin=0": {
+   "class": "vehicle",
+   "method": "gpt",
+   "prompt": "Citroën C4 red tail light lens with chrome trim and red body panel."
+  },
+  "kaynak_mtq2.rc4::t_90_c.MDL#group=0:#skin=0": {
+   "class": "sign",
+   "method": "gpt",
+   "prompt": "Round speed limit sign with the number 90 and a round grey sign back; keep the digits exactly."
+  },
+  "kaynak_mtq2.rc4::t_unlem_c.MDL#group=0:#skin=0": {
+   "class": "sign",
+   "method": "gpt",
+   "prompt": "Red triangular warning sign with an exclamation mark, and its grey back side."
+  },
+  "kaynak_mtq2.rc4::yol_ok_txr2.DDS": {
+   "class": "sign",
+   "method": "gpt",
+   "prompt": "Yellow road chevron sign with a black arrow and reflective dotted surface."
+  },
+  "kaynak_mtq2.rc4::z_gise_dur_txr2.DDS": {
+   "class": "sign",
+   "method": "gpt",
+   "prompt": "Yellow and black chevron marker post panel."
+  },
+  "kaynak_mtq2.rc4::z_gise_dur_2_txr2.DDS": {
+   "class": "sign",
+   "method": "gpt",
+   "prompt": "Red and white diagonal striped barrier panel."
+  },
+  "kaynak_mtq2.rc4::dur_levha_txr2.DDS": {
+   "class": "sign",
+   "method": "gpt",
+   "prompt": "Orange and white diagonal striped bollard panel with dark frame."
+  },
+  "kaynak_mtq2.rc4::bayrak_drek_txr2.DDS": {
+   "class": "sign",
+   "method": "gpt",
+   "prompt": "Red Citroën banner with the double chevron logo and the words CITROËN C4; keep the logo and letters exactly."
+  },
+  "kaynak_mtq2.rc4::bayrak_txr2.dds": {
+   "class": "painted",
+   "method": "gpt",
+   "prompt": "Turkish flag, red with white crescent and star, above a plain grey strip."
+  },
+  "kaynak_mtq2.rc4::sobe_yan_c.MDL#group=0:#skin=0": {
+   "class": "sign",
+   "method": "gpt",
+   "prompt": "Yellow kiosk side panel with the 'sobee' logo and white stripes; keep the logo exactly."
+  },
+  "kaynak_mtq2.rc4::bank_txr2.dds": {
+   "class": "sign",
+   "method": "gpt",
+   "prompt": "Weathered horizontal wooden planks with a small 'N.R.P BANK' sign at the top; keep the letters exactly.",
+   "protect": [
+    [
+     60,
+     0,
+     140,
+     16
+    ]
+   ]
+  },
+  "kaynak_mtq2.rc4::kum_1_txr2.dds": {
+   "class": "photo",
+   "method": "gpt",
+   "prompt": "Brown dirt and sand ground.",
+   "tile": true
+  },
+  "kaynak_mtq2.rc4::parca_2_txr2.DDS": {
+   "class": "photo",
+   "method": "gpt",
+   "prompt": "Olive green grass field.",
+   "tile": true
+  },
+  "kaynak_mtq2.rc4::bagla_txr2.DDS": {
+   "class": "photo",
+   "method": "gpt",
+   "prompt": "Dark grey weathered concrete slabs.",
+   "tile": true
+  },
+  "kaynak_mtq2.rc4::gise_koru_txr2.DDS": {
+   "class": "photo",
+   "method": "gpt",
+   "prompt": "Smooth light grey concrete.",
+   "tile": true
+  },
+  "kaynak_mtq2.rc4::can_agac3_txr2.DDS": {
+   "class": "photo",
+   "method": "gpt",
+   "prompt": "Birch-like bark with dark lichen patches.",
+   "tile": true
+  },
+  "kaynak_mtq2.rc4::can_agac6_txr2.DDS": {
+   "class": "photo",
+   "method": "gpt",
+   "prompt": "Pale cracked tree bark.",
+   "tile": true
+  },
+  "kaynak_mtq2.rc4::can_agac7_txr2.DDS": {
+   "class": "photo",
+   "method": "gpt",
+   "prompt": "Mossy green peeling bark.",
+   "tile": true
+  },
+  "kaynak_mtq2.rc4::can_agac8_txr2.DDS": {
+   "class": "photo",
+   "method": "gpt",
+   "prompt": "Dark cracked bark.",
+   "tile": true
+  },
+  "kaynak_mtq2.rc4::can_agac4_txr2.DDS": {
+   "class": "photo",
+   "method": "gpt",
+   "prompt": "Grey-brown mottled tree trunk bark.",
+   "tile": true
+  },
+  "kaynak_mtq2.rc4::can_agac5_txr2.DDS": {
+   "class": "photo",
+   "method": "gpt",
+   "prompt": "Brown vertical furrowed tree bark.",
+   "tile": true
+  },
+  "kaynak_mtq2.rc4::marmaray_bar_txr2.dds": {
+   "class": "photo",
+   "method": "gpt",
+   "prompt": "Brushed metal tunnel wall panel with a red marking strip on the left."
+  },
+  "kaynak_mtq2.rc4::gg2_txr2.DDS": {
+   "class": "photo",
+   "method": "gpt",
+   "prompt": "Riveted dark metal panels and a hatch door with small red markers."
+  },
+  "kaynak_mtq2.rc4::don_2_txr2.DDS": {
+   "class": "photo",
+   "method": "gpt",
+   "prompt": "Corrugated grey-blue metal shutter slats."
+  },
+  "kaynak_mtq2.rc4::ex_yol_tbariyer_txr2.DDS": {
+   "class": "photo",
+   "method": "gpt",
+   "prompt": "Steel road barrier panel, brushed metal."
+  },
+  "kaynak_mtq2.rc4::ag_plane2_c.MDL#group=0:#skin=0": {
+   "class": "painted",
+   "method": "gpt",
+   "prompt": "Single tree with leafy crown and trunk, painted foliage sprite."
+  },
+  "kaynak_mtq2.rc4::ag_plane3_c.MDL#group=0:#skin=0": {
+   "class": "painted",
+   "method": "gpt",
+   "prompt": "Single tree with leafy crown and trunk, painted foliage sprite."
+  },
+  "kaynak_mtq2.rc4::arka_a1_c.MDL#group=0:#skin=0": {
+   "class": "painted",
+   "method": "gpt",
+   "prompt": "Single tree with leafy crown and trunk, painted foliage sprite."
+  },
+  "kaynak_mtq2.rc4::arka_a2_c.MDL#group=0:#skin=0": {
+   "class": "painted",
+   "method": "gpt",
+   "prompt": "Single tree with leafy crown and trunk, painted foliage sprite."
+  },
+  "kaynak_mtq2.rc4::arka_a3_c.MDL#group=0:#skin=0": {
+   "class": "painted",
+   "method": "gpt",
+   "prompt": "Single tree with leafy crown and trunk, painted foliage sprite."
+  },
+  "kaynak_kap.rc4::bodur_agac_3.tga": {
+   "class": "painted",
+   "method": "gpt",
+   "prompt": "Single tree with leafy crown and trunk, painted foliage sprite."
+  }
+ }
+}

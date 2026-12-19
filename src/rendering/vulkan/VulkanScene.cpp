@@ -9,6 +9,7 @@
 #include "rendering/quality/ModernEnvironment.hpp"
 #include "rendering/quality/QualityDiagnostics.hpp"
 #include "rendering/SourceLighting.hpp"
+#include "rendering/VehicleShadowScene.hpp"
 #include "assets/GpuImage.hpp"
 #include <compare>
 #include <bit>
@@ -64,9 +65,16 @@ std::string quoted(std::string_view s) {
 }
 }
 struct VulkanScene::Impl {
-    struct Buffer { VkBuffer handle{}; VkDeviceMemory memory{}; VkDeviceSize size{}; void* mapped{}; };
+    // pooled: memory/mapped belong to a MemoryArena; destroy releases only the buffer.
+    struct Buffer { VkBuffer handle{}; VkDeviceMemory memory{}; VkDeviceSize size{}; void* mapped{}; bool pooled{}; };
+    // Long-lived per-mesh buffers share large allocations: thousands of small device
+    // allocations made every submission and every later driver allocation slower.
+    struct MemoryArena { VkDeviceMemory memory{}; VkDeviceSize size{},used{}; std::uint32_t type{}; bool address{}; void* mapped{}; };
+    std::vector<MemoryArena> arenas;
     struct Image { VkImage handle{}; VkDeviceMemory memory{}; VkImageView view{},flat_view{}; VkFormat format{};std::uint32_t width{},height{},levels{1},source_levels{1},faces{1};bool mip_blits_supported{}; };
-    struct Mesh { Buffer vertices,indices,pose_staging,uv1,uv2,tangent_staging; std::uint32_t count{},vertex_count{}; const assets::Vertex* vertex_data{}; const std::uint32_t* index_data{}; bool owns_vertices{true},owns_uv1{true},owns_uv2{true}; std::uint64_t pose_revision{},tangent_revision{}; };
+    // previous_vertices: last presented frame's pose of a posed mesh, for motion vectors;
+    // previous_stale: it differs from vertices and must be resynchronized.
+    struct Mesh { Buffer vertices,indices,pose_staging,uv1,uv2,tangent_staging,previous_vertices; std::uint32_t count{},vertex_count{}; const assets::Vertex* vertex_data{}; const std::uint32_t* index_data{}; bool owns_vertices{true},owns_uv1{true},owns_uv2{true},previous_stale{}; std::uint64_t pose_revision{},tangent_revision{}; };
     // Every input of an instance's non-lighting material outputs, compared bytewise:
     // equal bytes reproduce last frame's raster/material/descriptors exactly.
     struct MaterialMemo {
@@ -93,8 +101,9 @@ struct VulkanScene::Impl {
         bool shadow{},blend{},depth_test{},depth_write{}; BlendFactor source{},destination{};
         unsigned cull_mode{1};
         bool sky{};
-        // False: position/normal/material/sun attachments keep their clear values.
-        bool auxiliary{true};
+        // Bit i set: auxiliary attachment i+1 (position, normal, material, sun) is written;
+        // a clear bit leaves that attachment at its clear value.
+        std::uint8_t auxiliary{0xf};
         auto operator<=>(const PipelineKey&) const = default;
     };
     SDL_Window* window{};
@@ -131,6 +140,8 @@ struct VulkanScene::Impl {
     std::vector<VkFramebuffer> swap_framebuffers; std::vector<VkSemaphore> rendered;
     VkRenderPass compose_pass{};
     std::vector<Image> textures,filtering_images; Image neutral,neutral_cube,neutral_shadow;
+    // D3D9 shader sample of a NULL stage, (0,0,0,1): known-unassigned pixel-shader MATERIAL skins.
+    Image null_stage,null_stage_cube;
     struct Environment { Image irradiance,prefiltered; VkSampler sampler{}; };
     std::map<std::uint32_t,Environment> environments;
     std::vector<RayTracingTexture> ray_textures;
@@ -143,6 +154,24 @@ struct VulkanScene::Impl {
     VkDescriptorSetLayout raster_set_layout{};
     VkDescriptorPool descriptor_pool{}; std::vector<MaterialBinding> material_bindings;
     VkPipelineLayout raster_layout{};
+    // Motion vectors/TAA (set 1 of raster_layout, raster_temporal.vert): one previous
+    // model matrix per instance and sky face, the previous unjittered camera and jitter.
+    struct TemporalUniforms { std::array<float,16> previous_view_projection{}; std::array<float,4> jitter{}; };
+    VkDescriptorSetLayout temporal_set_layout{}; VkDescriptorPool temporal_pool{}; VkDescriptorSet temporal_set{};
+    Buffer temporal_buffer,previous_models_buffer;
+    std::size_t temporal_instances{},temporal_slots{}; // Instance slots, then sky faces.
+    std::vector<std::array<float,16>> previous_models; std::vector<std::uint32_t> previous_meshes;
+    std::array<float,16> previous_view_projection{}; std::uint64_t temporal_epoch{}; bool temporal_history{};
+    unsigned jitter_index{}; std::array<float,2> jitter_uv{}; bool temporal_reset{true};
+    // Raster/RT size: the swapchain extent, or render_scale of it when TAA upsamples.
+    VkExtent2D render_extent{};
+    VkExtent2D scaled_extent() const noexcept {
+        if(!resolved.taa||resolved.render_scale>=1.f)return extent;
+        const auto scale=[&](std::uint32_t size){return std::max(1u,std::uint32_t(std::lround(float(size)*resolved.render_scale)));};
+        return {scale(extent.width),scale(extent.height)};
+    }
+    void ensure_temporal(std::size_t instances,std::size_t sky_faces);
+    void update_temporal(const FrameSnapshot&);
     std::map<PipelineKey,VkPipeline> pipelines;
     Buffer globals_buffer,sky_globals_buffer,material_buffer,quality_buffer,lighting_buffer,neutral_shadow_buffer,capture_buffer,zero_attribute;
     VkDeviceSize material_stride{},lighting_stride{}; VulkanGlobals globals{};
@@ -194,19 +223,42 @@ struct VulkanScene::Impl {
         if(count<=3)SDL_Log("Vulkan validation [frame %llu]: %.*s",static_cast<unsigned long long>(self.diag.frames),int(message.size()),message.data());
         return VK_FALSE;
     }
-    void destroy(Buffer& b) noexcept { if(!device)return; if(b.mapped)vkUnmapMemory(device,b.memory); if(b.handle)vkDestroyBuffer(device,b.handle,nullptr); if(b.memory)vkFreeMemory(device,b.memory,nullptr); b={}; }
+    void destroy(Buffer& b) noexcept { if(!device)return; if(b.pooled){if(b.handle)vkDestroyBuffer(device,b.handle,nullptr);b={};return;} if(b.mapped)vkUnmapMemory(device,b.memory); if(b.handle)vkDestroyBuffer(device,b.handle,nullptr); if(b.memory)vkFreeMemory(device,b.memory,nullptr); b={}; }
+    void destroy_arenas() noexcept { for(auto& arena:arenas){if(arena.mapped)vkUnmapMemory(device,arena.memory);vkFreeMemory(device,arena.memory,nullptr);} arenas.clear(); }
+    MemoryArena& arena_for(const VkMemoryRequirements& required,std::uint32_t type,bool address,bool host,VkDeviceSize& offset) {
+        for(auto& arena:arenas){
+            if(arena.type!=type||arena.address!=address)continue;
+            const auto aligned=(arena.used+required.alignment-1)/required.alignment*required.alignment;
+            if(aligned+required.size<=arena.size){offset=aligned;return arena;}
+        }
+        constexpr VkDeviceSize chunk=VkDeviceSize(64)<<20;
+        MemoryArena arena;arena.size=std::max(chunk,required.size);arena.type=type;arena.address=address;
+        VkMemoryAllocateFlagsInfo flags{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO}; flags.flags=VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; allocation.allocationSize=arena.size; allocation.memoryTypeIndex=type; if(address)allocation.pNext=&flags;
+        check(vkAllocateMemory(device,&allocation,nullptr,&arena.memory),"allocate buffer arena");
+        if(host&&vkMapMemory(device,arena.memory,0,VK_WHOLE_SIZE,0,&arena.mapped)!=VK_SUCCESS){vkFreeMemory(device,arena.memory,nullptr);throw std::runtime_error("map buffer arena");}
+        arenas.push_back(arena);offset=0;return arenas.back();
+    }
     void destroy(Image& image) noexcept { if(!device)return; if(image.flat_view&&image.flat_view!=image.view)vkDestroyImageView(device,image.flat_view,nullptr);if(image.view)vkDestroyImageView(device,image.view,nullptr); if(image.handle)vkDestroyImage(device,image.handle,nullptr); if(image.memory)vkFreeMemory(device,image.memory,nullptr); image={}; }
     std::uint32_t memory_type(std::uint32_t bits,VkMemoryPropertyFlags flags) {
         VkPhysicalDeviceMemoryProperties properties; vkGetPhysicalDeviceMemoryProperties(physical,&properties);
         for(std::uint32_t i=0;i<properties.memoryTypeCount;++i) if((bits&(1u<<i))&&(properties.memoryTypes[i].propertyFlags&flags)==flags) return i;
         throw VulkanUnavailableError("Required Vulkan memory type unavailable");
     }
-    Buffer buffer(VkDeviceSize size,VkBufferUsageFlags usage,VkMemoryPropertyFlags flags) {
+    Buffer buffer(VkDeviceSize size,VkBufferUsageFlags usage,VkMemoryPropertyFlags flags,bool pooled=false) {
         Buffer b; b.size=std::max<VkDeviceSize>(size,4);
         try {
             VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; info.size=b.size; info.usage=usage; info.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
             check(vkCreateBuffer(device,&info,nullptr,&b.handle),"create buffer");
             VkMemoryRequirements required; vkGetBufferMemoryRequirements(device,b.handle,&required);
+            if(pooled){
+                const bool host=(flags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)!=0;VkDeviceSize offset{};
+                auto& arena=arena_for(required,memory_type(required.memoryTypeBits,flags),rt_features,host,offset);
+                check(vkBindBufferMemory(device,b.handle,arena.memory,offset),"bind pooled buffer");
+                arena.used=offset+required.size;b.memory=arena.memory;b.pooled=true;
+                if(host)b.mapped=static_cast<std::byte*>(arena.mapped)+offset;
+                return b;
+            }
             VkMemoryAllocateFlagsInfo address{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO}; address.flags=VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
             VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; allocation.allocationSize=required.size; allocation.memoryTypeIndex=memory_type(required.memoryTypeBits,flags);
             if(usage&VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) allocation.pNext=&address;
@@ -294,7 +346,7 @@ struct VulkanScene::Impl {
     Buffer upload(const void* data,VkDeviceSize size,VkBufferUsageFlags usage) {
         Buffer staging=buffer(size,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT),result;
         try {
-            if(size)std::memcpy(staging.mapped,data,std::size_t(size)); result=buffer(size,usage|VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if(size)std::memcpy(staging.mapped,data,std::size_t(size)); result=buffer(size,usage|VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,true);
             begin_upload(staging.size); VkBufferCopy copy{0,0,std::max<VkDeviceSize>(size,4)}; vkCmdCopyBuffer(command,staging.handle,result.handle,1,&copy);
             VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER}; barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_INDEX_READ_BIT|VK_ACCESS_SHADER_READ_BIT; if(rt_features)barrier.dstAccessMask|=VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
             barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.buffer=result.handle; barrier.size=VK_WHOLE_SIZE;
@@ -377,10 +429,23 @@ struct VulkanScene::Impl {
         if(diag.rt_requested&&rays&&rays->available_effects()&&!requested.denoising&&requested.preset!=quality::Preset::Ultra)requested.denoising=quality::Denoising::Standard;
         return quality::resolve_graphics(requested,capabilities);
     }
-    bool supplemental_shadows_allowed() const noexcept { return (!scene||!authored_source_shadows(*scene))&&(diag.rt_enabled&2u)==0; }
-    // Only ray effects (all four auxiliary targets) and SSAO (world normal) read the
-    // auxiliary raster outputs; without them the bandwidth-heavy writes are skipped.
-    bool auxiliary_outputs() const noexcept { return resolved.ssao||(rays&&rays->requested_effects()!=0); }
+    // Vehicle shadows: authored STQ world shadows plus one car/robot cascade; RT shadows replace both.
+    bool vehicle_shadows_active() const noexcept { return scene&&vehicle_shadow_mode(*scene,resolved)&&(diag.rt_enabled&2u)==0; }
+    // The raster shadow pass may run: supplemental CSM (no authored shadows) or the vehicle map.
+    bool supplemental_shadows_allowed() const noexcept { return (!scene||!authored_source_shadows(*scene)||vehicle_shadows_active())&&(diag.rt_enabled&2u)==0; }
+    quality::ResolvedGraphics shadow_policy(quality::ResolvedGraphics effective) const noexcept {
+        if(vehicle_shadows_active()){
+            if(effective.shadows==quality::ShadowQuality::Off)effective.shadows=quality::ShadowQuality::Low;
+            effective.shadow_cascades=1;effective.shadow_size=effective.vehicle_shadow_size;
+        }else if(!supplemental_shadows_allowed()){effective.shadows=quality::ShadowQuality::Off;effective.shadow_cascades=effective.shadow_size=0;}
+        return effective;
+    }
+    // Only ray effects read all four auxiliary raster outputs and SSAO reads the world
+    // normal; the bandwidth-heavy writes nothing reads are skipped.
+    // Motion vectors (bit 4) are written only for TAA or motion blur.
+    std::uint8_t auxiliary_outputs() const noexcept {
+        return std::uint8_t((rays&&rays->requested_effects()!=0?0xf:resolved.ssao?0x2:0)|(resolved.taa||resolved.motion_blur?0x10:0));
+    }
     VkDescriptorImageInfo shadow_image_info() const noexcept { const bool actual=supplemental_shadows_allowed()&&quality_passes&&quality_passes->shadow_view();return {actual?quality_passes->shadow_sampler():neutral_shadow_sampler,actual?quality_passes->shadow_view():neutral_shadow.view,actual?VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:neutral_shadow_layout}; }
     VkDescriptorBufferInfo shadow_buffer_info() const noexcept { return {supplemental_shadows_allowed()&&quality_passes&&quality_passes->shadow_uniform_buffer()?quality_passes->shadow_uniform_buffer():neutral_shadow_buffer.handle,0,sizeof(VulkanShadowUniforms)}; }
     static void shadow_draw(void*,VkCommandBuffer,unsigned,const std::array<float,16>&,VkRenderPass,VkExtent2D);
@@ -462,6 +527,12 @@ void VulkanScene::Impl::initialize(SDL_Window* win,bool synchronize,std::uint32_
     const std::array<float,4> zero{0,0,0,1};zero_attribute=upload(zero.data(),sizeof(zero),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
     neutral=upload_texture(assets::Image{1,1,{255,255,255,255}});
     neutral_cube=upload_texture(assets::Image{1,1,std::vector<std::uint8_t>(24,255),6});
+    null_stage=upload_texture(assets::Image{1,1,{0,0,0,255}});
+    {
+        std::vector<std::uint8_t> faces(24,0);
+        for(std::size_t alpha=3;alpha<faces.size();alpha+=4)faces[alpha]=255;
+        null_stage_cube=upload_texture(assets::Image{1,1,std::move(faces),6});
+    }
     globals_buffer=buffer(sizeof(VulkanGlobals),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     quality_buffer=buffer(sizeof(quality::QualityUniforms),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     neutral_shadow_buffer=buffer(sizeof(VulkanShadowUniforms),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);std::memset(neutral_shadow_buffer.mapped,0,sizeof(VulkanShadowUniforms));
@@ -507,8 +578,10 @@ void VulkanScene::Impl::prepare_source(const RenderScene& source) {
             const auto& producer=source.tangent_bindings[*view.tangent_binding];
             if(producer.vertices.data()!=view.vertices.data()||producer.vertices.size()!=view.vertices.size())throw std::runtime_error("Source tangent binding changed full-group vertex allocation");
         }
-        for(std::size_t previous=0;previous<i;++previous) if(source.meshes[previous].vertices.data()==view.vertices.data()&&source.meshes[previous].vertices.size()==view.vertices.size()){mesh.vertices=meshes[previous].vertices;mesh.owns_vertices=false;break;}
-        if(mesh.owns_vertices)mesh.vertices=upload(view.vertices.data(),view.vertices.size_bytes(),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|mesh_rt_usage);
+        for(std::size_t previous=0;previous<i;++previous) if(source.meshes[previous].vertices.data()==view.vertices.data()&&source.meshes[previous].vertices.size()==view.vertices.size()){mesh.vertices=meshes[previous].vertices;mesh.previous_vertices=meshes[previous].previous_vertices;mesh.owns_vertices=false;break;}
+        const bool posed_vertices=mesh.owns_vertices&&std::any_of(source.posed_vertices.begin(),source.posed_vertices.end(),[&](const auto& posed){return posed.data()==view.vertices.data()&&posed.size()==view.vertices.size();});
+        if(mesh.owns_vertices)mesh.vertices=upload(view.vertices.data(),view.vertices.size_bytes(),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|mesh_rt_usage|(posed_vertices?VK_BUFFER_USAGE_TRANSFER_SRC_BIT:0));
+        if(posed_vertices)mesh.previous_vertices=upload(view.vertices.data(),view.vertices.size_bytes(),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
         mesh.indices=upload(view.indices.data(),view.indices.size_bytes(),VK_BUFFER_USAGE_INDEX_BUFFER_BIT|mesh_rt_usage); mesh.count=std::uint32_t(view.indices.size());
         mesh.pose_revision=view.pose_revision;
         const bool mutable_vertices = mesh.owns_vertices&&(
@@ -517,7 +590,7 @@ void VulkanScene::Impl::prepare_source(const RenderScene& source) {
                 const auto& sprite=source.meshes.at(binding.mesh_index);
                 return sprite.vertices.data()==view.vertices.data()&&sprite.vertices.size()==view.vertices.size();
             }));
-        if(mutable_vertices)mesh.pose_staging=buffer(view.vertices.size_bytes(),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if(mutable_vertices)mesh.pose_staging=buffer(view.vertices.size_bytes(),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,true);
         if((!view.secondary_uv.empty()&&view.secondary_uv.size()!=view.vertices.size())||(!view.tertiary_uv.empty()&&view.tertiary_uv.size()!=view.vertices.size()))throw std::runtime_error("Source auxiliary UV vertex count mismatch");
         if(!view.secondary_uv.empty()) {
             for(std::size_t previous=0;previous<i;++previous)if(source.meshes[previous].secondary_uv.data()==view.secondary_uv.data()&&source.meshes[previous].secondary_uv.size()==view.secondary_uv.size()){mesh.uv1=meshes[previous].uv1;mesh.owns_uv1=false;break;}
@@ -534,12 +607,12 @@ void VulkanScene::Impl::prepare_source(const RenderScene& source) {
             if(mesh.owns_uv2){
                 const auto tangent_bytes=VkDeviceSize(view.vertices.size())*16;
                 mesh.uv2=view.tertiary_uv.empty()
-                    ? buffer(tangent_bytes,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|mesh_rt_usage,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+                    ? buffer(tangent_bytes,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|mesh_rt_usage,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,true)
                     : upload(view.tertiary_uv.data(),view.tertiary_uv.size_bytes(),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|mesh_rt_usage);
             }
         }
         mesh.tangent_revision=view.pose_revision;
-        if(mesh.owns_uv2&&mesh.uv2.handle)mesh.tangent_staging=buffer(VkDeviceSize(view.vertices.size())*16,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if(mesh.owns_uv2&&mesh.uv2.handle)mesh.tangent_staging=buffer(VkDeviceSize(view.vertices.size())*16,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,true);
         // Preserve scene-indexed RT slots, but never give the sky a BLAS geometry.
         if(sky_mesh){ray_meshes.emplace_back();continue;}
         VkDeviceAddress vertex_address=0,index_address=0;
@@ -672,14 +745,74 @@ void VulkanScene::Impl::create_descriptors() {
     std::array<VkDescriptorSetLayoutBinding,18> bindings{};
     for(unsigned i=0;i<bindings.size();++i)bindings[i]={i,(i==1||i==10||i==11||i==13||i==14||i==15)?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
     VkDescriptorSetLayoutCreateInfo layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};layout.bindingCount=std::uint32_t(bindings.size());layout.pBindings=bindings.data();check(vkCreateDescriptorSetLayout(device,&layout,nullptr,&raster_set_layout),"create source raster descriptor layout");
+    const std::array<VkDescriptorSetLayoutBinding,2> temporal_bindings{{
+        {0,VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,1,VK_SHADER_STAGE_VERTEX_BIT,nullptr},
+        {1,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_VERTEX_BIT,nullptr}}};
+    VkDescriptorSetLayoutCreateInfo temporal_layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};temporal_layout.bindingCount=2;temporal_layout.pBindings=temporal_bindings.data();
+    check(vkCreateDescriptorSetLayout(device,&temporal_layout,nullptr,&temporal_set_layout),"create motion vector descriptor layout");
+    const std::array<VkDescriptorPoolSize,2> temporal_sizes{{{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,1},{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1}}};
+    VkDescriptorPoolCreateInfo temporal_pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};temporal_pool_info.maxSets=1;temporal_pool_info.poolSizeCount=2;temporal_pool_info.pPoolSizes=temporal_sizes.data();
+    check(vkCreateDescriptorPool(device,&temporal_pool_info,nullptr,&temporal_pool),"create motion vector descriptor pool");
+    VkDescriptorSetAllocateInfo temporal_allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};temporal_allocate.descriptorPool=temporal_pool;temporal_allocate.descriptorSetCount=1;temporal_allocate.pSetLayouts=&temporal_set_layout;
+    check(vkAllocateDescriptorSets(device,&temporal_allocate,&temporal_set),"allocate motion vector descriptors");
+    temporal_buffer=buffer(sizeof(TemporalUniforms),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    std::memset(temporal_buffer.mapped,0,sizeof(TemporalUniforms));
+    ensure_temporal(0,0);
+    const std::array<VkDescriptorSetLayout,2> set_layouts{raster_set_layout,temporal_set_layout};
     VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(VulkanDraw)};
-    VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};info.setLayoutCount=1;info.pSetLayouts=&raster_set_layout;info.pushConstantRangeCount=1;info.pPushConstantRanges=&push;check(vkCreatePipelineLayout(device,&info,nullptr,&raster_layout),"create source raster pipeline layout");
+    VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};info.setLayoutCount=2;info.pSetLayouts=set_layouts.data();info.pushConstantRangeCount=1;info.pPushConstantRanges=&push;check(vkCreatePipelineLayout(device,&info,nullptr,&raster_layout),"create source raster pipeline layout");
     VkPhysicalDeviceProperties properties;vkGetPhysicalDeviceProperties(physical,&properties);
     const auto alignment=properties.limits.minUniformBufferOffsetAlignment;material_stride=(sizeof(VulkanMaterial)+alignment-1)/alignment*alignment;
     lighting_stride=(sizeof(SourceLightingUniforms)+alignment-1)/alignment*alignment;
     max_texture_dimension=properties.limits.maxImageDimension2D;
     lighting_device.sourceMaxTextureWidth=max_texture_dimension;
     ensure_materials(0);
+}
+
+void VulkanScene::Impl::ensure_temporal(std::size_t instances,std::size_t sky_faces) {
+    const auto slots=std::max<std::size_t>(instances+sky_faces,1);
+    if(instances==temporal_instances&&slots<=temporal_slots&&previous_models_buffer.handle)return;
+    destroy(previous_models_buffer);
+    previous_models_buffer=buffer(VkDeviceSize(slots)*sizeof(std::array<float,16>),VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    std::memset(previous_models_buffer.mapped,0,std::size_t(previous_models_buffer.size));
+    temporal_instances=instances;temporal_slots=slots;temporal_history=false;
+    previous_models.assign(slots,{});previous_meshes.assign(slots,UINT32_MAX);
+    const VkDescriptorBufferInfo uniform{temporal_buffer.handle,0,sizeof(TemporalUniforms)},models{previous_models_buffer.handle,0,VK_WHOLE_SIZE};
+    std::array<VkWriteDescriptorSet,2> writes{};
+    for(unsigned i=0;i<2;++i){writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=temporal_set;writes[i].dstBinding=i;writes[i].descriptorCount=1;}
+    writes[0].descriptorType=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;writes[0].pBufferInfo=&uniform;
+    writes[1].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[1].pBufferInfo=&models;
+    vkUpdateDescriptorSets(device,2,writes.data(),0,nullptr);
+}
+
+// Runs after the previous frame's fence: the mapped buffers are not in use. Every
+// slot receives last presented frame's model (or the current one without history),
+// so a moving object's pixels carry its own motion, not only the camera's.
+void VulkanScene::Impl::update_temporal(const FrameSnapshot& frame) {
+    const bool reset=!temporal_history||temporal_epoch!=frame.history_epoch;
+    auto* mapped=static_cast<std::array<float,16>*>(previous_models_buffer.mapped);
+    const auto store=[&](std::size_t slot,const std::array<float,16>& current,std::uint32_t mesh){
+        mapped[slot]=!reset&&previous_meshes[slot]==mesh?previous_models[slot]:current;
+        previous_models[slot]=current;previous_meshes[slot]=mesh;
+    };
+    for(std::size_t i=0;i<frame.instances.size()&&i<temporal_instances;++i)store(i,frame.instances[i].model_to_world,frame.instances[i].mesh_index);
+    if(frame.sky)for(std::size_t f=0;f<frame.sky->model_to_world.size()&&temporal_instances+f<temporal_slots;++f)
+        store(temporal_instances+f,frame.sky->model_to_world[f],std::uint32_t(f));
+    TemporalUniforms uniforms;
+    uniforms.previous_view_projection=reset?frame.camera.view_projection:previous_view_projection;
+    jitter_uv={0,0};
+    if(frame_quality.taa){
+        // Halton(2,3), 8 phases: even sub-pixel coverage for the temporal resolve.
+        const auto halton=[](unsigned index,unsigned base){float f=1,r=0;while(index){f/=float(base);r+=f*float(index%base);index/=base;}return r;};
+        const unsigned phase=jitter_index++%8+1;
+        const float x=halton(phase,2)-.5f,y=halton(phase,3)-.5f; // Render pixels.
+        uniforms.jitter={2*x/float(render_extent.width),2*y/float(render_extent.height),1,0};
+        // GL clip +y is up; Vulkan UV +v is down.
+        jitter_uv={x/float(render_extent.width),-y/float(render_extent.height)};
+    }
+    std::memcpy(temporal_buffer.mapped,&uniforms,sizeof(uniforms));
+    previous_view_projection=frame.camera.view_projection;
+    temporal_reset=reset;temporal_history=true;temporal_epoch=frame.history_epoch;
 }
 
 void VulkanScene::Impl::ensure_materials(std::size_t count) {
@@ -722,25 +855,28 @@ VkPipeline VulkanScene::Impl::pipeline(const PipelineKey& key) {
     if(const auto found=pipelines.find(key);found!=pipelines.end())return found->second;
     VkShaderModule vertex{},fragment{};VkPipeline result{};
     try {
-        vertex=shader("raster.vert.spv");fragment=shader(key.shadow?"raster_shadow.frag.spv":"raster.frag.spv");
+        vertex=shader(key.shadow?"raster.vert.spv":"raster_temporal.vert.spv");fragment=shader(key.shadow?"raster_shadow.frag.spv":"raster.frag.spv");
         const std::array<VkBool32,2> specialization{key.shadow,key.sky};
         const std::array<VkSpecializationMapEntry,2> entries{{{4,0,sizeof(VkBool32)},{6,sizeof(VkBool32),sizeof(VkBool32)}}};
         VkSpecializationInfo constants{std::uint32_t(entries.size()),entries.data(),sizeof(specialization),specialization.data()};
         std::array<VkPipelineShaderStageCreateInfo,2> stages{};stages[0].sType=stages[1].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;stages[0].module=vertex;stages[1].module=fragment;stages[0].pName=stages[1].pName="main";stages[0].pSpecializationInfo=stages[1].pSpecializationInfo=&constants;
-        const std::array<VkVertexInputBindingDescription,4> bindings{{{0,sizeof(assets::Vertex),VK_VERTEX_INPUT_RATE_VERTEX},{1,8,VK_VERTEX_INPUT_RATE_VERTEX},{2,16,VK_VERTEX_INPUT_RATE_VERTEX},{3,0,VK_VERTEX_INPUT_RATE_VERTEX}}};
-        const std::array<VkVertexInputAttributeDescription,6> attributes{{{0,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(assets::Vertex,x)},{1,0,VK_FORMAT_R32G32_SFLOAT,offsetof(assets::Vertex,u)},{2,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(assets::Vertex,nx)},{3,1,VK_FORMAT_R32G32_SFLOAT,0},{4,2,VK_FORMAT_R32G32B32A32_SFLOAT,0},{5,3,VK_FORMAT_R32G32B32A32_SFLOAT,0}}};
-        VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};input.vertexBindingDescriptionCount=4;input.pVertexBindingDescriptions=bindings.data();input.vertexAttributeDescriptionCount=6;input.pVertexAttributeDescriptions=attributes.data();
+        // Binding 4/location 6 (scene raster only): previous-frame vertex position.
+        const std::array<VkVertexInputBindingDescription,5> bindings{{{0,sizeof(assets::Vertex),VK_VERTEX_INPUT_RATE_VERTEX},{1,8,VK_VERTEX_INPUT_RATE_VERTEX},{2,16,VK_VERTEX_INPUT_RATE_VERTEX},{3,0,VK_VERTEX_INPUT_RATE_VERTEX},{4,sizeof(assets::Vertex),VK_VERTEX_INPUT_RATE_VERTEX}}};
+        const std::array<VkVertexInputAttributeDescription,7> attributes{{{0,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(assets::Vertex,x)},{1,0,VK_FORMAT_R32G32_SFLOAT,offsetof(assets::Vertex,u)},{2,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(assets::Vertex,nx)},{3,1,VK_FORMAT_R32G32_SFLOAT,0},{4,2,VK_FORMAT_R32G32B32A32_SFLOAT,0},{5,3,VK_FORMAT_R32G32B32A32_SFLOAT,0},{6,4,VK_FORMAT_R32G32B32_SFLOAT,offsetof(assets::Vertex,x)}}};
+        VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};input.vertexBindingDescriptionCount=key.shadow?4:5;input.pVertexBindingDescriptions=bindings.data();input.vertexAttributeDescriptionCount=key.shadow?6:7;input.pVertexAttributeDescriptions=attributes.data();
         VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};assembly.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};viewport.viewportCount=viewport.scissorCount=1;
         VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};raster.polygonMode=VK_POLYGON_MODE_FILL;raster.cullMode=key.cull_mode==3?VK_CULL_MODE_BACK_BIT:key.cull_mode==2?VK_CULL_MODE_FRONT_BIT:VK_CULL_MODE_NONE;raster.frontFace=VK_FRONT_FACE_CLOCKWISE;raster.lineWidth=1;
         VkPipelineMultisampleStateCreateInfo sample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};sample.rasterizationSamples=key.shadow?VK_SAMPLE_COUNT_1_BIT:target->sample_count();
         VkPipelineDepthStencilStateCreateInfo depth_test{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};depth_test.depthTestEnable=key.depth_test;depth_test.depthWriteEnable=key.depth_write;depth_test.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;
-        std::array<VkPipelineColorBlendAttachmentState,5> blending{};
+        std::array<VkPipelineColorBlendAttachmentState,VulkanRasterTarget::color_attachments> blending{};
         for(auto& state:blending)state.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
-        if(!key.auxiliary)for(std::size_t i=1;i<blending.size();++i)blending[i].colorWriteMask=0;
+        for(std::size_t i=1;i<blending.size();++i)if(!(key.auxiliary&(1u<<(i-1))))blending[i].colorWriteMask=0;
+        // Blended surfaces keep the motion of the opaque surface behind them.
+        if(key.blend)blending[VulkanRasterTarget::color_attachments-1].colorWriteMask=0;
         const auto factor=[](BlendFactor value){switch(value){case BlendFactor::Zero:return VK_BLEND_FACTOR_ZERO;case BlendFactor::One:return VK_BLEND_FACTOR_ONE;case BlendFactor::SourceAlpha:return VK_BLEND_FACTOR_SRC_ALPHA;case BlendFactor::InverseSourceAlpha:return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;}return VK_BLEND_FACTOR_ONE;};
         if(key.blend){auto& state=blending[0];state.blendEnable=VK_TRUE;state.srcColorBlendFactor=state.srcAlphaBlendFactor=factor(key.source);state.dstColorBlendFactor=state.dstAlphaBlendFactor=factor(key.destination);state.colorBlendOp=state.alphaBlendOp=VK_BLEND_OP_ADD;}
-        VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};blend.attachmentCount=key.shadow?0:5;blend.pAttachments=blending.data();
+        VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};blend.attachmentCount=key.shadow?0:VulkanRasterTarget::color_attachments;blend.pAttachments=blending.data();
         const std::array<VkDynamicState,3> dynamic_states{VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR,VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE};VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};dynamic.dynamicStateCount=3;dynamic.pDynamicStates=dynamic_states.data();
         VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};info.stageCount=2;info.pStages=stages.data();info.pVertexInputState=&input;info.pInputAssemblyState=&assembly;info.pViewportState=&viewport;info.pRasterizationState=&raster;info.pMultisampleState=&sample;info.pDepthStencilState=&depth_test;info.pColorBlendState=&blend;info.pDynamicState=&dynamic;info.layout=raster_layout;info.renderPass=key.shadow?quality_passes->shadow_render_pass():target->render_pass();
         check(vkCreateGraphicsPipelines(device,pipeline_cache,1,&info,nullptr,&result),"create graphics pipeline");
@@ -800,14 +936,15 @@ void VulkanScene::Impl::create_swapchain() {
     resolved=resolve_quality();
     prepare_environments();
     prepare_filtering();
-    auto effective=resolved;
-    if(!supplemental_shadows_allowed()){effective.shadows=quality::ShadowQuality::Off;effective.shadow_cascades=effective.shadow_size=0;}
-    if(quality_passes)try{quality_passes->prepare(extent,effective);}catch(const std::exception& error){if(preparing_settings)throw;quality_passes.reset();this->capabilities.fxaa=this->capabilities.ssao=this->capabilities.bloom=this->capabilities.internal_hdr=false;this->capabilities.max_shadow_cascades=this->capabilities.max_shadow_size=0;diag.quality_fallback_reason=error.what();const auto previous=resolved;resolved=resolve_quality();resolved.texture_filtering=previous.texture_filtering;resolved.anisotropy=previous.anisotropy;resolved.fallbacks|=previous.fallbacks;}
+    auto effective=shadow_policy(resolved);
+    render_extent=scaled_extent();
+    if(quality_passes)try{quality_passes->prepare(render_extent,extent,effective);}catch(const std::exception& error){if(preparing_settings)throw;quality_passes.reset();this->capabilities.fxaa=this->capabilities.ssao=this->capabilities.bloom=this->capabilities.internal_hdr=this->capabilities.sharpen=this->capabilities.depth_of_field=this->capabilities.taa=this->capabilities.motion_blur=false;this->capabilities.max_shadow_cascades=this->capabilities.max_shadow_size=0;diag.quality_fallback_reason=error.what();const auto previous=resolved;resolved=resolve_quality();resolved.texture_filtering=previous.texture_filtering;resolved.anisotropy=previous.anisotropy;resolved.fallbacks|=previous.fallbacks;}
     if(resolved.internal_hdr&&(hdr_sample_mask&resolved.samples)==0){
         unsigned samples=resolved.samples;while(samples>1&&(hdr_sample_mask&samples)==0)samples/=2;resolved.samples=samples;resolved.fallbacks|=quality::SamplesUnavailable;
     }
     for(;;){
-        try{target->resize(extent,resolved.samples,resolved.internal_hdr?VK_FORMAT_R16G16B16A16_SFLOAT:VK_FORMAT_R8G8B8A8_UNORM);pipeline({false,false,true,true,BlendFactor::One,BlendFactor::Zero});break;}
+        render_extent=scaled_extent();
+        try{target->resize(render_extent,resolved.samples,resolved.internal_hdr?VK_FORMAT_R16G16B16A16_SFLOAT:VK_FORMAT_R8G8B8A8_UNORM,auxiliary_outputs());pipeline({false,false,true,true,BlendFactor::One,BlendFactor::Zero});break;}
         catch(const std::exception& error){
             diag.quality_fallback_reason=error.what();for(const auto& [key,value]:pipelines)vkDestroyPipeline(device,value,nullptr);pipelines.clear();
             if(preparing_settings)throw;
@@ -817,27 +954,27 @@ void VulkanScene::Impl::create_swapchain() {
         }
     }
     if(quality_passes){
-        effective=resolved;if(!supplemental_shadows_allowed()){effective.shadows=quality::ShadowQuality::Off;effective.shadow_cascades=effective.shadow_size=0;}
-        try{quality_passes->prepare(extent,effective);}
+        effective=shadow_policy(resolved);
+        try{quality_passes->prepare(render_extent,extent,effective);}
         catch(const std::exception& error){
             if(preparing_settings)throw;
-            quality_passes.reset();this->capabilities.fxaa=this->capabilities.ssao=this->capabilities.bloom=this->capabilities.internal_hdr=false;this->capabilities.max_shadow_cascades=this->capabilities.max_shadow_size=0;diag.quality_fallback_reason=error.what();
-            resolved.post_aa=quality::PostAA::Off;resolved.shadows=quality::ShadowQuality::Off;resolved.shadow_cascades=resolved.shadow_size=0;resolved.ssao=false;resolved.ssao_samples=0;resolved.bloom=false;resolved.bloom_strength=0;
-            if(resolved.internal_hdr){resolved.internal_hdr=false;resolved.fallbacks|=quality::HdrUnavailable;for(const auto& [key,value]:pipelines)vkDestroyPipeline(device,value,nullptr);pipelines.clear();target->resize(extent,resolved.samples,VK_FORMAT_R8G8B8A8_UNORM);pipeline({false,false,true,true,BlendFactor::One,BlendFactor::Zero});}
+            quality_passes.reset();this->capabilities.fxaa=this->capabilities.ssao=this->capabilities.bloom=this->capabilities.internal_hdr=this->capabilities.sharpen=this->capabilities.depth_of_field=this->capabilities.taa=this->capabilities.motion_blur=false;this->capabilities.max_shadow_cascades=this->capabilities.max_shadow_size=0;diag.quality_fallback_reason=error.what();
+            resolved.post_aa=quality::PostAA::Off;resolved.shadows=quality::ShadowQuality::Off;resolved.shadow_cascades=resolved.shadow_size=0;resolved.ssao=false;resolved.ssao_samples=0;resolved.bloom=false;resolved.bloom_strength=0;resolved.sharpen=0;resolved.depth_of_field=false;resolved.dof_radius=0;resolved.taa=resolved.motion_blur=false;resolved.render_scale=1;
+            if(resolved.internal_hdr){resolved.internal_hdr=false;resolved.fallbacks|=quality::HdrUnavailable;for(const auto& [key,value]:pipelines)vkDestroyPipeline(device,value,nullptr);pipelines.clear();render_extent=extent;target->resize(render_extent,resolved.samples,VK_FORMAT_R8G8B8A8_UNORM,auxiliary_outputs());pipeline({false,false,true,true,BlendFactor::One,BlendFactor::Zero});}
             resolved.fallbacks|=quality::resolve_graphics(settings,this->capabilities).fallbacks;
         }
     }
     create_passes();
     VkFramebufferCreateInfo framebuffer{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};framebuffer.renderPass=compose_pass;framebuffer.attachmentCount=1;framebuffer.width=extent.width;framebuffer.height=extent.height;framebuffer.layers=1;
     for(std::size_t i=0;i<swap_views.size();++i){framebuffer.pAttachments=&swap_views[i];check(vkCreateFramebuffer(device,&framebuffer,nullptr,&swap_framebuffers[i]),"create swapchain framebuffer");}
-    if(rays)try{rays->update_textures(ray_textures);rays->resize(extent,{target->color().view,target->position().view,target->normal().view,target->material_receiver().view,target->sun_direct().view});}catch(const std::exception& error){if(preparing_settings)throw;rays.reset();diag.rt_enabled=diag.rt_supported_effects=0;diag.rt_fallback_reason=std::string("Hardware ray-query resize failed; Original raster retained: ")+error.what();}
+    if(rays)try{rays->update_textures(ray_textures);rays->resize(render_extent,{target->color().view,target->position().view,target->normal().view,target->material_receiver().view,target->sun_direct().view,(auxiliary_outputs()&0x10)?target->velocity().view:VK_NULL_HANDLE},resolved.rt_resolution_scale);}catch(const std::exception& error){if(preparing_settings)throw;rays.reset();diag.rt_enabled=diag.rt_supported_effects=0;diag.rt_fallback_reason=std::string("Hardware ray-query resize failed; Original raster retained: ")+error.what();}
     this->capabilities.temporal_denoise=rays&&rays->temporal_denoise_available();this->capabilities.high_quality_denoise=rays&&rays->high_quality_denoise_available();
     const auto denoising=resolve_quality();resolved.denoising=denoising.denoising;resolved.denoise_passes=denoising.denoise_passes;
     resolved.fallbacks=(resolved.fallbacks&~std::uint32_t(quality::DenoisingUnavailable))|(denoising.fallbacks&quality::DenoisingUnavailable);
     diag.color_attachment_format=std::uint32_t(target->color().format);diag.depth_resolve_mode=std::uint32_t(target->depth_resolve_mode());
     ensure_composite();
     composite->set_auxiliary_descriptors({quality_buffer.handle,0,sizeof(quality::QualityUniforms)},shadow_image_info(),shadow_buffer_info(),{globals_buffer.handle,0,128},{lighting_buffer.handle,0,sizeof(SourceLightingUniforms)});
-    composite->resize(extent,target->depth().view,target->depth_format(),swap_format,compose_pass,target->color().format);
+    composite->resize(extent,target->depth().view,target->depth_format(),swap_format,compose_pass,target->color().format,render_extent);
     if(scene)for(const auto& entity:scene->instances){
         for(const bool effects_enabled:{false,true}){
             const auto draw=original_material_draw_state(entity.material_state,effects_enabled);
@@ -872,7 +1009,7 @@ void VulkanScene::Impl::ensure_composite() {
     context.shadow_depth=shadow_image_info();context.shadow_uniform=shadow_buffer_info();
     context.quality_matrices={globals_buffer.handle,0,128};context.lighting_uniform={lighting_buffer.handle,0,sizeof(SourceLightingUniforms)};
     composite=std::make_unique<SourceComposite>(context);
-    composite->resize(extent,target->depth().view,target->depth_format(),swap_format,compose_pass,target->color().format);
+    composite->resize(extent,target->depth().view,target->depth_format(),swap_format,compose_pass,target->color().format,render_extent);
     composite->set_postprocess(this,&Impl::postprocess);composite->set_timeline(&timeline);
 }
 
@@ -894,10 +1031,15 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
     if(recreate||!swapchain){wait_frame();if(recreate)create_swapchain();if(recreate||!swapchain)return false;}
     frame_quality=resolved;
     if(frame_quality.ssao&&!frame.camera.projection_known){frame_quality.ssao=false;frame_quality.ssao_samples=0;frame_quality.fallbacks|=quality::SsaoUnavailable;diag.quality_fallback_reason="SSAO requires a source-known native camera projection";}
-    if(quality_passes&&prepared_ssao!=frame_quality.ssao){wait_frame();auto effective=frame_quality;if(!supplemental_shadows_allowed()){effective.shadows=quality::ShadowQuality::Off;effective.shadow_cascades=effective.shadow_size=0;}quality_passes->prepare(extent,effective);prepared_ssao=frame_quality.ssao;}
+    if(quality_passes&&prepared_ssao!=frame_quality.ssao){wait_frame();const auto effective=shadow_policy(frame_quality);quality_passes->prepare(render_extent,extent,effective);prepared_ssao=frame_quality.ssao;}
     const auto material_count=std::max(frame.instances.size(),scene->instances.size())+(scene->sky?scene->sky->faces.size():0);
     if(material_count>material_bindings.size())wait_frame();
     ensure_materials(material_count);prepare_materials(frame);
+    {
+        const auto instances=std::max(frame.instances.size(),scene->instances.size());
+        const auto faces=scene->sky?scene->sky->faces.size():0;
+        if(instances!=temporal_instances||instances+faces>temporal_slots){wait_frame();ensure_temporal(instances,faces);}
+    }
     // The main raster pass only binds and draws: record it into the idle secondary command
     // buffer (the other one may belong to the frame still on the GPU) before waiting.
     // A frame that rewrites descriptor sets records after apply_materials instead.
@@ -906,13 +1048,14 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
     const bool prerecorded=pending_descriptor_writes.empty();
     if(prerecorded)record_geometry_commands();
     wait_frame();
-    update_globals(frame);apply_materials();
+    update_globals(frame);apply_materials();update_temporal(frame);
     if(!prerecorded)record_geometry_commands();
     if(rays){
         if(environments.empty())rays->update_environment({});
         else {const auto& environment=environments.begin()->second;rays->update_environment({environment.irradiance.view,environment.prefiltered.view,environment.sampler,float(environment.prefiltered.levels-1)});}
     }
     ensure_composite();
+    composite->set_effect_style(resolved.particle_softness,resolved.internal_hdr?resolved.particle_glow_gain:1.f);
     composite->prepare(frame);
     if(!capture.empty()&&!can_capture)throw std::runtime_error("Surface does not support framebuffer capture");
     if(!capture.empty()&&!capture_buffer.handle)capture_buffer=buffer(VkDeviceSize(extent.width)*extent.height*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -929,6 +1072,26 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
     if(timestamp_pool){vkCmdResetQueryPool(command,timestamp_pool,0,3);vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,timestamp_pool,0);}
     timeline.begin(command);
     std::uint64_t uploaded_copies=0,uploaded_bytes=0;
+    {
+        // Posed meshes keep last presented frame's vertices for motion vectors: copy the
+        // still-current pose aside before it is overwritten, and resynchronize the
+        // frame after a change so an unchanged pose reports no motion.
+        const bool velocity=frame_quality.taa||frame_quality.motion_blur;bool copied=false;
+        for(std::size_t i=0;i<meshes.size();++i){
+            auto& mesh=meshes[i];
+            if(!mesh.owns_vertices||!mesh.previous_vertices.handle)continue;
+            const bool changed=mesh.pose_revision!=frame.scene.meshes[i].pose_revision;
+            if(!velocity){mesh.previous_stale=true;continue;}
+            if(!changed&&!mesh.previous_stale)continue;
+            const VkBufferCopy copy{0,0,VkDeviceSize(mesh.vertex_count)*sizeof(assets::Vertex)};
+            vkCmdCopyBuffer(command,mesh.vertices.handle,mesh.previous_vertices.handle,1,&copy);
+            mesh.previous_stale=changed;copied=true;++uploaded_copies;uploaded_bytes+=copy.size;
+        }
+        if(copied){
+            VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};barrier.srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+            vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,0,1,&barrier,0,nullptr,0,nullptr);
+        }
+    }
     for(std::size_t i=0;i<meshes.size();++i) {
         auto& mesh=meshes[i];const auto& source=frame.scene.meshes[i];
         if(mesh.pose_revision==source.pose_revision)continue;
@@ -963,12 +1126,14 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
     timeline.mark(command,"uploads");
     if(timestamp_pool)vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timestamp_pool,2);
     if(quality_passes&&supplemental_shadows_allowed())quality_passes->record_shadows(command,frame,lighting,this,&Impl::shadow_draw);
-    std::array<VkClearValue,6> clear{};clear[0].color=frame.overlay&&!frame.overlay->draw_world?VkClearColorValue{{0,0,0,1}}:VkClearColorValue{{0.025f,0.03f,0.045f,1}};clear[5].depthStencil={1,0};
-    VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};pass.renderPass=target->render_pass();pass.framebuffer=target->framebuffer();pass.renderArea={{0,0},extent};pass.clearValueCount=6;pass.pClearValues=clear.data();vkCmdBeginRenderPass(command,&pass,VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
+    std::array<VkClearValue,VulkanRasterTarget::color_attachments+1> clear{};clear[0].color=frame.overlay&&!frame.overlay->draw_world?VkClearColorValue{{0,0,0,1}}:VkClearColorValue{{0.025f,0.03f,0.045f,1}};clear[VulkanRasterTarget::color_attachments].depthStencil={1,0};
+    VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};pass.renderPass=target->render_pass();pass.framebuffer=target->framebuffer();pass.renderArea={{0,0},render_extent};pass.clearValueCount=std::uint32_t(clear.size());pass.pClearValues=clear.data();vkCmdBeginRenderPass(command,&pass,VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
     vkCmdExecuteCommands(command,1,&geometry_commands[geometry_index]);vkCmdEndRenderPass(command);
     timeline.mark(command,"raster");
-    const bool high_quality=resolved.effective_preset==quality::Preset::Ultra&&rays&&diag.rt_requested==7u;
-    const auto output=rays?rays->record(frame,command,frame.camera.view_position,resolved.denoising,high_quality,resolved.internal_hdr):RayTracingOutput{};
+    // Automatic budget: the Ultra preset with all three effects traces 2/4/2 (8 rays), otherwise one ray per effect.
+    const unsigned ray_budget=resolved.rt_ray_budget?resolved.rt_ray_budget:resolved.requested_preset==quality::Preset::Ultra&&diag.rt_requested==7u?8u:0u;
+    if(rays)rays->set_motion_vectors((auxiliary_outputs()&0x10)!=0);
+    const auto output=rays?rays->record(frame,command,frame.camera.view_position,resolved.denoising,ray_budget,resolved.internal_hdr):RayTracingOutput{};
     diag.rt_enabled=output.effects;if(rays){diag.rt_supported_effects=rays->available_effects();diag.rt_fallback_reason=rays->fallback_reason();}
     diag.rt_high_quality=output.effects&&rays->high_quality();diag.rt_rays_per_valid_pixel=output.effects?rays->ray_budget_per_valid_pixel():0;diag.rt_denoise_radius=output.effects?rays->spatial_radius():0;
     diag.rt_denoising=output.effects?rays->denoising_mode():quality::Denoising::Off;diag.rt_denoise_passes=output.effects?rays->denoise_passes():0;
@@ -1027,15 +1192,17 @@ void VulkanScene::Impl::cleanup() noexcept {
     if(device) {
         quality_passes.reset();target.reset();
         for(auto& [index,environment]:environments){destroy(environment.irradiance);destroy(environment.prefiltered);}environments.clear();
-        for(auto& mesh:meshes){if(mesh.owns_vertices)destroy(mesh.vertices);if(mesh.owns_uv1)destroy(mesh.uv1);if(mesh.owns_uv2)destroy(mesh.uv2);destroy(mesh.indices);destroy(mesh.pose_staging);destroy(mesh.tangent_staging);}
+        for(auto& mesh:meshes){if(mesh.owns_vertices){destroy(mesh.vertices);destroy(mesh.previous_vertices);}if(mesh.owns_uv1)destroy(mesh.uv1);if(mesh.owns_uv2)destroy(mesh.uv2);destroy(mesh.indices);destroy(mesh.pose_staging);destroy(mesh.tangent_staging);}
         for(auto& texture:filtering_images)destroy(texture);
-        for(auto& texture:textures)destroy(texture);destroy(neutral);destroy(neutral_cube);destroy(neutral_shadow);destroy(globals_buffer);destroy(sky_globals_buffer);destroy(material_buffer);destroy(quality_buffer);destroy(lighting_buffer);destroy(neutral_shadow_buffer);destroy(zero_attribute);
+        for(auto& texture:textures)destroy(texture);destroy(neutral);destroy(neutral_cube);destroy(null_stage);destroy(null_stage_cube);destroy(neutral_shadow);destroy(globals_buffer);destroy(sky_globals_buffer);destroy(material_buffer);destroy(quality_buffer);destroy(lighting_buffer);destroy(neutral_shadow_buffer);destroy(zero_attribute);
         if(raster_layout)vkDestroyPipelineLayout(device,raster_layout,nullptr);
+        destroy(temporal_buffer);destroy(previous_models_buffer);
+        if(temporal_pool)vkDestroyDescriptorPool(device,temporal_pool,nullptr);if(temporal_set_layout)vkDestroyDescriptorSetLayout(device,temporal_set_layout,nullptr);
         if(descriptor_pool)vkDestroyDescriptorPool(device,descriptor_pool,nullptr);if(raster_set_layout)vkDestroyDescriptorSetLayout(device,raster_set_layout,nullptr);
         for(const auto& [key,value]:samplers)vkDestroySampler(device,value,nullptr);samplers.clear();sampler_front={};
         save_pipeline_cache();
         timeline.destroy();if(timestamp_pool)vkDestroyQueryPool(device,timestamp_pool,nullptr);if(pipeline_cache)vkDestroyPipelineCache(device,pipeline_cache,nullptr);
-        if(sampler)vkDestroySampler(device,sampler,nullptr);if(fence)vkDestroyFence(device,fence,nullptr);if(acquired)vkDestroySemaphore(device,acquired,nullptr);if(command_pool)vkDestroyCommandPool(device,command_pool,nullptr);if(vkDestroyDevice)vkDestroyDevice(device,nullptr);device={};
+        if(sampler)vkDestroySampler(device,sampler,nullptr);if(fence)vkDestroyFence(device,fence,nullptr);if(acquired)vkDestroySemaphore(device,acquired,nullptr);if(command_pool)vkDestroyCommandPool(device,command_pool,nullptr);destroy_arenas();if(vkDestroyDevice)vkDestroyDevice(device,nullptr);device={};
     }
     if(surface&&vkDestroySurfaceKHR)vkDestroySurfaceKHR(instance,surface,nullptr);
     if(messenger&&vkDestroyDebugUtilsMessengerEXT)vkDestroyDebugUtilsMessengerEXT(instance,messenger,nullptr);
@@ -1081,15 +1248,20 @@ void VulkanScene::Impl::update_globals(const FrameSnapshot& frame) {
         globals.fog_params={source.fog_start,source.fog_end,float(source.fog_enabled),float(source.view_inputs_known)};globals.world_to_view=source.world_to_view;
     }
     if(frame.bloom){const auto& bloom=*frame.bloom;globals.bloom_params={bloom.threshold,bloom.blur_width,bloom.highlight,bloom.scene};globals.bloom_extra={bloom.glow,float(bloom.enabled),float(bloom.width),float(bloom.height)};}
-    globals.render_options={frame.gamma?1.0f:0.0f,float(resolved.pbr),rays&&(rays->enabled_effects()&2u)?1.0f:0.0f,0};
+    // w: Enhanced material option bits (1 Fresnel reflections, 2 specular AA); both resolve off without PBR.
+    globals.render_options={frame.gamma?1.0f:0.0f,float(resolved.pbr),rays&&(rays->enabled_effects()&2u)?1.0f:0.0f,
+        float((resolved.fresnel_reflections?1u:0u)|(resolved.specular_aa?2u:0u))};
     std::memcpy(globals_buffer.mapped,&globals,sizeof(globals));
     if(scene->sky&&frame.sky){
         auto sky_globals=globals;sky_globals.view_projection=frame.sky->camera.view_projection;
         std::memcpy(sky_globals_buffer.mapped,&sky_globals,sizeof(sky_globals));
     }
     auto effective=frame_quality;
-    if(authored_source_shadows(frame.scene)||((diag.rt_requested&2u)!=0&&rays&&(rays->enabled_effects()&2u)!=0)){effective.shadows=quality::ShadowQuality::Off;effective.shadow_cascades=effective.shadow_size=0;}
-    const auto uniforms=quality::quality_uniforms(effective,extent.width,extent.height);std::memcpy(quality_buffer.mapped,&uniforms,sizeof(uniforms));
+    if(vehicle_shadows_active())effective=shadow_policy(effective);
+    else if(authored_source_shadows(frame.scene)||((diag.rt_requested&2u)!=0&&rays&&(rays->enabled_effects()&2u)!=0)){effective.shadows=quality::ShadowQuality::Off;effective.shadow_cascades=effective.shadow_size=0;}
+    auto uniforms=quality::quality_uniforms(effective,extent.width,extent.height);
+    quality::apply_environment_uniforms(uniforms,effective,frame.scene.sky?frame.scene.sky->colours:quality::SkyColours{},rays&&(rays->enabled_effects()&1u));
+    std::memcpy(quality_buffer.mapped,&uniforms,sizeof(uniforms));
 }
 
 void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
@@ -1223,6 +1395,9 @@ void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
         bool complete=material_has_required_textures(source,effects_enabled)&&(!effects_enabled||source.complete);
         const auto bind_image=[&](unsigned slot,std::optional<std::uint32_t> index,const SamplerState& sampling,bool cube=false){
             const Image* image_ptr=cube?&neutral_cube:&neutral;
+            if(!index&&effects_enabled&&(slot>=4?slot<=8&&material_skin_null_bound(source,slot==8?0u:slot-4)
+                                                  :material_entity_skin_null_bound(source,slot)))
+                image_ptr=cube?&null_stage_cube:&null_stage;
             if(index){
                 if(*index>=textures.size())throw std::runtime_error("Source material texture index out of range");
                 const auto& texture=textures[*index];if(!texture.handle)throw std::runtime_error("Source material changed immutable texture references");
@@ -1238,7 +1413,8 @@ void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
         };
         const bool terrain=draw.technique>=MaterialTechnique::Terrain4A&&draw.technique<=MaterialTechnique::Terrain5C;
         for(unsigned slot=0;slot<4;++slot){
-            const auto entity_index=slot==0?(sky?std::optional<std::uint32_t>{face->texture_index}:source.entity_skins[0]?source.entity_skins[0]:entity->texture_index):source.entity_skins[slot];
+            const auto entity_skin1=effects_enabled?material_texture(source,TextureRole::Color):source.entity_skins[0];
+            const auto entity_index=slot==0?(sky?std::optional<std::uint32_t>{face->texture_index}:entity_skin1?entity_skin1:entity->texture_index):source.entity_skins[slot];
             bind_image(slot,effects_enabled||slot==0?entity_index:std::nullopt,(!effects_enabled||(terrain&&slot==0))?draw.passes[0].sampler:source.entity_samplers[slot]);
             bind_image(slot+4,effects_enabled?source.material_skins[slot]:std::nullopt,terrain&&slot+1<draw.passes.size()?draw.passes[slot+1].sampler:source.material_samplers[slot]);
         }
@@ -1282,7 +1458,8 @@ void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
             pbr_known=known||material.modern[3]==2;
         }
         const auto& base_raster=binding.raster[0];
-        const auto caster=entity&&supplemental_shadows_allowed()?raster_shadow_caster(*entity,draw.technique,base_raster,alpha):std::optional<bool>{false};
+        const auto caster=entity&&supplemental_shadows_allowed()&&(!vehicle_shadows_active()||vehicle_shadow_instance(*entity))
+            ?raster_shadow_caster(*entity,draw.technique,base_raster,alpha):std::optional<bool>{false};
         binding.shadow_caster=caster.value_or(false);
         if(!caster&&frame_quality.shadow_cascades&&supplemental_shadows_allowed()){++diag.incomplete_shadow_casters;diag.quality_fallback_reason=caster_reason;frame_quality.fallbacks|=quality::ShadowsUnavailable;memo.caster_missing=true;}
         if(!material_requires_tangent(draw.technique))complete=complete&&source_light.status[0]!=0;
@@ -1332,7 +1509,9 @@ void VulkanScene::Impl::record_geometry_commands() {
     VkCommandBufferInheritanceInfo inheritance{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};inheritance.renderPass=target->render_pass();inheritance.subpass=0;inheritance.framebuffer=target->framebuffer();
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT|VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;begin.pInheritanceInfo=&inheritance;
     check(vkBeginCommandBuffer(cmd,&begin),"begin geometry command");
-    const VkViewport viewport{0,0,float(extent.width),float(extent.height),0,1};const VkRect2D scissor{{0,0},extent};vkCmdSetViewport(cmd,0,1,&viewport);vkCmdSetScissor(cmd,0,1,&scissor);
+    const VkViewport viewport{0,0,float(render_extent.width),float(render_extent.height),0,1};const VkRect2D scissor{{0,0},render_extent};vkCmdSetViewport(cmd,0,1,&viewport);vkCmdSetScissor(cmd,0,1,&scissor);
+    // Set 1 (motion vectors/jitter) stays bound while each draw rebinds set 0.
+    vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,raster_layout,1,1,&temporal_set,0,nullptr);
     record_geometry(cmd,false);
     check(vkEndCommandBuffer(cmd),"end geometry command");
 }
@@ -1367,15 +1546,17 @@ void VulkanScene::Impl::record_sky(VkCommandBuffer cmd) {
         const auto& mesh=meshes[face.mesh_index];
         const auto& binding=material_bindings[scene->instances.size()+i];
         const auto& raster=binding.raster[0];
-        const std::array<VkBuffer,4> buffers{mesh.vertices.handle,mesh.uv1.handle?mesh.uv1.handle:zero_attribute.handle,mesh.uv2.handle?mesh.uv2.handle:zero_attribute.handle,zero_attribute.handle};
-        const std::array<VkDeviceSize,4> offsets{},strides{sizeof(assets::Vertex),mesh.uv1.handle?8u:0u,mesh.uv2.handle?16u:0u,0};
-        vkCmdBindVertexBuffers2(cmd,0,4,buffers.data(),offsets.data(),nullptr,strides.data());vkCmdBindIndexBuffer(cmd,mesh.indices.handle,0,VK_INDEX_TYPE_UINT32);
+        const std::array<VkBuffer,5> buffers{mesh.vertices.handle,mesh.uv1.handle?mesh.uv1.handle:zero_attribute.handle,mesh.uv2.handle?mesh.uv2.handle:zero_attribute.handle,zero_attribute.handle,mesh.previous_vertices.handle?mesh.previous_vertices.handle:mesh.vertices.handle};
+        const std::array<VkDeviceSize,5> offsets{},strides{sizeof(assets::Vertex),mesh.uv1.handle?8u:0u,mesh.uv2.handle?16u:0u,0,sizeof(assets::Vertex)};
+        vkCmdBindVertexBuffers2(cmd,0,5,buffers.data(),offsets.data(),nullptr,strides.data());vkCmdBindIndexBuffer(cmd,mesh.indices.handle,0,VK_INDEX_TYPE_UINT32);
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,raster_layout,0,1,&binding.set,0,nullptr);
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline({false,raster.blend,true,false,raster.source_blend,raster.destination_blend,1,true,auxiliary_outputs()}));
         VulkanDraw push{};push.model=active_frame->sky->model_to_world[i];
         push.config[1]=raster.color_key?2u:raster.alpha_comparison==AlphaComparison::GreaterEqual?1u:0u;
         push.params={1,1,raster.blend?face.material_state.entity_alpha:1,raster.alpha_reference};
-        vkCmdPushConstants(cmd,raster_layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(push),&push);vkCmdDrawIndexed(cmd,mesh.count,1,0,0,0);
+        // firstInstance selects the face's previous-model slot (raster_temporal.vert).
+        const std::uint32_t slot=temporal_instances+i<temporal_slots?std::uint32_t(temporal_instances+i+1):0u;
+        vkCmdPushConstants(cmd,raster_layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(push),&push);vkCmdDrawIndexed(cmd,mesh.count,1,0,0,slot);
         ++diag.draw_calls;++diag.material_draw_calls;
         if(!binding.value.config[2])++diag.incomplete_material_draw_calls;
     }
@@ -1388,7 +1569,7 @@ void VulkanScene::Impl::record_geometry(VkCommandBuffer cmd,bool shadow,unsigned
     // Bound vertex/index buffers and pipeline persist across draws in this command
     // buffer (strides are dynamic state); rebinding identical objects draws nothing new.
     const Mesh* bound_mesh=nullptr;VkPipeline bound_pipeline=VK_NULL_HANDLE;
-    PipelineKey looked_up_key{};VkPipeline looked_up=VK_NULL_HANDLE;const bool auxiliary=shadow||auxiliary_outputs();
+    PipelineKey looked_up_key{};VkPipeline looked_up=VK_NULL_HANDLE;const std::uint8_t auxiliary=shadow?std::uint8_t(0xf):auxiliary_outputs();
     for(std::size_t k=0;k<=draw_order.size();++k){
         if(!shadow&&k==opaque){record_sky(cmd);bound_mesh=nullptr;bound_pipeline=VK_NULL_HANDLE;}
         if(k==draw_order.size())break;
@@ -1398,9 +1579,10 @@ void VulkanScene::Impl::record_geometry(VkCommandBuffer cmd,bool shadow,unsigned
         const auto& source=entity.material_state;const auto& material=material_bindings[i];
         if(shadow&&!material.shadow_caster)continue;
         if(&mesh!=bound_mesh){
-            const std::array<VkBuffer,4> buffers{mesh.vertices.handle,mesh.uv1.handle?mesh.uv1.handle:zero_attribute.handle,mesh.uv2.handle?mesh.uv2.handle:zero_attribute.handle,zero_attribute.handle};
-            const std::array<VkDeviceSize,4> offsets{},strides{sizeof(assets::Vertex),mesh.uv1.handle?8u:0u,mesh.uv2.handle?16u:0u,0};
-            vkCmdBindVertexBuffers2(cmd,0,4,buffers.data(),offsets.data(),nullptr,strides.data());vkCmdBindIndexBuffer(cmd,mesh.indices.handle,0,VK_INDEX_TYPE_UINT32);
+            // Binding 4: last frame's pose (posed meshes) or the same vertices (rigid).
+            const std::array<VkBuffer,5> buffers{mesh.vertices.handle,mesh.uv1.handle?mesh.uv1.handle:zero_attribute.handle,mesh.uv2.handle?mesh.uv2.handle:zero_attribute.handle,zero_attribute.handle,mesh.previous_vertices.handle?mesh.previous_vertices.handle:mesh.vertices.handle};
+            const std::array<VkDeviceSize,5> offsets{},strides{sizeof(assets::Vertex),mesh.uv1.handle?8u:0u,mesh.uv2.handle?16u:0u,0,sizeof(assets::Vertex)};
+            vkCmdBindVertexBuffers2(cmd,0,5,buffers.data(),offsets.data(),nullptr,strides.data());vkCmdBindIndexBuffer(cmd,mesh.indices.handle,0,VK_INDEX_TYPE_UINT32);
             bound_mesh=&mesh;
         }
         const auto descriptor=shadow?material.shadow_set:material.set;
@@ -1415,7 +1597,9 @@ void VulkanScene::Impl::record_geometry(VkCommandBuffer cmd,bool shadow,unsigned
             VulkanDraw push{};push.model=entity.model_to_world;push.diffuse=entity.diffuse;push.config[0]=p;push.config[3]=cascade;
             push.config[1]=raster.color_key?2u:raster.alpha_comparison==AlphaComparison::GreaterEqual?1u:0u;
             push.params={pass.uv_scale[0],pass.uv_scale[1],raster.blend?source.entity_alpha:1,raster.alpha_reference};
-            vkCmdPushConstants(cmd,raster_layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(push),&push);vkCmdDrawIndexed(cmd,mesh.count,1,0,0,0);
+            // Scene draws pick their previous-model slot through firstInstance; shadows ignore it.
+            const std::uint32_t slot=!shadow&&i<temporal_instances?std::uint32_t(i+1):0u;
+            vkCmdPushConstants(cmd,raster_layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(push),&push);vkCmdDrawIndexed(cmd,mesh.count,1,0,0,slot);
             if(shadow){++diag.shadow_draw_calls;continue;}
             ++diag.draw_calls;++diag.material_draw_calls;if(!material.value.config[2])++diag.incomplete_material_draw_calls;
             if(resolved.pbr&&material.value.config[2]&&material.value.extra[2]>0)++diag.pbr_draw_calls;
@@ -1432,13 +1616,14 @@ void VulkanScene::Impl::shadow_draw(void* user,VkCommandBuffer cmd,unsigned casc
 SourceComposite::Output VulkanScene::Impl::postprocess(void* user,const FrameSnapshot& frame,VkCommandBuffer cmd,VkImageView color,VkImageView,VkImageView normal) {
     auto& self=*static_cast<Impl*>(user);
     if(!self.quality_passes)return {color,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,0};
-    if(self.target->sampled_depth_supported()&&self.frame_quality.ssao){
+    if(self.target->sampled_depth_supported()&&(self.frame_quality.ssao||self.frame_quality.depth_of_field||self.frame_quality.taa)){
         VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};barrier.image=self.target->depth().handle;barrier.subresourceRange={VK_IMAGE_ASPECT_DEPTH_BIT,0,1,0,1};
         barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;barrier.oldLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;barrier.newLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
         barrier.srcAccessMask=VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
     }
-    const auto output=self.quality_passes->record_post(cmd,color,self.target->depth().view,normal,frame.camera,self.globals,self.resolved.internal_hdr);
+    const TemporalInput temporal{self.target->velocity().view,self.jitter_uv,self.temporal_reset};
+    const auto output=self.quality_passes->record_post(cmd,color,self.target->depth().view,normal,frame.camera,self.globals,self.resolved.internal_hdr,temporal);
     return {output.view,output.layout,output.post_passes};
 }
 
@@ -1547,6 +1732,9 @@ void VulkanScene::Impl::refresh_capabilities() {
     }
     if(!(capabilities.sample_count_mask&1u))throw std::runtime_error("Vulkan Original raster target/pipeline unavailable");
     capabilities.ssao=capabilities.ssao&&target->sampled_depth_supported();
+    capabilities.depth_of_field=capabilities.depth_of_field&&target->sampled_depth_supported();
+    // TAA reads resolved depth for its nearest-surface motion lookup.
+    capabilities.taa=capabilities.taa&&target->sampled_depth_supported();
     if(post_hdr&&target->hdr_supported()){
         hdr_sample_mask=0;const auto hdr_mask=target->supported_sample_mask(VK_FORMAT_R16G16B16A16_SFLOAT);
         for(unsigned samples:{1u,2u,4u,8u})if(hdr_mask&samples){
@@ -1614,6 +1802,7 @@ std::string VulkanScene::diagnostics_json() const {
     const auto shadow_stats=impl_->quality_passes?impl_->quality_passes->diagnostics():QualityDiagnostics{};
     const bool authored_shadows=impl_->scene&&authored_source_shadows(*impl_->scene);
     const bool supplemental_shadows=!authored_shadows&&impl_->supplemental_shadows_allowed()&&shadow_stats.shadow_cascades!=0;
+    const bool vehicle_shadows=authored_shadows&&impl_->vehicle_shadows_active()&&shadow_stats.shadow_cascades!=0;
     out<<"{\"backend\":\"vulkan\",\"device_name\":"<<quoted(d.device_name)
        <<",\"driver_name\":"<<quoted(d.driver_name)<<",\"driver_info\":"<<quoted(d.driver_info)
        <<",\"vendor_id\":"<<d.vendor_id<<",\"device_id\":"<<d.device_id<<",\"api_version\":"<<d.api_version
@@ -1636,7 +1825,8 @@ std::string VulkanScene::diagnostics_json() const {
        <<",\"source_particle_anisotropy_raw\":"<<d.source_particle_anisotropy_raw<<",\"source_particle_anisotropy_dword\":"<<d.source_particle_anisotropy_dword<<",\"source_particle_sampler_anisotropy\":"<<d.source_particle_sampler_anisotropy<<",\"source_particle_sampler_anisotropic\":"<<(d.source_particle_sampler_anisotropic?"true":"false")<<",\"source_effect_sampler_unresolved\":"<<(d.source_effect_sampler_unresolved?"true":"false")
        <<",\"shadow_draw_calls\":"<<d.shadow_draw_calls<<",\"post_passes\":"<<d.post_passes
        <<",\"active_shadows\":{\"mode\":"<<quoted(authored_shadows?"authored":supplemental_shadows?"supplemental":"off")
-       <<",\"cascades\":"<<(supplemental_shadows?shadow_stats.shadow_cascades:0u)<<",\"size\":"<<(supplemental_shadows?shadow_stats.shadow_size:0u)<<'}'
+       <<",\"cascades\":"<<(supplemental_shadows?shadow_stats.shadow_cascades:0u)<<",\"size\":"<<(supplemental_shadows?shadow_stats.shadow_size:0u)
+       <<",\"vehicle\":"<<(vehicle_shadows?"true":"false")<<",\"vehicle_size\":"<<(vehicle_shadows?shadow_stats.shadow_size:0u)<<'}'
        <<",\"source_bloom_passes\":"<<d.source_bloom_passes<<",\"gamma_passes\":"<<d.gamma_passes
        <<",\"msaa_resolves\":"<<d.msaa_resolves<<",\"color_attachment_format\":"<<d.color_attachment_format
        <<",\"generated_mip_images\":"<<d.generated_mip_images<<",\"generated_mip_levels\":"<<d.generated_mip_levels

@@ -86,5 +86,6 @@ public:
     std::vector<Quad>& quads;
     int layer{10};
     std::uint32_t source_order{};
+    std::int8_t anchor{}; // Copied to every emitted Quad; see Quad::anchor.
 };
 } // namespace c4::ui

@@ -363,7 +363,10 @@ public:
                     bind_quads();
                     quads_bound = true;
                 }
-                draw_quad(frame.quads[quad_index++], viewport, drawable_width, drawable_height);
+                const auto& quad = frame.quads[quad_index++];
+                auto placed = viewport;
+                placed.x += viewport.anchor_shift(quad.anchor, frame.anchor_edges);
+                draw_quad(quad, placed, drawable_width, drawable_height);
                 continue;
             }
             const auto& mesh = frame.meshes[mesh_index++];
@@ -379,7 +382,9 @@ public:
                 // The source private view clears its fitted authored rectangle,
                 // preserving both scene color and letterbox depth/stencil.
                 glPushAttrib(GL_SCISSOR_BIT);
-                glEnable(GL_SCISSOR_TEST);
+                // Edge-anchored HUD meshes leave the fitted rectangle: clear the whole window.
+                if (frame.anchor_edges) glDisable(GL_SCISSOR_TEST);
+                else glEnable(GL_SCISSOR_TEST);
                 const GLint left = static_cast<GLint>(std::floor(viewport.x));
                 const GLint bottom = static_cast<GLint>(
                     std::floor(drawable_height - viewport.y - viewport.height));
@@ -392,8 +397,10 @@ public:
                 private_layer_cleared = true;
             }
             image_texture(mesh.image_index, mesh.filtered);
+            auto placed = viewport;
+            placed.x += viewport.anchor_shift(mesh.anchor, frame.anchor_edges);
             mesh_renderer_.draw(mesh, frame.images, frame.gpu_images, image_textures_,
-                                viewport, drawable_width, drawable_height);
+                                placed, drawable_width, drawable_height);
             quads_bound = false;
         }
     }

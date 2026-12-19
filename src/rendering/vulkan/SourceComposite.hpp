@@ -67,9 +67,11 @@ public:
     // After the fence, before destroying borrowed swap/depth attachments. Keeps
     // immutable textures, video staging, HUD poses and effect geometry cached.
     void release_extent() noexcept;
+    // scene_extent: the raster size the scene copy and particles are drawn at (smaller
+    // than extent when TAA upsamples); empty means extent.
     void resize(VkExtent2D extent, VkImageView world_depth_view, VkFormat depth_format,
                 VkFormat swap_format, VkRenderPass swap_render_pass,
-                VkFormat composed_format = VK_FORMAT_R8G8B8A8_UNORM);
+                VkFormat composed_format = VK_FORMAT_R8G8B8A8_UNORM, VkExtent2D scene_extent = {});
     // Success owns all transfer bytes; failure submits nothing and commits no GPU
     // revisions. A later prepare retries discarded/unsubmitted uploads.
     void prepare(const FrameSnapshot& frame);
@@ -84,6 +86,10 @@ public:
                 VkImageView world_normal_view);
     void set_postprocess(void* user, Postprocess postprocess) noexcept;
     void set_timeline(GpuTimeline* timeline) noexcept;
+    // Enhanced particle presentation, set before prepare(). softness: world units over
+    // which sprites fade into nearer scene depth (0 off); glow_gain scales bright sprites
+    // in internal HDR (1 off). Defaults keep the original effect draw.
+    void set_effect_style(float softness, float glow_gain) noexcept;
     // Refresh borrowed quality/shadow resources after their fenced resize. Updates
     // cached image descriptors as well as subsequently recorded fullscreen passes.
     void set_auxiliary_descriptors(VkDescriptorBufferInfo quality_uniform,

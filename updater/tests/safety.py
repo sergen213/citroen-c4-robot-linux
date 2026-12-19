@@ -27,6 +27,9 @@ def main():
         run('openssl', 'pkey', '-in', str(key), '-pubout', '-out', str(public))
         root = base / 'installed'
         config = base / 'config.json'
+        # Activation moves the game's runtime.conf between schema snapshots: never touch the real one.
+        environment = dict(os.environ, XDG_CONFIG_HOME=str(base / 'xdg'), HOME=str(base / 'home'))
+        conf = base / 'xdg/citroen-c4-robot/runtime.conf'
         config.write_text(json.dumps(dict(repository='offline/fixture', trusted_key=str(public), install_root=str(root), channel='stable')))
         payload = {f'bin/{name}': b'not executed: test payload\n' for name in ('citroen-c4-robot', 'c4-launcher', 'c4-updater')}
         runtime_payload = {
@@ -109,7 +112,7 @@ def main():
             command = [updater, '--config', str(config), action]
             if directory:
                 command += ['--release-dir', str(directory)]
-            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
             answer = json.loads(result.stdout)
             assert (result.returncode == 0) == success, (command, result.returncode, answer, result.stderr)
             if events is not None:
@@ -266,6 +269,43 @@ def main():
             assert root.joinpath('current').readlink() == Path('versions/3.0.0')
         config.write_text(json.dumps(dict(repository='', trusted_key='', install_root=str(root), channel='stable')))
         invoke('--check', first, success=False)
+
+        # runtime.conf across 0.1.5 <-> 0.1.4 (0.1.4 reads only version 1 files and refuses everything else).
+        config.write_text(json.dumps(dict(repository='offline/fixture', trusted_key=str(public),
+                                          install_root=str(base / 'legacy-installed'), channel='stable')))
+        snapshot = lambda schema: conf.with_name(f'runtime.conf.v{schema}.bak')
+        older, edited = b'version 1\nwidth 1024\nheight 768\n', b'version 1\nwidth 800\nheight 600\n'
+        newer = b'version 2\ngame_dir ""\nrenderer "opengl"\nwidth 1024\nheight 768\nmusic_volume 40\n'
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        conf.write_bytes(older)
+        assert invoke('--install', release('0.1.4'))['runtime_conf'] == dict(action='unchanged', legacy_reader=True, path=str(conf))
+        assert invoke('--install', release('0.1.5'))['runtime_conf'] == dict(action='unchanged', legacy_reader=False, path=str(conf))
+        assert conf.read_bytes() == older
+        # What 0.1.5's first save leaves (settings_test proves save_settings does this).
+        snapshot(1).write_bytes(older)
+        conf.write_bytes(newer)
+        # A refused rollback moves no settings.
+        legacy_updater = base / 'legacy-installed/versions/0.1.4/bin/c4-updater'
+        legacy_updater.write_bytes(b'corrupted')
+        invoke('--rollback', success=False)
+        assert conf.read_bytes() == newer and snapshot(1).read_bytes() == older and not snapshot(2).exists()
+        legacy_updater.write_bytes(payload['bin/c4-updater'])
+        back = invoke('--rollback')
+        assert back['version'] == '0.1.4' and back['runtime_conf'] == dict(
+            action='restored', legacy_reader=True, path=str(conf), kept=str(snapshot(2)), kept_schema=2, restored_schema=1)
+        assert conf.read_bytes() == older and snapshot(2).read_bytes() == newer and not snapshot(1).exists()
+        conf.write_bytes(edited)  # 0.1.4 changes its own settings
+        forward = invoke('--rollback')
+        assert forward['version'] == '0.1.5' and forward['runtime_conf'] == dict(
+            action='restored', legacy_reader=False, path=str(conf), kept=str(snapshot(1)), kept_schema=1, restored_schema=2)
+        assert conf.read_bytes() == newer and snapshot(1).read_bytes() == edited and not snapshot(2).exists()
+        # Without a version 1 snapshot (0.1.5 was the first install) 0.1.4 starts from defaults; nothing is lost.
+        snapshot(1).unlink()
+        reset = invoke('--rollback')['runtime_conf']
+        assert reset == dict(action='reset', legacy_reader=True, path=str(conf), kept=str(snapshot(2)), kept_schema=2)
+        assert not conf.exists() and snapshot(2).read_bytes() == newer
+        assert invoke('--rollback')['runtime_conf'] == dict(action='unchanged', legacy_reader=False, path=str(conf))
+        assert not conf.exists() and snapshot(2).read_bytes() == newer
     print('secure updater offline signature/archive/download/cache/install/rollback checks passed')
 
 

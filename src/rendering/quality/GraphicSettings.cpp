@@ -21,6 +21,11 @@ Preset requested_profile(const GraphicSettings& settings) noexcept {
     if (settings.backend_override || settings.texture_filtering || settings.denoising || settings.samples ||
         settings.post_aa || settings.ssao || settings.shadows || settings.pbr ||
         settings.internal_hdr || settings.bloom || settings.exposure_ev || settings.tone_mapping ||
+        settings.sharpen || settings.depth_of_field || settings.soft_particles ||
+        settings.particle_glow || settings.particle_smoothing || settings.enhanced_water ||
+        settings.atmosphere || settings.hdr_sky || settings.vehicle_shadows || settings.soft_shadows ||
+        settings.rt_resolution_scale || settings.rt_ray_budget || settings.fresnel_reflections ||
+        settings.specular_aa || settings.taa || settings.motion_blur || settings.render_scale ||
         !settings.material_overrides.empty())
         return Preset::Custom;
     return settings.preset;
@@ -45,7 +50,7 @@ ResolvedGraphics resolve_graphics(const GraphicSettings& settings, const Graphic
         throw std::invalid_argument("invalid graphics post AA");
     if (settings.shadows && static_cast<unsigned>(*settings.shadows) > static_cast<unsigned>(ShadowQuality::High))
         throw std::invalid_argument("invalid graphics shadow quality");
-    if (settings.tone_mapping && static_cast<unsigned>(*settings.tone_mapping) > static_cast<unsigned>(ToneMapping::Aces))
+    if (settings.tone_mapping && static_cast<unsigned>(*settings.tone_mapping) > static_cast<unsigned>(ToneMapping::Neutral))
         throw std::invalid_argument("invalid graphics tone mapping");
     if (settings.texture_filtering && static_cast<unsigned>(*settings.texture_filtering) >
         static_cast<unsigned>(TextureFiltering::Anisotropic))
@@ -53,6 +58,14 @@ ResolvedGraphics resolve_graphics(const GraphicSettings& settings, const Graphic
     if (settings.denoising && static_cast<unsigned>(*settings.denoising) >
         static_cast<unsigned>(Denoising::High))
         throw std::invalid_argument("invalid graphics denoising");
+    if (settings.sharpen && *settings.sharpen > 100)
+        throw std::invalid_argument("graphics sharpening must be within [0, 100] percent");
+    if (settings.render_scale && (*settings.render_scale < 50 || *settings.render_scale > 100))
+        throw std::invalid_argument("graphics render scale must be within [50, 100] percent");
+    if (settings.rt_resolution_scale && !valid_rt_resolution_scale(*settings.rt_resolution_scale))
+        throw std::invalid_argument("ray-tracing resolution scale must be 50, 75 or 100 percent");
+    if (settings.rt_ray_budget && (*settings.rt_ray_budget < 1 || *settings.rt_ray_budget > 8))
+        throw std::invalid_argument("ray-tracing ray budget must be within [1, 8] rays per pixel");
     if (!std::isfinite(caps.max_anisotropy))
         throw std::invalid_argument("graphics maximum anisotropy must be finite");
     if (settings.exposure_ev && (!std::isfinite(*settings.exposure_ev) ||
@@ -73,8 +86,32 @@ ResolvedGraphics resolve_graphics(const GraphicSettings& settings, const Graphic
         result.post_aa = PostAA::Fxaa;
         result.ssao = result.pbr = result.internal_hdr = result.bloom = true;
         result.shadows = settings.preset == Preset::Ultra ? ShadowQuality::High : ShadowQuality::Low;
-        result.tone_mapping = ToneMapping::Aces;
+        result.tone_mapping = ToneMapping::Neutral;
         result.texture_filtering = TextureFiltering::Anisotropic;
+        result.sharpen = .4f;
+    }
+    // TAA replaces MSAA/FXAA in the modern presets where the renderer has motion
+    // vectors; a reduced render scale needs TAA to upsample. Only an explicit
+    // request reports a fallback, so presets stay clean on renderers without TAA.
+    const bool temporal_preset = settings.preset == Preset::Enhanced || settings.preset == Preset::Ultra;
+    const unsigned requested_scale = settings.render_scale.value_or(100);
+    result.taa = settings.taa.value_or(temporal_preset || requested_scale < 100);
+    if (result.taa && !caps.taa) {
+        result.taa = false;
+        if (settings.taa.value_or(false) || requested_scale < 100) result.fallbacks |= TaaUnavailable;
+    }
+    if (result.taa) {
+        result.samples = 1;
+        result.post_aa = PostAA::Off;
+    }
+    if (requested_scale < 100) {
+        if (result.taa) result.render_scale = static_cast<float>(requested_scale) / 100.f;
+        else result.fallbacks |= RenderScaleUnavailable;
+    }
+    result.motion_blur = settings.motion_blur.value_or(false);
+    if (result.motion_blur && !caps.motion_blur) {
+        result.motion_blur = false;
+        result.fallbacks |= MotionBlurUnavailable;
     }
     if (settings.preset == Preset::Ultra)
         result.denoising = Denoising::High;
@@ -172,6 +209,51 @@ ResolvedGraphics resolve_graphics(const GraphicSettings& settings, const Graphic
     result.exposure_ev = result.internal_hdr ? settings.exposure_ev.value_or(result.exposure_ev) : 0.f;
     result.tone_mapping = result.internal_hdr ? settings.tone_mapping.value_or(result.tone_mapping) : ToneMapping::Reinhard;
     result.hdr_display_output = caps.hdr_display_output;
+    if (settings.sharpen) result.sharpen = static_cast<float>(*settings.sharpen) / 100.f;
+    if (result.sharpen > 0.f && !caps.sharpen) {
+        result.sharpen = 0.f;
+        result.fallbacks |= SharpenUnavailable;
+    }
+    result.depth_of_field = settings.depth_of_field.value_or(false);
+    if (result.depth_of_field && !caps.depth_of_field) {
+        result.depth_of_field = false;
+        result.fallbacks |= DepthOfFieldUnavailable;
+    }
+    result.dof_radius = result.depth_of_field ? 8.f : 0.f;
+    result.rt_resolution_scale = settings.rt_resolution_scale.value_or(100);
+    result.rt_ray_budget = settings.rt_ray_budget.value_or(0);
+
+    const bool modern = settings.preset == Preset::Enhanced || settings.preset == Preset::Ultra;
+    result.soft_particles = settings.soft_particles.value_or(modern);
+    // 12 source units: under half the smallest dust sprite (32) and ~1/6 car width.
+    result.particle_softness = result.soft_particles ? 12.f : 0.f;
+    result.particle_glow = settings.particle_glow.value_or(modern);
+    if (result.particle_glow && !result.internal_hdr) {
+        result.particle_glow = false;
+        result.fallbacks |= ParticleGlowUnavailable;
+    }
+    result.particle_glow_gain = result.particle_glow ? 3.f : 1.f;
+    result.particle_smoothing = settings.particle_smoothing.value_or(modern);
+    result.enhanced_water = settings.enhanced_water.value_or(modern);
+    result.atmosphere = settings.atmosphere.value_or(modern);
+    result.hdr_sky = settings.hdr_sky.value_or(modern);
+    if (result.hdr_sky && !result.internal_hdr) {
+        result.hdr_sky = false;
+        if (settings.hdr_sky) result.fallbacks |= HdrSkyUnavailable;
+    }
+    // Vehicle shadows render into the raster shadow pipeline as one cascade.
+    result.vehicle_shadows = settings.vehicle_shadows.value_or(modern);
+    if (result.vehicle_shadows && (caps.max_shadow_cascades < 1 || caps.max_shadow_size < 1024)) {
+        result.vehicle_shadows = false;
+        if (settings.vehicle_shadows) result.fallbacks |= VehicleShadowsUnavailable;
+    }
+    result.vehicle_shadow_size = result.vehicle_shadows ? std::min(2048u, caps.max_shadow_size) : 0u;
+    result.soft_shadows = settings.soft_shadows.value_or(modern);
+    // An overcast sun disc: tan 1/32, about 1.8 degrees (clear sky 0.53).
+    result.soft_shadow_light = result.soft_shadows ? 0.03125f : 0.f;
+    // Material refinements live inside the PBR shading path; without it they are inert.
+    result.fresnel_reflections = result.pbr && settings.fresnel_reflections.value_or(modern);
+    result.specular_aa = result.pbr && settings.specular_aa.value_or(modern);
     return result;
 }
 
@@ -183,9 +265,11 @@ QualityUniforms quality_uniforms(const ResolvedGraphics& graphics, unsigned widt
                       static_cast<float>(graphics.ssao_samples), graphics.pbr ? 1.f : 0.f,
                       graphics.internal_hdr ? 1.f : 0.f};
     result.post = {std::exp2(graphics.exposure_ev), graphics.bloom_strength,
-                   graphics.tone_mapping == ToneMapping::Aces ? 1.f : 0.f, graphics.ssao_radius};
+                   static_cast<float>(graphics.tone_mapping), graphics.ssao_radius};
     result.sampling = {1.f / static_cast<float>(width), 1.f / static_cast<float>(height),
                        graphics.ssao_bias, static_cast<float>(graphics.shadow_cascades)};
+    result.display = {graphics.sharpen, graphics.depth_of_field ? 1.f : 0.f,
+                      graphics.dof_radius * static_cast<float>(height) / 1080.f, 0.f};
     return result;
 }
 
@@ -220,6 +304,7 @@ std::string_view tone_mapping_name(ToneMapping tone) noexcept {
     switch (tone) {
     case ToneMapping::Reinhard: return "reinhard";
     case ToneMapping::Aces: return "aces";
+    case ToneMapping::Neutral: return "neutral";
     }
     return "unknown";
 }

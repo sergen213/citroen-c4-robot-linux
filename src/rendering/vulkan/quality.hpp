@@ -23,7 +23,10 @@ struct alignas(16) VulkanShadowUniforms {
 };
 static_assert(sizeof(VulkanShadowUniforms)==368);
 struct QualityOutput { VkImage image{}; VkImageView view{}; VkImageLayout layout{VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}; unsigned post_passes{}; };
-struct QualityDiagnostics { bool fxaa{}, ssao{}, bloom{}, internal_hdr{}; unsigned shadow_cascades{}, shadow_size{}, post_passes{}; };
+struct QualityDiagnostics { bool fxaa{}, ssao{}, bloom{}, internal_hdr{}, taa{}, motion_blur{}; unsigned shadow_cascades{}, shadow_size{}, post_passes{}; };
+// Motion-vector inputs of the temporal resolve: the raster velocity attachment
+// (shader-readable), this frame's jitter in UV units and whether history is invalid.
+struct TemporalInput { VkImageView velocity{}; std::array<float,2> jitter_uv{}; bool reset{true}; };
 class QualityPasses {
 public:
     // Borrowed cache: the scene keeps it alive through QualityPasses destruction.
@@ -37,7 +40,9 @@ public:
     QualityPasses(const QualityPasses&)=delete;
     QualityPasses& operator=(const QualityPasses&)=delete;
     // Caller has waited the single in-flight fence before prepare/destruction.
-    void prepare(VkExtent2D, const quality::ResolvedGraphics&);
+    // render: scene/raster size; output: presentation size (larger when TAA upsamples).
+    void prepare(VkExtent2D render, VkExtent2D output, const quality::ResolvedGraphics&);
+    void prepare(VkExtent2D extent, const quality::ResolvedGraphics& settings) { prepare(extent, extent, settings); }
     void record_shadows(VkCommandBuffer, const FrameSnapshot&, const SourceLightingState&, void*, ShadowDraw);
     void set_timeline(GpuTimeline*) noexcept;
     // Color/normal are shader-readable; depth is the actual resolved hardware
@@ -45,7 +50,7 @@ public:
     // effects). Run before source bloom/UI/gamma, with genuine HDR color only.
     QualityOutput record_post(VkCommandBuffer, VkImageView color, VkImageView depth,
                               VkImageView world_normal, const CameraState&,
-                              const VulkanGlobals&, bool input_hdr);
+                              const VulkanGlobals&, bool input_hdr, const TemporalInput& = {});
     VkImageView shadow_view() const noexcept;
     VkSampler shadow_sampler() const noexcept;
     VkBuffer shadow_uniform_buffer() const noexcept;

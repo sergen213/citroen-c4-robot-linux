@@ -32,7 +32,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>")
 endif()
 
-add_library(c4_settings STATIC src/core/settings.cpp)
+add_library(c4_settings STATIC src/core/settings.cpp src/core/runtime_conf.cpp)
 target_include_directories(c4_settings PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(c4_settings PRIVATE c4_warnings)
 
@@ -52,9 +52,9 @@ const std::span<const unsigned char> self_test_route{route};
 ")
 
 add_executable(citroen-c4-robot
-    src/main.cpp src/platform/runtime.cpp src/core/render_scene.cpp
+    src/main.cpp src/platform/runtime.cpp src/core/render_scene.cpp src/core/world_texture_pack.cpp
     src/core/game_session.cpp src/core/game_render_bridge.cpp src/core/frame_interpolation.cpp
-    src/core/headless.cpp src/core/asset_tools.cpp src/core/replay.cpp src/core/self_test.cpp
+    src/core/effect_interpolation.cpp src/core/headless.cpp src/core/asset_tools.cpp src/core/replay.cpp src/core/self_test.cpp
     src/core/validate_soak.cpp src/core/validate_physics.cpp src/core/validate_animation.cpp
     src/core/validate_renderer.cpp
     "${PROJECT_BINARY_DIR}/generated/self_test_route.cpp")
@@ -103,6 +103,10 @@ if(BUILD_TESTING)
         target_compile_options(c4-frame-interpolation-test PRIVATE -UNDEBUG)
     endif()
     add_test(NAME frame-interpolation COMMAND c4-frame-interpolation-test)
+    add_executable(c4-effect-interpolation-test src/core/effect_interpolation_test.cpp src/core/effect_interpolation.cpp)
+    target_link_libraries(c4-effect-interpolation-test PRIVATE native_assets c4_warnings)
+    target_include_directories(c4-effect-interpolation-test PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    add_test(NAME effect-interpolation COMMAND c4-effect-interpolation-test)
     add_test(NAME importer-safety
         COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s tests -p test_import_assets.py)
     set_tests_properties(importer-safety PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")

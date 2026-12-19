@@ -247,10 +247,17 @@ void NativeHud::draw(Painter& painter) const {
     const auto y = [sy](int value, int offset = 0) {
         return static_cast<float>(number(v(value) * sy + v(offset)));
     };
+    // Enhanced edge anchoring follows each element's side of the authored canvas:
+    // the outer thirds move to the window edges, the centre third stays centred.
+    const float canvas_width = static_cast<float>(resources_.canvas_width());
+    const auto side = [canvas_width](float center) -> std::int8_t {
+        return center < canvas_width / 3 ? -1 : center > canvas_width * 2 / 3 ? 1 : 0;
+    };
     const auto panel = [&](std::size_t index) {
         const auto& source = source_panels_[index];
         painter.set_layer(source.layer);
         painter.set_source_order(source.source_order);
+        painter.anchor = side(static_cast<float>(number(source.x + v(source.width) * source.sx * v(.5))));
         if (source.visible)
             painter.image(panel_image_ids_[index], static_cast<float>(number(source.x)),
                           static_cast<float>(number(source.y)), static_cast<float>(number(source.sx)),
@@ -265,12 +272,14 @@ void NativeHud::draw(Painter& painter) const {
     panel(0);
     const auto& time_cell = time_cells[tier];
     painter.set_layer(3);
+    painter.anchor = -1;
     painter.set_source_order(source_ui_order(1, 195));
     if (source_flags_[4]) painter.bitmap_text(time_font_, time_cell[0], time_cell[1], state_->rakip_ismi,
                                              x(18), y(5, name_y_offsets[tier]));
     painter.set_source_order(source_ui_order(1, 211));
     if (source_flags_[3]) painter.bitmap_text(time_font_, time_cell[0], time_cell[1], state_->timepanel_rekor_str,
                                              x(18), y(31, time_y_offsets[tier]));
+    painter.anchor = 1;
     painter.set_source_order(source_ui_order(1, 145));
     if (source_flags_[2]) painter.bitmap_text(time_font_, time_cell[0], time_cell[1], state_->oyuncu_ismi,
                                              x(880), y(5, name_y_offsets[tier]));
@@ -280,11 +289,13 @@ void NativeHud::draw(Painter& painter) const {
     painter.set_source_order(source_ui_order(1, 178));
     if (source_flags_[0]) painter.bitmap_text(time_font_, time_cell[0], time_cell[1], state_->timepanel_lap_str,
                                              x(880), y(56, lap_y_offsets[tier]));
+    painter.anchor = 0;
     painter.set_source_order(source_ui_order(1, 236));
     if (source_flags_[14])
         painter.bitmap_text(time_font_, time_cell[0], time_cell[1], state_->timepanel_check_str, x(377), y(5));
     const auto& digital_cell = digital_cells[tier];
     painter.set_layer(4);
+    painter.anchor = 1;
     painter.set_source_order(source_ui_order(1, 94));
     if (source_flags_[8])
         painter.bitmap_text(digital_font_, digital_cell[0], digital_cell[1], {speed_.data(), speed_length_},
@@ -293,5 +304,6 @@ void NativeHud::draw(Painter& painter) const {
     if (source_flags_[7])
         painter.bitmap_text(digital_font_, digital_cell[0], digital_cell[1], {&gear_, 1},
                             x(915 + gear_x_offsets[tier]), y(603 + gear_y_offsets[tier]), true, true);
+    painter.anchor = 0;
 }
 } // namespace c4::ui

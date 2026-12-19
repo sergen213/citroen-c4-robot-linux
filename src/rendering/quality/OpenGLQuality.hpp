@@ -54,6 +54,10 @@ public:
     std::span<const ModernMaterialOverride> material_overrides() const noexcept;
     const Diagnostics& diagnostics() const noexcept;
     bool begin_scene();
+    // Between begin_scene and end_scene: route the material program's second
+    // output (SSAO view normal) into the normal attachment, or not. Only draws that
+    // write the depth SSAO reads may enable it; programs writing gl_FragColor never.
+    void scene_normal_output(bool enabled);
     void end_scene(const Matrix& projection, const Matrix& inverse_projection);
     void finish();
     void draw_shadows(std::span<const Matrix> cascades, ShadowDraw, void* user);

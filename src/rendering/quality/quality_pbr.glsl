@@ -87,6 +87,30 @@ vec3 c4_quality_source_sun_metallic(vec3 sourceDirectSrgb,
         normal, view, light, vec3(c4_pbr_pi / nl));
 }
 
+// Enhanced Fresnel reflections: weight of an authored cube-reflection blend
+// (EnvCube TFACTOR alpha / CubeNormal skill9) at view cosine `cosine`. Head-on
+// keeps the authored blend; grazing angles rise toward a mirror like a smooth
+// dielectric clear coat (Schlick). Materials without authored reflection stay 0.
+float c4_quality_fresnel_weight(float authored, float cosine) {
+    float a = clamp(authored, 0.0, 1.0);
+    // Two-sided: thin glass and double-sided panels may face away from their normal.
+    float g = 1.0 - clamp(abs(cosine), 0.0, 1.0);
+    float g2 = g * g;
+    return a > 0.0 ? a + (1.0 - a) * (g2 * g2 * g) : 0.0;
+}
+
+// Enhanced specular anti-aliasing (Tokuyoshi-Kaplanyan NDF filtering): widen
+// GGX roughness by the screen-space variance of the shading normal plus half the
+// Toksvig term of a mip-shortened normal-map sample. Derivatives come from the
+// fragment-stage caller so compute stages may include this file.
+float c4_quality_specular_aa(float roughness, vec3 dndx, vec3 dndy, float normalLength) {
+    float alpha = roughness * roughness;
+    float variance = 0.25 * (dot(dndx, dndx) + dot(dndy, dndy));
+    float len = clamp(normalLength, 0.05, 1.0);
+    float kernel = min(2.0 * variance, 0.18) + 0.5 * (1.0 - len) / len;
+    return sqrt(sqrt(clamp(alpha * alpha + kernel, 0.0, 1.0)));
+}
+
 // Inputs are cached authored-cube cosine convolution (irradiance/pi) and
 // GGX roughness-prefiltered linear radiance, never raw-cube renamed as IBL.
 vec3 c4_quality_environment_metallic(vec3 albedo, float metallic, float roughness,

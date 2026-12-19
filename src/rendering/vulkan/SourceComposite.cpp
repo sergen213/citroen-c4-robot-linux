@@ -84,7 +84,14 @@ struct SourceComposite::Impl {
     // Every recorded pass has its own set: updates cannot change earlier draws.
     std::array<VkDescriptorSet, 6> pass_sets{};
     VkRenderPass scene_pass{}, color_pass{}, ui_pass{}, swap_pass{};
-    VkExtent2D extent{};
+    // Same attachments as scene_pass with the depth read-only during the subpass, so
+    // soft particles can sample the depth they also test against.
+    VkRenderPass scene_pass_soft{};
+    VkImageView world_depth{};
+    float effect_softness{}, effect_glow{1};
+    VkImageView effect_depth_written{}; // Binding 2 of every effect set (null: neutral).
+    std::size_t effect_depth_sets{};
+    VkExtent2D extent{}, scene_extent{}; // Output size; raster size of the scene copy/particles.
     VkFormat scene_format{VK_FORMAT_R8G8B8A8_UNORM};
     Target scene, final_scene;
     std::array<Target, 3> bloom;
@@ -309,6 +316,7 @@ struct SourceComposite::Impl {
         }
         for (auto& texture : effect_cache.textures)
             write_set(texture.sets[0],texture.image.view,effect_sampler_selected);
+        effect_depth_sets = SIZE_MAX; // write_set reset binding 2: the next prepare rewrites it.
         for (auto& mesh : ui_meshes) if (mesh.pool) write_ui_mesh_sets(mesh);
     }
     void transition(VkCommandBuffer command, const Image& image, VkImageLayout before, VkImageLayout after) {
@@ -670,7 +678,8 @@ struct SourceComposite::Impl {
         return result;
     }
     VkRenderPass render_pass(VkFormat depth_format = VK_FORMAT_UNDEFINED,
-                             VkFormat color_format = VK_FORMAT_R8G8B8A8_UNORM, bool private_ui = false) {
+                             VkFormat color_format = VK_FORMAT_R8G8B8A8_UNORM, bool private_ui = false,
+                             bool read_only_depth = false) {
         std::array<VkAttachmentDescription,2> attachments{};
         auto& color = attachments[0]; color.format = color_format; color.samples = VK_SAMPLE_COUNT_1_BIT;
         color.loadOp = private_ui ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
@@ -679,7 +688,8 @@ struct SourceComposite::Impl {
         color.initialLayout = private_ui ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
         color.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         const VkAttachmentReference color_ref{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-        const VkAttachmentReference depth_ref{1,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        const VkAttachmentReference depth_ref{1,read_only_depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                                : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
         const bool has_depth = depth_format != VK_FORMAT_UNDEFINED;
         auto& depth = attachments[1]; depth.format = depth_format; depth.samples = VK_SAMPLE_COUNT_1_BIT;
         depth.loadOp = private_ui ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -737,12 +747,14 @@ struct SourceComposite::Impl {
         destroy(ui_depth);
         destroy(scene); destroy(final_scene); for (auto& target : bloom) destroy(target);
         if (scene_pass) vkDestroyRenderPass(c.device,scene_pass,nullptr); scene_pass = {};
+        if (scene_pass_soft) vkDestroyRenderPass(c.device,scene_pass_soft,nullptr); scene_pass_soft = {};
+        world_depth = {}; effect_depth_written = {}; effect_depth_sets = SIZE_MAX; // Force a binding-2 rewrite.
         if (color_pass) vkDestroyRenderPass(c.device,color_pass,nullptr); color_pass = {};
         if (ui_pass) vkDestroyRenderPass(c.device,ui_pass,nullptr); ui_pass = {};
         swap_pass = {}; extent = {};
     }
     void resize(VkExtent2D size, VkImageView depth, VkFormat depth_format, VkFormat swap_format, VkRenderPass swap,
-                VkFormat format) {
+                VkFormat format, VkExtent2D render) {
         if (!size.width || !size.height || !depth || depth_format == VK_FORMAT_UNDEFINED || !swap ||
             swap_format == VK_FORMAT_UNDEFINED ||
             (format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R16G16B16A16_SFLOAT))
@@ -750,8 +762,10 @@ struct SourceComposite::Impl {
         destroy_extent();
         try {
             extent = size; swap_pass = swap; scene_format = format;
+            scene_extent = render.width && render.height ? render : size;
             scene_pass = render_pass(depth_format,scene_format); color_pass = render_pass();
-            create_target(scene,extent,scene_pass,depth,scene_format); create_target(final_scene,extent,color_pass);
+            scene_pass_soft = render_pass(depth_format,scene_format,false,true); world_depth = depth;
+            create_target(scene,scene_extent,scene_pass,depth,scene_format); create_target(final_scene,extent,color_pass);
             const auto ui_format = ui_depth_format();
             ui_pass = render_pass(ui_format,VK_FORMAT_R8G8B8A8_UNORM,true);
             ui_depth = image(extent.width,extent.height,ui_format,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
@@ -876,9 +890,24 @@ struct SourceComposite::Impl {
                 for (auto& texture : effect_cache.textures)
                     write_set(texture.sets[0],texture.image.view,selected);
                 effect_sampler_selected = selected;
+                effect_depth_sets = SIZE_MAX; // write_set reset binding 2: rewrite it.
             }
             if (effects.vertices.size() > game::effect_vertex_capacity || effects.indices.size() > game::effect_index_capacity)
                 throw std::runtime_error("Original effect geometry exceeds fixed particle pool");
+            // Soft particles sample the world depth through binding 2 of the effect sets.
+            const VkImageView depth = soft_effects() ? world_depth : VK_NULL_HANDLE;
+            if (depth != effect_depth_written || effect_depth_sets != effect_cache.textures.size()) {
+                for (auto& texture : effect_cache.textures) {
+                    const VkDescriptorImageInfo image = depth
+                        ? VkDescriptorImageInfo{nearest_sampler,depth,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL}
+                        : VkDescriptorImageInfo{c.neutral_2d_sampler,c.neutral_2d_view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                    write.dstSet = texture.sets[0]; write.dstBinding = 2; write.descriptorCount = 1;
+                    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; write.pImageInfo = &image;
+                    vkUpdateDescriptorSets(c.device,1,&write,0,nullptr);
+                }
+                effect_depth_written = depth; effect_depth_sets = effect_cache.textures.size();
+            }
             if (!effects_valid || effects_revision != effects.revision) {
                 for (auto index : effects.indices) if (index >= effects.vertices.size())
                     throw std::runtime_error("Original effect vertex index out of range");
@@ -932,11 +961,18 @@ struct SourceComposite::Impl {
         vkCmdBindVertexBuffers(command,0,2,buffers.data(),offsets.data());
         vkCmdBindIndexBuffer(command,indices.handle,0,VK_INDEX_TYPE_UINT32);
     }
-    void draw_effects(VkCommandBuffer command, const game::EffectFrame& frame) {
+    bool soft_effects() const noexcept { return effect_softness > 0.f && world_depth && scene_pass_soft; }
+    void draw_effects(VkCommandBuffer command, const game::EffectFrame& frame, const CameraState& camera) {
         if (effects_prepared ? prepared_effects_revision != frame.revision : !effects_valid || effects_revision != frame.revision)
             throw std::runtime_error("Original effects were not prepared");
         geometry(command,effect_vertices,effect_indices);
         VulkanDraw push; push.model = identity();
+        // Effect-only push fields: uv = {1/softness (0 off), glow gain, 0, 0};
+        // diffuse = projection P[2][2], P[3][2], P[2][3], P[3][3] for view depth.
+        const bool soft = soft_effects() && camera.projection_known && effect_depth_written == world_depth;
+        const auto& p = camera.projection;
+        push.uv = {soft ? 1.f / effect_softness : 0.f, 1.f, 0.f, 0.f};
+        push.diffuse = {p[10], p[14], p[11], p[15]};
         for (const auto& batch : frame.batches) {
             if (batch.texture_index >= effect_cache.textures.size() || batch.first_index > frame.indices.size() ||
                 batch.index_count > frame.indices.size() - batch.first_index)
@@ -944,6 +980,7 @@ struct SourceComposite::Impl {
             if (!batch.index_count) continue;
             push.config[1] = batch.alpha_test ? 1 : 0;
             push.params[3] = 100.0f / 255.0f; // C4.wdl d3d_alpharef=100; D3DCMP_GREATEREQUAL.
+            push.uv[1] = batch.bright ? effect_glow : 1.f; // Applied only in internal HDR.
             const auto variant = std::uint32_t(batch.transparent) | (std::uint32_t(batch.additive) << 1) | (std::uint32_t(batch.depth_write) << 2);
             bind(command,effect_pipelines[variant],effect_cache.textures[batch.texture_index].sets[0],push);
             vkCmdDrawIndexed(command,batch.index_count,1,batch.first_index,0,0); ++diag.effect_draw_calls;
@@ -1007,8 +1044,13 @@ struct SourceComposite::Impl {
         const auto x = std::int32_t(std::floor(fit.x)), y = std::int32_t(std::floor(fit.y));
         const auto right = std::min(extent.width,std::uint32_t(std::ceil(fit.x+fit.width)));
         const auto bottom = std::min(extent.height,std::uint32_t(std::ceil(fit.y+fit.height)));
-        const VkRect2D scissor{{x,y},{right-std::uint32_t(x),bottom-std::uint32_t(y)}};
+        // Edge-anchored Enhanced HUD elements leave the fitted rectangle.
+        const VkRect2D scissor = frame.anchor_edges ? VkRect2D{{0,0},extent}
+            : VkRect2D{{x,y},{right-std::uint32_t(x),bottom-std::uint32_t(y)}};
         vkCmdSetScissor(command,0,1,&scissor);
+        const auto placed = [&](std::int8_t anchor) {
+            auto shifted = fit; shifted.x += fit.anchor_shift(anchor,frame.anchor_edges); return shifted;
+        };
         const auto before = [](const auto& a, const auto& b) noexcept {
             return a.layer < b.layer || (a.layer == b.layer && a.source_order > b.source_order);
         };
@@ -1031,9 +1073,9 @@ struct SourceComposite::Impl {
                     vkCmdClearAttachments(command,1,&clear,1,&rectangle);
                     last_mesh_layer = source.layer; have_mesh_layer = true;
                 }
-                draw_ui_mesh(command,source,fit); ++mesh;
+                draw_ui_mesh(command,source,placed(source.anchor)); ++mesh;
             } else {
-                draw_quad(command,frame.quads[quad],fit); ++quad;
+                draw_quad(command,frame.quads[quad],placed(frame.quads[quad].anchor)); ++quad;
             }
         }
     }
@@ -1067,9 +1109,10 @@ struct SourceComposite::Impl {
             }
         }
         write_set(pass_sets[0],base,linear_sampler,layout);
-        begin_pass(command,scene_pass,scene.framebuffer,extent);
+        const bool soft = frame.effects && soft_effects() && effect_depth_written == world_depth;
+        begin_pass(command,soft ? scene_pass_soft : scene_pass,scene.framebuffer,scene_extent);
         fullscreen(command,scene_copy,pass_sets[0]);
-        if (frame.effects) draw_effects(command,*frame.effects);
+        if (frame.effects) draw_effects(command,*frame.effects,frame.camera);
         vkCmdEndRenderPass(command); scene.image.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         if (timeline) timeline->mark(command,"scene_copy_effects");
         Output input{scene.image.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,0};
@@ -1139,8 +1182,9 @@ SourceComposite::SourceComposite(const Context& context) : impl_(std::make_uniqu
 SourceComposite::~SourceComposite() = default;
 void SourceComposite::release_extent() noexcept { impl_->destroy_extent(); }
 void SourceComposite::resize(VkExtent2D extent, VkImageView depth, VkFormat depth_format,
-                             VkFormat swap_format, VkRenderPass swap_pass, VkFormat composed_format) {
-    impl_->resize(extent,depth,depth_format,swap_format,swap_pass,composed_format);
+                             VkFormat swap_format, VkRenderPass swap_pass, VkFormat composed_format,
+                             VkExtent2D scene_extent) {
+    impl_->resize(extent,depth,depth_format,swap_format,swap_pass,composed_format,scene_extent);
 }
 void SourceComposite::prepare(const FrameSnapshot& frame) { impl_->prepare(frame); }
 void SourceComposite::record_uploads(VkCommandBuffer command) { impl_->record_uploads(command); }
@@ -1150,6 +1194,10 @@ void SourceComposite::record(const FrameSnapshot& frame, VkCommandBuffer command
     impl_->record(frame,command,base,layout,swap,position,normal);
 }
 void SourceComposite::set_timeline(GpuTimeline* timeline) noexcept { impl_->timeline = timeline; }
+void SourceComposite::set_effect_style(float softness, float glow_gain) noexcept {
+    impl_->effect_softness = softness > 0.f ? softness : 0.f;
+    impl_->effect_glow = glow_gain > 0.f ? glow_gain : 1.f;
+}
 void SourceComposite::set_postprocess(void* user, Postprocess postprocess) noexcept {
     impl_->post_user = user; impl_->postprocess = postprocess;
 }

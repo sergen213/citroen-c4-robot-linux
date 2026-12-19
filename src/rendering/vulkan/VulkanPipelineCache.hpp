@@ -21,9 +21,10 @@
 namespace c4::rendering::pipeline_cache {
 // Bound the entire on-disk file, not just the opaque driver payload.
 inline constexpr std::size_t max_bytes=32u*1024u*1024u;
-inline constexpr std::array<const char*,8> shader_names{
+inline constexpr std::array<const char*,11> shader_names{
     "raster.vert.spv","raster.frag.spv","compose.frag.spv",
-    "rt.comp.spv","temporal.comp.spv","fullscreen.vert.spv","raster_shadow.frag.spv","raster_color.frag.spv"};
+    "rt.comp.spv","temporal.comp.spv","fullscreen.vert.spv","raster_shadow.frag.spv","raster_color.frag.spv",
+    "rt_upsample.comp.spv","raster_temporal.vert.spv","post_temporal.frag.spv"};
 enum class Status { ready, disabled, missing, loaded, saved, malformed, incompatible, too_large, io_error };
 inline const char* status_name(Status status) noexcept {
     switch(status) {

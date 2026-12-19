@@ -2,6 +2,7 @@
 
 #include "rendering/quality/GraphicSettings.hpp"
 #include "assets/SourceProfile.hpp"
+#include "core/runtime_conf.hpp"
 
 #include <array>
 #include <cstdint>
@@ -17,6 +18,11 @@ enum class FullscreenMode : std::uint8_t { Borderless, Exclusive };
 
 // Presentation-only blending between 32 Hz source ticks; Auto is off for the Original preset.
 enum class FrameInterpolation : std::uint8_t { Auto, Off, On };
+// Race HUD placement on wide screens: Centered keeps the authentic 4:3 pillarbox,
+// Edges moves the side panels to the screen edges; Auto is Centered for Original only.
+enum class HudLayout : std::uint8_t { Auto, Centered, Edges };
+// Enhanced world texture pack use; Auto is off for the Original preset.
+enum class WorldTexturePackMode : std::uint8_t { Auto, Off, On };
 // Rebindable original keyboard controls, in source key order (key_cuu..key_c).
 enum class InputAction : std::uint8_t { Accelerate, Brake, Left, Right, Transform, Jump, Handbrake, Camera };
 inline constexpr std::size_t input_action_count = 8;
@@ -36,6 +42,8 @@ struct Settings {
     assets::SourceProfile source_profile = assets::original_source_profile;
     bool source_cgm_explicit = false;
     bool source_stq_explicit = false;
+    bool source_atq_explicit = false;
+    bool source_mtq_explicit = false;
     int width = 1280;
     int height = 720;
     bool fullscreen = false;
@@ -44,6 +52,7 @@ struct Settings {
     bool vsync = true;
     int frame_limit = 60;
     FrameInterpolation frame_interpolation = FrameInterpolation::Auto;
+    HudLayout hud_layout = HudLayout::Auto;
     std::string language = "en"; // Native settings panel text: en or tr.
     int music_volume = 100, effects_volume = 100; // Native mixer groups below original master_vol.
     KeyBindings key_bindings = original_key_bindings;
@@ -52,6 +61,12 @@ struct Settings {
     bool vibration = false;
     std::filesystem::path ui_pack; // Enhanced UI pack directory (manifest.json); empty is off.
     bool ui_pack_enabled = true;
+    std::filesystem::path world_texture_pack; // Enhanced world texture pack directory (manifest.json); empty is off.
+    WorldTexturePackMode world_texture_pack_enabled = WorldTexturePackMode::Auto;
+    // Fields of a newer runtime.conf schema (future_version > settings_version): ignored, kept as their
+    // verbatim lines and written back unchanged, with the newer version number, by save_settings.
+    int future_version = 0;
+    std::string future_fields;
     std::uint64_t frames = 0;
     std::uint64_t source_frames = 0;
     std::filesystem::path capture;
@@ -88,11 +103,20 @@ struct Arguments {
     bool help = false;
 };
 
+// Enhanced/Ultra infer the authored high texture tiers ATQ2/MTQ2, CGM3 and STQ2 (Ultra STQ3)
+// for selectors not set explicitly; Original/Custom keep the saved values (0 by default).
+// MTQ2 is the original's own high tier: it also doubles the particle budget (C4.wdl:304-305).
 assets::SourceProfile effective_source_profile(const Settings& settings);
+// Explicit flag of a preset-inferred source selector (ATQ, MTQ, STQ, CGM); null for the others.
+bool* source_selector_explicit(Settings& settings, std::uint8_t assets::SourceProfile::* member) noexcept;
+bool source_selector_is_explicit(const Settings& settings, std::uint8_t assets::SourceProfile::* member) noexcept;
 bool source_profile_requires_restart(const Settings& active, const Settings& requested,
                                      const assets::SourceProfile& loaded);
 // Resolved frame interpolation: Auto is off for the Original preset and on otherwise.
 bool frame_interpolation_enabled(const Settings& settings) noexcept;
+// Resolved HUD layout: Auto anchors to the screen edges except in the Original preset.
+bool hud_edges_enabled(const Settings& settings) noexcept;
+std::string_view hud_layout_name(HudLayout layout) noexcept;
 // Fields the native settings panel applies immediately (no renderer rebuild).
 void copy_live_settings(Settings& to, const Settings& from);
 // Display fields guarded by the keep-or-revert confirmation.
@@ -102,8 +126,10 @@ bool display_settings_differ(const Settings& a, const Settings& b) noexcept;
 std::string_view key_bindings_error(const KeyBindings& bindings) noexcept;
 // UI pack directory selected for the next launch: C4_UI_PACK overrides runtime.conf.
 std::optional<std::filesystem::path> selected_ui_pack(const Settings& settings);
+// World texture pack for the next scene load: C4_WORLD_TEXTURE_PACK overrides the
+// runtime.conf directory; world_texture_pack_enabled (Auto: not Original) gates both.
+std::optional<std::filesystem::path> selected_world_texture_pack(const Settings& settings);
 Arguments parse_arguments(int argc, char** argv);
-std::filesystem::path config_path();
 Settings load_settings(const std::filesystem::path& path);
 void save_settings(const std::filesystem::path& path, const Settings& settings);
 std::string_view help_text();

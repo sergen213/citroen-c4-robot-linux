@@ -173,7 +173,8 @@ MaterialTechnique material_from_effect(std::string_view filename) noexcept {
 std::optional<std::uint32_t> material_texture(const NativeMaterialState& state, TextureRole role) noexcept {
     const auto t = state.technique;
     switch (role) {
-    case TextureRole::Color: return state.entity_skins[0];
+    case TextureRole::Color:
+        return state.entity_skins[0] || t == T::FixedFunction ? state.entity_skins[0] : state.effect_entity_skin1;
     case TextureRole::Normal:
         if (t == T::NormalMix || t == T::CubeNormalMix) return state.entity_skins[1];
         if (t == T::NormalTOptShadow || t == T::NormalTSpecShadow ||
@@ -195,6 +196,36 @@ std::optional<std::uint32_t> material_texture(const NativeMaterialState& state, 
 bool material_requires_tangent(MaterialTechnique technique) noexcept {
     return technique >= T::NormalOptim && technique <= T::CubeNormalMix;
 }
+bool material_skin_null_bound(const NativeMaterialState& state, unsigned slot) noexcept {
+    return slot < state.material_skins.size() && material_requires_tangent(state.technique) &&
+           (state.material_skins_known_mask & (1u << slot)) != 0 && !state.material_skins[slot];
+}
+bool material_entity_skin_null_bound(const NativeMaterialState& state, unsigned slot) noexcept {
+    return slot >= 1 && slot < state.entity_skins.size() && material_requires_tangent(state.technique) &&
+           (state.entity_skins_known_mask & (1u << slot)) != 0 && !state.entity_skins[slot] &&
+           (state.material_skins_known_mask & (1u << slot)) != 0 && !state.material_skins[slot];
+}
+bool material_texture_null_bound(const NativeMaterialState& state, TextureRole role) noexcept {
+    const auto t = state.technique;
+    // MATERIAL skin slot read by the FX sampler for this role.
+    int slot = -1;
+    switch (role) {
+    case TextureRole::Normal:
+        if (t == T::NormalMix || t == T::CubeNormalMix) return material_entity_skin_null_bound(state, 1);
+        if (t == T::NormalOptim || t == T::NormalTileOptim || t == T::NormalTileSpec) slot = 0;
+        else if (t == T::NormalTOptShadow || t == T::NormalTSpecShadow ||
+                 t == T::CubeNormalOptim || t == T::CubeNormalCar) slot = 1;
+        break;
+    case TextureRole::Lightmap:
+        if (t == T::NormalTOptShadow || t == T::NormalTSpecShadow) slot = 0;
+        break;
+    case TextureRole::Environment:
+        if (t == T::CubeNormalOptim || t == T::CubeNormalCar || t == T::CubeNormalMix) slot = 0;
+        break;
+    default: break;
+    }
+    return slot >= 0 && material_skin_null_bound(state, static_cast<unsigned>(slot));
+}
 bool material_requires_uv1(MaterialTechnique technique) noexcept {
     return terrain(technique) || technique == T::NormalTOptShadow || technique == T::NormalTSpecShadow ||
            technique == T::ShadowMap || technique == T::Water;
@@ -207,11 +238,15 @@ OriginalMaterialDrawState original_material_draw_state(const NativeMaterialState
 }
 bool material_has_required_textures(const NativeMaterialState& state, bool source_effects_enabled) noexcept {
     const auto t = original_material_draw_state(state, source_effects_enabled).technique;
-    if (t == T::Unknown || !state.entity_skins[0]) return false;
-    if (material_requires_tangent(t) && !material_texture(state, TextureRole::Normal)) return false;
-    if (cube(t) && !material_texture(state, TextureRole::Environment)) return false;
+    if (t == T::Unknown) return false;
+    if (t == T::FixedFunction ? !state.entity_skins[0] : !material_texture(state, TextureRole::Color)) return false;
+    const auto bound = [&state](TextureRole role) {
+        return material_texture(state, role) || material_texture_null_bound(state, role);
+    };
+    if (material_requires_tangent(t) && !bound(TextureRole::Normal)) return false;
+    if (cube(t) && !bound(TextureRole::Environment)) return false;
     if ((t == T::NormalTOptShadow || t == T::NormalTSpecShadow || t == T::ShadowMap) &&
-        !material_texture(state, TextureRole::Lightmap)) return false;
+        !bound(TextureRole::Lightmap)) return false;
     if (t == T::Water && !material_texture(state, TextureRole::BumpDuDv)) return false;
     if (terrain(t)) {
         const auto layers = t >= T::Terrain5A ? 4u : 3u;

@@ -35,8 +35,13 @@ struct SourceEffects::Impl {
         vertices.resize(capacity*4);
         indices.resize(capacity*6);
         batches.resize(capacity);
+        motion.resize(capacity);
+        generation.resize(capacity);
+        published.resize(capacity);
         reset_pool();
     }
+    // Presentation-only history; never read by particle callbacks or the RNG.
+    struct Published { std::array<float,3> center{}; std::uint32_t generation{}; std::uint64_t revision{}; };
     std::filesystem::path root;
     std::array<assets::Image,5> textures;
     std::array<std::array<std::array<float,2>,4>,5> texture_uv{};
@@ -45,6 +50,9 @@ struct SourceEffects::Impl {
     std::vector<EffectVertex> vertices;
     std::vector<std::uint32_t> indices;
     std::vector<EffectBatch> batches;
+    std::vector<std::array<float,3>> motion;
+    std::vector<std::uint32_t> generation;
+    std::vector<Published> published;
     std::vector<EntityId> ambient;
     NitroParticleContext nitro;
     std::array<std::uint32_t,2> nitro_ordinals{};
@@ -59,6 +67,7 @@ struct SourceEffects::Impl {
         // UI2 may clear simulation after UI1 publishes the frame selected for draw.
         live_counts={};
         nitro={};nitro_ordinals={};nitro_started=false;
+        std::fill(published.begin(),published.end(),Published{});
     }
     void effect(GameContext&,std::string_view callback,Var count,QVec position,QVec velocity={}) {
         // Original effect() clamps each integer-count call, not the complete emitter.
@@ -72,6 +81,7 @@ struct SourceEffects::Impl {
                 if(recycle==none) { ++live_counts.allocation_failures;break; }
                 slot=recycle;recycle=next[slot];++live_counts.recycled;
             }
+            ++generation[slot];
             auto& p=particles[slot];p={};p.position=position;p.velocity=velocity;
             // Original effect ABI roundtrips only the position through float32.
             for(auto& component:p.position)component=Var::from_float(component.to_float());
@@ -196,9 +206,16 @@ struct SourceEffects::Impl {
             }
             const auto first_index=in;
             for(auto j:std::array<std::uint32_t,6>{0,1,2,0,2,3})indices[in++]=first+j;
+            const std::array<float,3> drawn{static_cast<float>(center.x),static_cast<float>(center.y),static_cast<float>(center.z)};
+            auto& history=published[slot];
+            motion[bn]=history.revision==revision&&history.generation==generation[slot]
+                ? std::array<float,3>{history.center[0]-drawn[0],history.center[1]-drawn[1],history.center[2]-drawn[2]}
+                : std::array<float,3>{};
+            history={drawn,generation[slot],revision+1};
             batches[bn++]={first_index,6,p.texture,p.additive,p.bright,false,true,false};
         }
         frame.vertices={vertices.data(),vn};frame.indices={indices.data(),in};frame.batches={batches.data(),bn};
+        frame.motion={motion.data(),bn};
         frame.counts=live_counts;frame.counts.active=active_count;frame.revision=++revision;
         frame.source_anisotropy_raw=ctx.state.d3d_anisotropy.raw;
     }

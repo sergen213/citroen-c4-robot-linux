@@ -32,14 +32,20 @@ std::string capabilities_json(const GraphicsCapabilities& caps) {
          << ",\"trilinear\":" << caps.trilinear
          << ",\"max_anisotropy\":" << caps.max_anisotropy
          << ",\"temporal_denoise\":" << caps.temporal_denoise
-         << ",\"high_quality_denoise\":" << caps.high_quality_denoise << '}';
+         << ",\"high_quality_denoise\":" << caps.high_quality_denoise
+         << ",\"sharpen\":" << caps.sharpen
+         << ",\"depth_of_field\":" << caps.depth_of_field
+         << ",\"taa\":" << caps.taa
+         << ",\"motion_blur\":" << caps.motion_blur << '}';
     return std::move(json).str();
 }
 
 std::string resolved_graphics_json(const ResolvedGraphics& graphics) {
     if (!std::isfinite(graphics.ssao_radius) || !std::isfinite(graphics.ssao_bias) ||
         !std::isfinite(graphics.exposure_ev) || !std::isfinite(graphics.bloom_strength) ||
-        !std::isfinite(graphics.anisotropy))
+        !std::isfinite(graphics.anisotropy) || !std::isfinite(graphics.sharpen) ||
+        !std::isfinite(graphics.dof_radius) || !std::isfinite(graphics.particle_softness) ||
+        !std::isfinite(graphics.particle_glow_gain))
         throw std::invalid_argument("graphics diagnostic float members must be finite");
 
     std::ostringstream json;
@@ -67,6 +73,26 @@ std::string resolved_graphics_json(const ResolvedGraphics& graphics) {
          << "\",\"anisotropy\":" << graphics.anisotropy
          << ",\"denoising\":\"" << denoising_name(graphics.denoising)
          << "\",\"denoise_passes\":" << graphics.denoise_passes
+         << ",\"sharpen\":" << graphics.sharpen
+         << ",\"depth_of_field\":" << graphics.depth_of_field
+         << ",\"dof_radius\":" << graphics.dof_radius
+         << ",\"taa\":" << graphics.taa
+         << ",\"render_scale\":" << graphics.render_scale
+         << ",\"motion_blur\":" << graphics.motion_blur
+         << ",\"soft_particles\":" << graphics.soft_particles
+         << ",\"particle_softness\":" << graphics.particle_softness
+         << ",\"particle_glow\":" << graphics.particle_glow
+         << ",\"particle_glow_gain\":" << graphics.particle_glow_gain
+         << ",\"particle_smoothing\":" << graphics.particle_smoothing
+         << ",\"vehicle_shadows\":" << graphics.vehicle_shadows
+         << ",\"vehicle_shadow_size\":" << graphics.vehicle_shadow_size
+         << ",\"soft_shadows\":" << graphics.soft_shadows
+         << ",\"soft_shadow_light\":" << graphics.soft_shadow_light
+         << ",\"enhanced_water\":" << graphics.enhanced_water
+         << ",\"atmosphere\":" << graphics.atmosphere
+         << ",\"hdr_sky\":" << graphics.hdr_sky
+         << ",\"fresnel_reflections\":" << graphics.fresnel_reflections
+         << ",\"specular_aa\":" << graphics.specular_aa
          << ",\"fallbacks\":" << graphics.fallbacks << '}';
     return std::move(json).str();
 }

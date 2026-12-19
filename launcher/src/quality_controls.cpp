@@ -134,8 +134,8 @@ QualityControls::QualityControls(QFormLayout& form, const QJsonObject& saved, bo
     addOverride(4, "pbr", "PBR", text("Physically based material shading.", "Fiziksel tabanlı malzeme gölgelendirmesi."), {{off, false}, {on, true}});
     addOverride(5, "internal_hdr", text("Internal HDR", "Dahili HDR"), text("Floating-point internal lighting, tone-mapped to SDR. This is not HDR10 display output.", "Kayan noktalı dahili aydınlatma, SDR'ye ton eşlenir. Bu, HDR10 ekran çıkışı değildir."), {{off, false}, {on, true}});
     addOverride(6, "bloom", text("Bloom", "Parlama"), text("Bright-light glow; requests internal HDR unless it is explicitly Off.", "Parlak ışık halesi; dahili HDR açıkça Kapalı değilse onu ister."), {{off, false}, {on, true}});
-    addOverride(7, "tone_mapping", text("Tone mapping", "Ton eşleme"), text("Reinhard or ACES maps internal HDR to SDR. An override requests internal HDR unless it is explicitly Off.", "Reinhard veya ACES, dahili HDR'yi SDR'ye eşler. Bir geçersiz kılma, dahili HDR açıkça Kapalı değilse onu ister."),
-                {{"Reinhard", "reinhard"}, {"ACES", "aces"}});
+    addOverride(7, "tone_mapping", text("Tone mapping", "Ton eşleme"), text("Neutral (Enhanced/Ultra default, keeps the original sepia colours), Reinhard or ACES maps internal HDR to SDR. An override requests internal HDR unless it is explicitly Off.", "Nötr (Geliştirilmiş/Ultra varsayılanı, özgün sepya renkleri korur), Reinhard veya ACES, dahili HDR'yi SDR'ye eşler. Bir geçersiz kılma, dahili HDR açıkça Kapalı değilse onu ister."),
+                {{text("Neutral", "Nötr"), "neutral"}, {"Reinhard", "reinhard"}, {"ACES", "aces"}});
 
     auto* upscaling = new QComboBox;
     upscaling->setObjectName("quality_upscaling");
@@ -246,7 +246,10 @@ GraphicSettings QualityControls::settings() const {
     if (data(4).isValid()) result.pbr = data(4).toBool();
     if (data(5).isValid()) result.internal_hdr = data(5).toBool();
     if (data(6).isValid()) result.bloom = data(6).toBool();
-    if (data(7).isValid()) result.tone_mapping = data(7).toString() == "aces" ? ToneMapping::Aces : ToneMapping::Reinhard;
+    if (data(7).isValid()) {
+        const auto tone = data(7).toString();
+        result.tone_mapping = tone == "aces" ? ToneMapping::Aces : tone == "neutral" ? ToneMapping::Neutral : ToneMapping::Reinhard;
+    }
     if (data(8).isValid()) {
         const auto filtering = data(8).toString();
         result.texture_filtering = filtering == "anisotropic" ? TextureFiltering::Anisotropic :
@@ -350,7 +353,9 @@ QStringList QualityControls::arguments() const {
     if (state.internal_hdr) add("--internal-hdr", toggle(*state.internal_hdr));
     if (state.bloom) add("--bloom", toggle(*state.bloom));
     if (state.exposure_ev) add("--exposure-ev", QString::number(exposure_->value(), 'g', 12));
-    if (state.tone_mapping) add("--tone-map", *state.tone_mapping == ToneMapping::Aces ? "aces" : "reinhard");
+    if (state.tone_mapping)
+        add("--tone-map", *state.tone_mapping == ToneMapping::Aces ? "aces"
+                          : *state.tone_mapping == ToneMapping::Neutral ? "neutral" : "reinhard");
     if (state.texture_filtering) {
         const auto filtering = *state.texture_filtering;
         add("--texture-filter", filtering == TextureFiltering::Anisotropic ? "anisotropic" :

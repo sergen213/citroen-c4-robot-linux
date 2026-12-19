@@ -46,8 +46,9 @@ struct NativeUi::Impl {
         frame = {resources.images, quads, static_cast<float>(resources.canvas_width()),
                  static_cast<float>(resources.canvas_height()), resources.revisions,
                  hud_meshes.meshes(), !menu.menu_visible() && !menu.loading_visible(),
-                 hud_meshes.prepared_meshes(), resources.gpu_images};
+                 hud_meshes.prepared_meshes(), resources.gpu_images, hud_edges};
     }
+    bool hud_edges{};
     void sound(game::GameContext& context) {
         for (auto source = menu.take_sound(); !source.empty(); source = menu.take_sound()) {
             const auto volume = source == "ses_buton_1" ? v(60)
@@ -229,6 +230,7 @@ void NativeUi::compose(const game::SharedState& state) {
     ui.refresh_frame();
 }
 const UiFrame& NativeUi::frame() const noexcept { return impl_->frame; }
+void NativeUi::set_hud_edges(bool enabled) noexcept { impl_->hud_edges = impl_->frame.anchor_edges = enabled; }
 const UiSettings& NativeUi::settings() const noexcept { return impl_->menu.settings(); }
 void NativeUi::set_selected_ghost(int choice) { impl_->menu.set_selected_ghost(choice); }
 void NativeUi::configure_graphics(const Settings& active,
