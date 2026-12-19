@@ -67,11 +67,30 @@ struct VulkanScene::Impl {
     struct Buffer { VkBuffer handle{}; VkDeviceMemory memory{}; VkDeviceSize size{}; void* mapped{}; };
     struct Image { VkImage handle{}; VkDeviceMemory memory{}; VkImageView view{},flat_view{}; VkFormat format{};std::uint32_t width{},height{},levels{1},source_levels{1},faces{1};bool mip_blits_supported{}; };
     struct Mesh { Buffer vertices,indices,pose_staging,uv1,uv2,tangent_staging; std::uint32_t count{},vertex_count{}; const assets::Vertex* vertex_data{}; const std::uint32_t* index_data{}; bool owns_vertices{true},owns_uv1{true},owns_uv2{true}; std::uint64_t pose_revision{},tangent_revision{}; };
-    struct MaterialBinding { VkDescriptorSet set{},shadow_set{}; VulkanMaterial value{}; std::array<VkDescriptorImageInfo,12> images{}; std::array<VkDescriptorBufferInfo,6> buffers{}; std::array<RasterState,5> raster{}; std::string source_material; bool initialized{},shadow_caster{}; };
+    // Every input of an instance's non-lighting material outputs, compared bytewise:
+    // equal bytes reproduce last frame's raster/material/descriptors exactly.
+    struct MaterialMemo {
+        NativeMaterialState state; OriginalModelAlphaDecision alpha; SourceEntityLightingCache cache;
+        std::optional<std::uint32_t> texture; std::size_t tertiary_uv{},vertices{};
+        std::uint32_t flags{},mesh_index{},cull_mode{},bits{}; InstanceKind kind{}; assets::TangentProvenance tangent_provenance{};
+        MaterialTechnique technique{};
+        // Replayed diagnostics, in original order: fallback reason writes, then shadow notes.
+        std::array<std::uint8_t,20> reason_ops{}; std::uint8_t reason_op_count{}; bool caster_missing{},sun_unbound{},valid{};
+    };
+    struct MaterialBinding { VkDescriptorSet set{},shadow_set{}; VulkanMaterial value{}; std::array<VkDescriptorImageInfo,12> images{}; std::array<VkDescriptorBufferInfo,6> buffers{}; std::array<RasterState,5> raster{}; std::string source_material; bool initialized{},shadow_caster{}; MaterialMemo memo; };
+    // Frame-wide inputs of material preparation besides the per-instance memo.
+    struct MaterialFrameKey {
+        std::uint64_t epoch; VkDescriptorImageInfo shadow_image; VkDescriptorBufferInfo shadow_buffer; SourceLightingDeviceState device;
+        std::uint32_t shadow_cascades,texture_filtering; std::uint8_t effects_enabled,visuals,supplemental_shadows,pbr;
+    };
+    MaterialFrameKey material_frame_key{};
+    std::uint64_t material_epoch{1}; // Bumped whenever textures, meshes, environments or settings change.
     struct PipelineKey {
         bool shadow{},blend{},depth_test{},depth_write{}; BlendFactor source{},destination{};
         unsigned cull_mode{1};
         bool sky{};
+        // False: position/normal/material/sun attachments keep their clear values.
+        bool auxiliary{true};
         auto operator<=>(const PipelineKey&) const = default;
     };
     SDL_Window* window{};
@@ -101,8 +120,8 @@ struct VulkanScene::Impl {
     ::c4::rendering::pipeline_cache::Prepared cache_storage;
     bool frame_upload_pending{},frame_pending{};
     std::uint64_t history_epoch{};
-    std::array<std::vector<std::uint32_t>,6> shader_words;
-    static constexpr std::array<const char*,6> shader_names{"raster.vert.spv","raster.frag.spv","compose.frag.spv","rt.comp.spv","temporal.comp.spv","fullscreen.vert.spv"};
+    static constexpr auto& shader_names=::c4::rendering::pipeline_cache::shader_names;
+    std::array<std::vector<std::uint32_t>,shader_names.size()> shader_words;
     VkSwapchainKHR swapchain{}; VkFormat swap_format{}; VkExtent2D extent{};
     std::vector<VkImage> swap_images; std::vector<VkImageView> swap_views;
     std::vector<VkFramebuffer> swap_framebuffers; std::vector<VkSemaphore> rendered;
@@ -113,6 +132,10 @@ struct VulkanScene::Impl {
     std::vector<RayTracingTexture> ray_textures;
     std::vector<Mesh> meshes; VkSampler sampler{};
     std::map<std::array<unsigned,7>,VkSampler> samplers;
+    // Direct-mapped front of `samplers` (entries are never destroyed before cleanup):
+    // prepare_materials asks ~9 times per instance per frame.
+    struct SamplerSlot { std::array<unsigned,7> key{}; VkSampler sampler{}; };
+    std::array<SamplerSlot,256> sampler_front{};
     VkDescriptorSetLayout raster_set_layout{};
     VkDescriptorPool descriptor_pool{}; std::vector<MaterialBinding> material_bindings;
     VkPipelineLayout raster_layout{};
@@ -303,11 +326,32 @@ struct VulkanScene::Impl {
     void prepare_source(const RenderScene&);
     void create_rays(std::span<const RayTracingMesh> meshes={});
     void create_device(); void create_descriptors(); void create_swapchain(); void destroy_swapchain() noexcept;
-    void create_passes(); void prepare_materials(const FrameSnapshot&); void ensure_materials(std::size_t);
+    void create_passes(); void prepare_materials(const FrameSnapshot&); void apply_materials(); void ensure_materials(std::size_t);
+    // prepare_materials runs before the previous frame's fence and only touches CPU state;
+    // apply_materials performs the queued GPU-visible writes once that frame completed.
+    std::vector<std::uint32_t> pending_material_writes,pending_descriptor_writes;
+    // Lighting slots upload only their changed 64-byte lines: a moving camera changes
+    // just the view fields of every slot, not the 1152-byte payload.
+    static constexpr std::size_t lighting_line=64,lighting_lines=sizeof(SourceLightingUniforms)/lighting_line;
+    static_assert(sizeof(SourceLightingUniforms)%lighting_line==0&&lighting_lines<=32);
+    struct LightingWrite { std::uint32_t slot{},lines{}; };
+    std::vector<LightingWrite> pending_lighting_writes;
+    bool pending_material_identity_change{};
+    std::uint64_t perfvk_wait_ns{},perfvk_waits{},perfvk_draw_ns{}; // PERFVK-TEMP
+    std::array<std::chrono::steady_clock::time_point,10> perfvk_marks{};std::chrono::steady_clock::time_point perfvk_last_end{};unsigned perfvk_printed{}; // PERFVK-TEMP
+    void perfvk_report(){ // PERFVK-TEMP
+        const auto us=[](auto a,auto b){return double(std::chrono::duration_cast<std::chrono::nanoseconds>(b-a).count())/1e3;};
+        const double total=perfvk_last_end.time_since_epoch().count()?us(perfvk_last_end,perfvk_marks[9]):0;
+        if(total>3000&&diag.frames>12000&&perfvk_printed<400){++perfvk_printed;std::fprintf(stderr,"PERFVKSPIKE frame=%llu total=%.0f outside=%.0f prep=%.0f wait=%.0f apply=%.0f acq=%.0f uploads=%.0f geom=%.0f rest=%.0f submit=%.0f present=%.0f\n",(unsigned long long)diag.frames,total,us(perfvk_last_end,perfvk_marks[0]),us(perfvk_marks[0],perfvk_marks[1]),us(perfvk_marks[1],perfvk_marks[2]),us(perfvk_marks[2],perfvk_marks[3]),us(perfvk_marks[3],perfvk_marks[4]),us(perfvk_marks[4],perfvk_marks[5]),us(perfvk_marks[5],perfvk_marks[6]),us(perfvk_marks[6],perfvk_marks[7]),us(perfvk_marks[7],perfvk_marks[8]),us(perfvk_marks[8],perfvk_marks[9]));}
+        if(total>0){perfvk_phase[0]+=us(perfvk_last_end,perfvk_marks[0]);for(int k=1;k<10;++k)perfvk_phase[k]+=us(perfvk_marks[k-1],perfvk_marks[k]);++perfvk_phase_frames;}
+        perfvk_last_end=perfvk_marks[9];
+    }
+    std::array<double,10> perfvk_phase{};std::uint64_t perfvk_phase_frames{}; // PERFVK-TEMP
     Image upload_gpu_texture(const assets::GpuImage&);
     Image generate_mips(const Image&,bool count_generation);
     void prepare_filtering();
     void prepare_environments() {
+        ++material_epoch;
         if(!scene||(!resolved.pbr&&(diag.rt_requested&5u)==0))return;
         for(std::uint32_t i=0;i<textures.size();++i){
             if(!textures[i].handle||textures[i].faces!=6||environments.contains(i))continue;
@@ -337,6 +381,9 @@ struct VulkanScene::Impl {
         return quality::resolve_graphics(requested,capabilities);
     }
     bool supplemental_shadows_allowed() const noexcept { return (!scene||!authored_source_shadows(*scene))&&(diag.rt_enabled&2u)==0; }
+    // Only ray effects (all four auxiliary targets) and SSAO (world normal) read the
+    // auxiliary raster outputs; without them the bandwidth-heavy writes are skipped.
+    bool auxiliary_outputs() const noexcept { return resolved.ssao||(rays&&rays->requested_effects()!=0); }
     VkDescriptorImageInfo shadow_image_info() const noexcept { const bool actual=supplemental_shadows_allowed()&&quality_passes&&quality_passes->shadow_view();return {actual?quality_passes->shadow_sampler():neutral_shadow_sampler,actual?quality_passes->shadow_view():neutral_shadow.view,actual?VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:neutral_shadow_layout}; }
     VkDescriptorBufferInfo shadow_buffer_info() const noexcept { return {supplemental_shadows_allowed()&&quality_passes&&quality_passes->shadow_uniform_buffer()?quality_passes->shadow_uniform_buffer():neutral_shadow_buffer.handle,0,sizeof(VulkanShadowUniforms)}; }
     static void shadow_draw(void*,VkCommandBuffer,unsigned,const std::array<float,16>&,VkRenderPass,VkExtent2D);
@@ -439,6 +486,7 @@ void VulkanScene::Impl::initialize(SDL_Window* win,bool synchronize,std::uint32_
 
 void VulkanScene::Impl::prepare_source(const RenderScene& source) {
     VulkanDispatchScope scope(dispatch);
+    ++material_epoch;
     if(scene)throw std::runtime_error("Vulkan scene cache is already prepared");
     check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX),"wait source preparation fence");completed();
     scene=&source;
@@ -599,7 +647,7 @@ void VulkanScene::Impl::create_device() {
     const auto source_image_result=vkGetPhysicalDeviceImageFormatProperties(physical,VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_TYPE_2D,VK_IMAGE_TILING_OPTIMAL,source_usage,0,&source_image_properties);
     if(source_image_result!=VK_ERROR_FORMAT_NOT_SUPPORTED)check_availability(source_image_result,"query selected device source mip support");
     source_mipmaps_supported=source_image_result==VK_SUCCESS&&source_image_properties.maxMipLevels>=2&&(texture_features[0]&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)!=0;
-    std::array<std::span<const std::uint32_t>,6> shader_spans{};
+    std::array<std::span<const std::uint32_t>,shader_names.size()> shader_spans{};
     for(std::size_t i=0;i<shader_names.size();++i){
         std::ifstream file(shaders/shader_names[i],std::ios::binary|std::ios::ate);if(!file)throw std::runtime_error("Cannot load Vulkan shader "+(shaders/shader_names[i]).string());
         const auto bytes=file.tellg();if(bytes<=0||bytes%4!=0||bytes>32*1024*1024)throw std::runtime_error("Invalid SPIR-V shader");
@@ -674,7 +722,7 @@ VkPipeline VulkanScene::Impl::pipeline(const PipelineKey& key) {
     if(const auto found=pipelines.find(key);found!=pipelines.end())return found->second;
     VkShaderModule vertex{},fragment{};VkPipeline result{};
     try {
-        vertex=shader("raster.vert.spv");fragment=shader("raster.frag.spv");
+        vertex=shader("raster.vert.spv");fragment=shader(key.shadow?"raster_shadow.frag.spv":"raster.frag.spv");
         const std::array<VkBool32,2> specialization{key.shadow,key.sky};
         const std::array<VkSpecializationMapEntry,2> entries{{{4,0,sizeof(VkBool32)},{6,sizeof(VkBool32),sizeof(VkBool32)}}};
         VkSpecializationInfo constants{std::uint32_t(entries.size()),entries.data(),sizeof(specialization),specialization.data()};
@@ -689,6 +737,7 @@ VkPipeline VulkanScene::Impl::pipeline(const PipelineKey& key) {
         VkPipelineDepthStencilStateCreateInfo depth_test{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};depth_test.depthTestEnable=key.depth_test;depth_test.depthWriteEnable=key.depth_write;depth_test.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;
         std::array<VkPipelineColorBlendAttachmentState,5> blending{};
         for(auto& state:blending)state.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
+        if(!key.auxiliary)for(std::size_t i=1;i<blending.size();++i)blending[i].colorWriteMask=0;
         const auto factor=[](BlendFactor value){switch(value){case BlendFactor::Zero:return VK_BLEND_FACTOR_ZERO;case BlendFactor::One:return VK_BLEND_FACTOR_ONE;case BlendFactor::SourceAlpha:return VK_BLEND_FACTOR_SRC_ALPHA;case BlendFactor::InverseSourceAlpha:return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;}return VK_BLEND_FACTOR_ONE;};
         if(key.blend){auto& state=blending[0];state.blendEnable=VK_TRUE;state.srcColorBlendFactor=state.srcAlphaBlendFactor=factor(key.source);state.dstColorBlendFactor=state.dstAlphaBlendFactor=factor(key.destination);state.colorBlendOp=state.alphaBlendOp=VK_BLEND_OP_ADD;}
         VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};blend.attachmentCount=key.shadow?0:5;blend.pAttachments=blending.data();
@@ -714,6 +763,7 @@ void VulkanScene::Impl::destroy_swapchain() noexcept {
 }
 
 void VulkanScene::Impl::create_swapchain() {
+    ++material_epoch;
     int width=0,height=0;if(!SDL_GetWindowSizeInPixels(window,&width,&height))throw std::runtime_error(SDL_GetError());
     if(width<=0||height<=0)return;
     check(vkDeviceWaitIdle(device),"wait swapchain recreation");completed();destroy_swapchain();
@@ -791,14 +841,14 @@ void VulkanScene::Impl::create_swapchain() {
     if(scene)for(const auto& entity:scene->instances){
         for(const bool effects_enabled:{false,true}){
             const auto draw=original_material_draw_state(entity.material_state,effects_enabled);
-            for(const auto& pass:draw.passes){const auto raster=effective_raster(entity,pass);pipeline({false,raster.blend,raster.depth_test,raster.depth_write,raster.source_blend,raster.destination_blend,entity.source_cull_mode});if(supplemental_shadows_allowed()&&effective.shadow_cascades&&this->capabilities.max_shadow_cascades)pipeline({true,false,true,true,raster.source_blend,raster.destination_blend,entity.source_cull_mode});}
+            for(const auto& pass:draw.passes){const auto raster=effective_raster(entity,pass);pipeline({false,raster.blend,raster.depth_test,raster.depth_write,raster.source_blend,raster.destination_blend,entity.source_cull_mode,false,auxiliary_outputs()});if(supplemental_shadows_allowed()&&effective.shadow_cascades&&this->capabilities.max_shadow_cascades)pipeline({true,false,true,true,raster.source_blend,raster.destination_blend,entity.source_cull_mode});}
         }
     }
     if(scene&&scene->sky)for(const auto& face:scene->sky->faces){
         const auto draw=original_material_draw_state(face.material_state,false);
         if(draw.technique!=MaterialTechnique::FixedFunction||draw.passes.size()!=1)throw std::runtime_error("Source sky requires one fixed bitmap pass");
         const auto raster=apply_original_model_alpha(draw.passes[0].raster,face.original_alpha);
-        pipeline({false,raster.blend,true,false,raster.source_blend,raster.destination_blend,1,true});
+        pipeline({false,raster.blend,true,false,raster.source_blend,raster.destination_blend,1,true,auxiliary_outputs()});
         const auto levels=[&](const Image& image){return resolved.texture_filtering==quality::TextureFiltering::Original?image.source_levels:image.levels;};
         const auto index=face.texture_index;
         const auto& texture=resolved.texture_filtering!=quality::TextureFiltering::Original&&filtering_images[index].handle?filtering_images[index]:textures[index];
@@ -831,24 +881,44 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
     auto frame=source_frame;
     if(frame.overlay&&!frame.overlay->draw_world){frame.instances={};frame.effects=nullptr;}
     if(&frame.scene!=scene)throw std::runtime_error("Vulkan frame changed cached scene identity");
-    check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX),"wait frame fence");completed();
-    if(rays&&history_epoch!=frame.history_epoch)rays->invalidate_history();
-    history_epoch=frame.history_epoch;
-    if(recreate)create_swapchain();if(recreate||!swapchain)return false;
+    // CPU-only material preparation overlaps the previous frame's GPU work; everything
+    // that touches resources that frame may still read waits for its fence first.
+    const auto perfvk_draw_t0=std::chrono::steady_clock::now(); // PERFVK-TEMP
+    struct PerfvkDrawTimer{Impl& self;std::chrono::steady_clock::time_point t0;~PerfvkDrawTimer(){self.perfvk_draw_ns+=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-t0).count());}} perfvk_timer{*this,perfvk_draw_t0}; // PERFVK-TEMP
+    perfvk_marks[0]=std::chrono::steady_clock::now(); // PERFVK-TEMP
+    bool frame_waited=false;
+    const auto wait_frame=[&]{
+        if(frame_waited)return;
+        const auto perfvk_t0=std::chrono::steady_clock::now(); // PERFVK-TEMP
+        check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX),"wait frame fence");
+        perfvk_wait_ns+=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-perfvk_t0).count());++perfvk_waits; // PERFVK-TEMP
+        completed();
+        if(rays&&history_epoch!=frame.history_epoch)rays->invalidate_history();
+        history_epoch=frame.history_epoch;frame_waited=true;
+    };
+    if(recreate||!swapchain){wait_frame();if(recreate)create_swapchain();if(recreate||!swapchain)return false;}
     frame_quality=resolved;
     if(frame_quality.ssao&&!frame.camera.projection_known){frame_quality.ssao=false;frame_quality.ssao_samples=0;frame_quality.fallbacks|=quality::SsaoUnavailable;diag.quality_fallback_reason="SSAO requires a source-known native camera projection";}
-    if(quality_passes&&prepared_ssao!=frame_quality.ssao){auto effective=frame_quality;if(!supplemental_shadows_allowed()){effective.shadows=quality::ShadowQuality::Off;effective.shadow_cascades=effective.shadow_size=0;}quality_passes->prepare(extent,effective);prepared_ssao=frame_quality.ssao;}
-    update_globals(frame);ensure_materials(std::max(frame.instances.size(),scene->instances.size())+(scene->sky?scene->sky->faces.size():0));prepare_materials(frame);
+    if(quality_passes&&prepared_ssao!=frame_quality.ssao){wait_frame();auto effective=frame_quality;if(!supplemental_shadows_allowed()){effective.shadows=quality::ShadowQuality::Off;effective.shadow_cascades=effective.shadow_size=0;}quality_passes->prepare(extent,effective);prepared_ssao=frame_quality.ssao;}
+    const auto material_count=std::max(frame.instances.size(),scene->instances.size())+(scene->sky?scene->sky->faces.size():0);
+    if(material_count>material_bindings.size())wait_frame();
+    ensure_materials(material_count);prepare_materials(frame);
+    perfvk_marks[1]=std::chrono::steady_clock::now(); // PERFVK-TEMP
+    wait_frame();
+    perfvk_marks[2]=std::chrono::steady_clock::now(); // PERFVK-TEMP
+        update_globals(frame);apply_materials();
     if(rays){
         if(environments.empty())rays->update_environment({});
         else {const auto& environment=environments.begin()->second;rays->update_environment({environment.irradiance.view,environment.prefiltered.view,environment.sampler,float(environment.prefiltered.levels-1)});}
     }
     ensure_composite();
     composite->prepare(frame);
-    if(!capture.empty()&&!can_capture)throw std::runtime_error("Surface does not support framebuffer capture");
+    perfvk_marks[3]=std::chrono::steady_clock::now(); // PERFVK-TEMP
+        if(!capture.empty()&&!can_capture)throw std::runtime_error("Surface does not support framebuffer capture");
     if(!capture.empty()&&!capture_buffer.handle)capture_buffer=buffer(VkDeviceSize(extent.width)*extent.height*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     std::uint32_t image_index=0;const auto acquired_result=vkAcquireNextImageKHR(device,swapchain,UINT64_MAX,acquired,VK_NULL_HANDLE,&image_index);
-    if(acquired_result==VK_ERROR_OUT_OF_DATE_KHR){recreate=true;return false;}
+    perfvk_marks[4]=std::chrono::steady_clock::now(); // PERFVK-TEMP
+        if(acquired_result==VK_ERROR_OUT_OF_DATE_KHR){recreate=true;return false;}
     if(acquired_result!=VK_SUBOPTIMAL_KHR)check(acquired_result,"acquire swapchain image");
     submitted_instances=frame.instances;
     const auto submitted=submitted_scene_counts(frame);
@@ -889,6 +959,7 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
         VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_SHADER_READ_BIT;barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;barrier.buffer=mesh.uv2.handle;barrier.size=VK_WHOLE_SIZE;
         vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,1,&barrier,0,nullptr);++uploaded_copies;uploaded_bytes+=source.tertiary_uv.size_bytes();
     }
+    perfvk_marks[5]=std::chrono::steady_clock::now(); // PERFVK-TEMP
     composite->record_uploads(command);
     if(timestamp_pool)vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timestamp_pool,2);
     active_frame=&frame;
@@ -898,7 +969,8 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
     VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};pass.renderPass=target->render_pass();pass.framebuffer=target->framebuffer();pass.renderArea={{0,0},extent};pass.clearValueCount=6;pass.pClearValues=clear.data();vkCmdBeginRenderPass(command,&pass,VK_SUBPASS_CONTENTS_INLINE);
     const VkViewport viewport{0,0,float(extent.width),float(extent.height),0,1};const VkRect2D scissor{{0,0},extent};vkCmdSetViewport(command,0,1,&viewport);vkCmdSetScissor(command,0,1,&scissor);
     record_geometry(command,false);vkCmdEndRenderPass(command);
-    const bool high_quality=resolved.effective_preset==quality::Preset::Ultra&&rays&&diag.rt_requested==7u;
+    perfvk_marks[6]=std::chrono::steady_clock::now(); // PERFVK-TEMP
+        const bool high_quality=resolved.effective_preset==quality::Preset::Ultra&&rays&&diag.rt_requested==7u;
     const auto output=rays?rays->record(frame,command,frame.camera.view_position,resolved.denoising,high_quality,resolved.internal_hdr):RayTracingOutput{};
     diag.rt_enabled=output.effects;if(rays){diag.rt_supported_effects=rays->available_effects();diag.rt_fallback_reason=rays->fallback_reason();}
     diag.rt_high_quality=output.effects&&rays->high_quality();diag.rt_rays_per_valid_pixel=output.effects?rays->ray_budget_per_valid_pixel():0;diag.rt_denoise_radius=output.effects?rays->spatial_radius():0;
@@ -923,7 +995,8 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
     }
     if(timestamp_pool)vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timestamp_pool,1);
     check(vkEndCommandBuffer(command),"end frame");
-    const VkPipelineStageFlags wait=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    perfvk_marks[7]=std::chrono::steady_clock::now(); // PERFVK-TEMP
+        const VkPipelineStageFlags wait=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.waitSemaphoreCount=1;submit.pWaitSemaphores=&acquired;submit.pWaitDstStageMask=&wait;submit.commandBufferCount=1;submit.pCommandBuffers=&command;submit.signalSemaphoreCount=1;submit.pSignalSemaphores=&rendered[image_index];
     check(vkResetFences(device,1,&fence),"reset frame fence");check(vkQueueSubmit(graphics,1,&submit,fence),"submit frame");timing_pending=timestamp_pool!=VK_NULL_HANDLE;frame_pending=true;composite->submitted();
     for(std::size_t i=0;i<meshes.size();++i){meshes[i].pose_revision=frame.scene.meshes[i].pose_revision;meshes[i].tangent_revision=frame.scene.meshes[i].pose_revision;}
@@ -931,7 +1004,10 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
     diag.composition_upload_waits+=stats.upload_waits;
     diag.frame_upload_copies+=uploaded_copies;diag.frame_upload_bytes+=uploaded_bytes;frame_upload_pending=uploaded_copies!=0;
     VkPresentInfoKHR presentation{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};presentation.waitSemaphoreCount=1;presentation.pWaitSemaphores=&rendered[image_index];presentation.swapchainCount=1;presentation.pSwapchains=&swapchain;presentation.pImageIndices=&image_index;
+    perfvk_marks[8]=std::chrono::steady_clock::now(); // PERFVK-TEMP
     const auto result=vkQueuePresentKHR(present,&presentation);
+    perfvk_marks[9]=std::chrono::steady_clock::now(); // PERFVK-TEMP
+    perfvk_report(); // PERFVK-TEMP
     if(result==VK_ERROR_OUT_OF_DATE_KHR){recreate=true;return false;}
     if(result==VK_SUBOPTIMAL_KHR)recreate=true;else check(result,"present frame");
     ++diag.frames;diag.validation_errors=validation_errors.load();diag.validation_warnings=validation_warnings.load();
@@ -950,6 +1026,8 @@ void VulkanScene::Impl::save_capture(const std::filesystem::path& path) {
 
 void VulkanScene::Impl::cleanup() noexcept {
     VulkanDispatchScope scope(dispatch);
+    if(perfvk_phase_frames){std::fprintf(stderr,"PERFVKAVG");for(const auto v:perfvk_phase)std::fprintf(stderr," %.0f",v/perfvk_phase_frames);std::fprintf(stderr,"\n");} // PERFVK-TEMP
+    if(perfvk_waits)std::fprintf(stderr,"PERFVK fence waits=%llu avg_wait_us=%.1f avg_draw_us=%.1f\n",(unsigned long long)perfvk_waits,perfvk_wait_ns/1e3/perfvk_waits,perfvk_draw_ns/1e3/perfvk_waits); // PERFVK-TEMP
     if(device&&vkDeviceWaitIdle)vkDeviceWaitIdle(device);
     abort_upload();for(auto& upload:pending_uploads)release_upload(upload);pending_uploads.clear();
     rays.reset();composite.reset();destroy_swapchain();
@@ -961,7 +1039,7 @@ void VulkanScene::Impl::cleanup() noexcept {
         for(auto& texture:textures)destroy(texture);destroy(neutral);destroy(neutral_cube);destroy(neutral_shadow);destroy(globals_buffer);destroy(sky_globals_buffer);destroy(material_buffer);destroy(quality_buffer);destroy(lighting_buffer);destroy(neutral_shadow_buffer);destroy(zero_attribute);
         if(raster_layout)vkDestroyPipelineLayout(device,raster_layout,nullptr);
         if(descriptor_pool)vkDestroyDescriptorPool(device,descriptor_pool,nullptr);if(raster_set_layout)vkDestroyDescriptorSetLayout(device,raster_set_layout,nullptr);
-        for(const auto& [key,value]:samplers)vkDestroySampler(device,value,nullptr);samplers.clear();
+        for(const auto& [key,value]:samplers)vkDestroySampler(device,value,nullptr);samplers.clear();sampler_front={};
         save_pipeline_cache();
         if(timestamp_pool)vkDestroyQueryPool(device,timestamp_pool,nullptr);if(pipeline_cache)vkDestroyPipelineCache(device,pipeline_cache,nullptr);
         if(sampler)vkDestroySampler(device,sampler,nullptr);if(fence)vkDestroyFence(device,fence,nullptr);if(acquired)vkDestroySemaphore(device,acquired,nullptr);if(command_pool)vkDestroyCommandPool(device,command_pool,nullptr);if(vkDestroyDevice)vkDestroyDevice(device,nullptr);device={};
@@ -986,14 +1064,17 @@ VkSampler VulkanScene::Impl::material_sampler(const SamplerState& state,std::uin
     const auto filtering=allow_quality?resolved.texture_filtering:quality::TextureFiltering::Original;
     const float anisotropy=filtering==quality::TextureFiltering::Anisotropic?resolved.anisotropy:1.0f;
     const std::array<unsigned,7> key{unsigned(state.u),unsigned(state.v),unsigned(state.w),unsigned(state.linear)|(unsigned(state.filter_explicit)<<1),levels,unsigned(filtering),std::bit_cast<unsigned>(anisotropy)};
-    if(const auto found=samplers.find(key);found!=samplers.end())return found->second;
+    std::uint32_t hash=2166136261u;for(const auto value:key)hash=(hash^value)*16777619u;
+    auto& slot=sampler_front[(hash^(hash>>16))&(sampler_front.size()-1)];
+    if(slot.sampler&&slot.key==key)return slot.sampler;
+    if(const auto found=samplers.find(key);found!=samplers.end()){slot={key,found->second};return found->second;}
     const auto address=[](AddressMode mode){switch(mode){case AddressMode::Clamp:return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;case AddressMode::Mirror:return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;default:return VK_SAMPLER_ADDRESS_MODE_REPEAT;}};
     VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};info.minFilter=info.magFilter=state.filter_explicit&&!state.linear?VK_FILTER_NEAREST:VK_FILTER_LINEAR;
     info.mipmapMode=state.linear?VK_SAMPLER_MIPMAP_MODE_LINEAR:VK_SAMPLER_MIPMAP_MODE_NEAREST;info.addressModeU=address(state.u);info.addressModeV=address(state.v);info.addressModeW=address(state.w);info.maxLod=float(levels-1);
     if(filtering!=quality::TextureFiltering::Original){info.minFilter=info.magFilter=VK_FILTER_LINEAR;info.mipmapMode=VK_SAMPLER_MIPMAP_MODE_LINEAR;}
     info.anisotropyEnable=filtering==quality::TextureFiltering::Anisotropic&&sampler_anisotropy;info.maxAnisotropy=info.anisotropyEnable?anisotropy:1;
     VkSampler result{};check(vkCreateSampler(device,&info,nullptr,&result),"create source material sampler");
-    try{samplers.emplace(key,result);}catch(...){vkDestroySampler(device,result,nullptr);throw;}return result;
+    try{samplers.emplace(key,result);}catch(...){vkDestroySampler(device,result,nullptr);throw;}slot={key,result};return result;
 }
 
 void VulkanScene::Impl::update_globals(const FrameSnapshot& frame) {
@@ -1025,6 +1106,31 @@ void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
     if(frame.source_lighting)lighting=*frame.source_lighting;
     else if(scene->world&&frame.visuals)lighting=source_lighting_state(*scene->world,*frame.visuals);
     const auto sky_faces=scene->sky&&frame.sky?scene->sky->faces.size():0;
+    MaterialFrameKey frame_key;std::memset(&frame_key,0,sizeof(frame_key));
+    frame_key.epoch=material_epoch;frame_key.shadow_image=shadow_image_info();frame_key.shadow_buffer=shadow_buffer_info();frame_key.device=lighting_device;
+    frame_key.shadow_cascades=frame_quality.shadow_cascades;frame_key.texture_filtering=std::uint32_t(resolved.texture_filtering);
+    frame_key.effects_enabled=frame.source_effects_enabled;frame_key.visuals=frame.visuals?(frame.visuals->view_inputs_known?2:1):0;
+    frame_key.supplemental_shadows=supplemental_shadows_allowed();frame_key.pbr=resolved.pbr;
+    const bool memo_frame=std::memcmp(&frame_key,&material_frame_key,sizeof(frame_key))==0;
+    std::memcpy(&material_frame_key,&frame_key,sizeof(frame_key));
+    enum ReasonOp:std::uint8_t{PaddingReason,InheritedReason,IncompleteReason};
+    constexpr const char* padding_reason="Original texture padding or encoded postfilter output is unproven; native provided pixels are not claimed bit-exact";
+    constexpr const char* inherited_reason="Original inherited sampler filtering is not recovered; native sampling is reported, not source parity";
+    constexpr const char* incomplete_reason="Original material requires unproven source lighting, constants, textures or vertex channels";
+    constexpr const char* caster_reason="Raster shadow casters with unproven source draw transparency are excluded";
+    constexpr const char* sun_reason="Original Normal/cube artistic SUN has no proven physical shadow-receiver binding";
+    const auto same=[](const auto& a,const auto& b){return std::memcmp(&a,&b,sizeof(a))==0;};
+    const auto memo_bits=[](const Instance& entity){return std::uint32_t(entity.source_sprite_no_depth_write)|std::uint32_t(entity.source_sprite)<<1|std::uint32_t(entity.source_sprite_state_known)<<2|std::uint32_t(entity.native_prepared_inactive)<<3|std::uint32_t(entity.original_alpha.has_value())<<4|std::uint32_t(entity.source_lighting_cache!=nullptr)<<5;};
+    const auto write_lighting=[&](std::size_t i,const SourceLightingUniforms& source_light){
+        auto* light_written=lighting_written.data()+lighting_stride*(i+1);
+        if(std::memcmp(light_written,&source_light,sizeof(source_light))==0)return;
+        const auto* computed=reinterpret_cast<const std::byte*>(&source_light);std::uint32_t lines=0;
+        for(std::size_t line=0;line<lighting_lines;++line){
+            const auto offset=line*lighting_line;
+            if(std::memcmp(light_written+offset,computed+offset,lighting_line)!=0){std::memcpy(light_written+offset,computed+offset,lighting_line);lines|=1u<<line;}
+        }
+        pending_lighting_writes.push_back({std::uint32_t(i),lines});
+    };
     for(std::size_t slot=0;slot<frame.instances.size()+sky_faces;++slot){
         const bool sky=slot>=frame.instances.size();
         const auto face_index=sky?slot-frame.instances.size():0;
@@ -1041,6 +1147,34 @@ void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
         const auto& mesh=meshes[mesh_index];auto& binding=material_bindings[i];
         const auto& mesh_view=frame.scene.meshes[mesh_index];
         if(entity&&(entity->source_cull_mode<1||entity->source_cull_mode>3))throw std::runtime_error("Invalid Original raster cull mode");
+        auto& memo=binding.memo;
+        if(!sky&&memo_frame&&memo.valid&&binding.initialized&&same(memo.state,source)&&memo.flags==flags&&memo.mesh_index==mesh_index&&memo.cull_mode==entity->source_cull_mode&&
+           memo.bits==memo_bits(*entity)&&memo.kind==entity->kind&&memo.texture==entity->texture_index&&(!alpha||same(memo.alpha,*alpha))&&(!cache||same(memo.cache,*cache))&&
+           memo.tangent_provenance==mesh_view.tangent_provenance&&memo.tertiary_uv==mesh_view.tertiary_uv.size()&&memo.vertices==mesh_view.vertices.size()&&binding.source_material==entity->material){
+            // Lighting still follows the frame; the material reads only these fields of it.
+            const OriginalMaterialDrawState memo_draw{memo.technique,{}};
+            const auto source_light=source_lighting_uniforms(lighting,source,flags,alpha,cache,&memo_draw,&lighting_device);
+            const auto* previous=lighting_written.data()+lighting_stride*(i+1);const auto* computed=reinterpret_cast<const std::byte*>(&source_light);
+            constexpr auto tail=offsetof(SourceLightingUniforms,specular);
+            bool material_inputs_same=std::memcmp(previous+tail,computed+tail,sizeof(SourceLightingUniforms)-tail)==0;
+            for(std::size_t light=0;light<source_light.lights.size()&&material_inputs_same;++light){
+                const auto offset=offsetof(SourceLightingUniforms,lights)+light*sizeof(SourceLight)+offsetof(SourceLight,cone_enabled);
+                material_inputs_same=std::memcmp(previous+offset,computed+offset,sizeof(SourceLight::cone_enabled))==0;
+            }
+            if(material_inputs_same){
+                for(unsigned op=0;op<memo.reason_op_count;++op){
+                    if(memo.reason_ops[op]==PaddingReason)diag.source_material_fallback_reason=padding_reason;
+                    else if(memo.reason_ops[op]==InheritedReason){if(diag.source_material_fallback_reason.empty())diag.source_material_fallback_reason=inherited_reason;}
+                    else diag.source_material_fallback_reason=incomplete_reason;
+                }
+                if(memo.caster_missing){++diag.incomplete_shadow_casters;diag.quality_fallback_reason=caster_reason;frame_quality.fallbacks|=quality::ShadowsUnavailable;}
+                if(memo.sun_unbound){frame_quality.fallbacks|=quality::ShadowsUnavailable;diag.quality_fallback_reason=sun_reason;}
+                write_lighting(i,source_light);
+                continue;
+            }
+        }
+        memo.reason_op_count=0;memo.caster_missing=memo.sun_unbound=false;
+        const auto record_reason=[&](ReasonOp op){if(memo.reason_op_count<memo.reason_ops.size())memo.reason_ops[memo.reason_op_count]=op;++memo.reason_op_count;};
         const auto draw=original_material_draw_state(source,effects_enabled);
         if(draw.passes.empty()||draw.passes.size()>binding.raster.size())throw std::runtime_error("Invalid Original material draw pass count");
         for(unsigned p=0;p<draw.passes.size();++p){
@@ -1060,9 +1194,9 @@ void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
                 const auto& texture=textures[*index];if(!texture.handle)throw std::runtime_error("Source material changed immutable texture references");
                 image_ptr=resolved.texture_filtering!=quality::TextureFiltering::Original&&filtering_images[*index].handle?&filtering_images[*index]:&texture;material.config[1]|=1u<<slot;
                 const auto& original=scene->gpu_textures[*index];
-                if(original.runtime&&(!original.runtime->original_padding_known||!original.runtime->postfilter_output_known))diag.source_material_fallback_reason="Original texture padding or encoded postfilter output is unproven; native provided pixels are not claimed bit-exact";
+                if(original.runtime&&(!original.runtime->original_padding_known||!original.runtime->postfilter_output_known)){diag.source_material_fallback_reason=padding_reason;record_reason(PaddingReason);}
                 if((cube&&texture.faces!=6)||(!cube&&texture.faces!=1&&!(slot==4&&material_uses_cube(draw.technique))))complete=false;
-                if(!sampling.filter_explicit&&diag.source_material_fallback_reason.empty())diag.source_material_fallback_reason="Original inherited sampler filtering is not recovered; native sampling is reported, not source parity";
+                if(!sampling.filter_explicit){if(diag.source_material_fallback_reason.empty())diag.source_material_fallback_reason=inherited_reason;record_reason(InheritedReason);}
             }
             const auto view=cube?(image_ptr->faces==6?image_ptr->view:neutral_cube.view):image_ptr->flat_view;
             const auto levels=resolved.texture_filtering==quality::TextureFiltering::Original?image_ptr->source_levels:image_ptr->levels;
@@ -1116,7 +1250,7 @@ void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
         const auto& base_raster=binding.raster[0];
         const auto caster=entity&&supplemental_shadows_allowed()?raster_shadow_caster(*entity,draw.technique,base_raster,alpha):std::optional<bool>{false};
         binding.shadow_caster=caster.value_or(false);
-        if(!caster&&frame_quality.shadow_cascades&&supplemental_shadows_allowed()){++diag.incomplete_shadow_casters;diag.quality_fallback_reason="Raster shadow casters with unproven source draw transparency are excluded";frame_quality.fallbacks|=quality::ShadowsUnavailable;}
+        if(!caster&&frame_quality.shadow_cascades&&supplemental_shadows_allowed()){++diag.incomplete_shadow_casters;diag.quality_fallback_reason=caster_reason;frame_quality.fallbacks|=quality::ShadowsUnavailable;memo.caster_missing=true;}
         if(!material_requires_tangent(draw.technique))complete=complete&&source_light.status[0]!=0;
         if(entity&&(entity->kind==InstanceKind::Model||entity->source_sprite)&&draw.technique==MaterialTechnique::FixedFunction&&!alpha)complete=false;
         if(draw.technique==MaterialTechnique::Water)complete=complete&&source.bump_matrix_known;
@@ -1128,40 +1262,57 @@ void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
         const bool source_sun_known=source_light.status[0]!=0&&sun_slot>0&&sun_slot<=source_light.status[1]&&sun_slot<=8&&source_light.lights[sun_slot-1].cone_enabled[2]!=0;
         const bool physical_sun=source_sun_known&&frame.visuals&&frame.visuals->view_inputs_known&&(!fixed_function||source_light.controls[0]!=0);
         material.extra[2]=!sky&&pbr_known&&physical_sun?1.0f:0.0f;
-        if(frame_quality.shadow_cascades&&supplemental_shadows_allowed()&&material_requires_tangent(draw.technique)&&material.extra[2]==0){frame_quality.fallbacks|=quality::ShadowsUnavailable;diag.quality_fallback_reason="Original Normal/cube artistic SUN has no proven physical shadow-receiver binding";}
+        if(frame_quality.shadow_cascades&&supplemental_shadows_allowed()&&material_requires_tangent(draw.technique)&&material.extra[2]==0){frame_quality.fallbacks|=quality::ShadowsUnavailable;diag.quality_fallback_reason=sun_reason;memo.sun_unbound=true;}
         material.config[2]=complete?1u:0u;
-        if(!complete)diag.source_material_fallback_reason="Original material requires unproven source lighting, constants, textures or vertex channels";
-        auto* mapped=static_cast<std::byte*>(material_buffer.mapped)+material_stride*(i+1);
-        if(!binding.initialized||std::memcmp(&binding.value,&material,sizeof(material))!=0)std::memcpy(mapped,&material,sizeof(material));
-        auto* light_written=lighting_written.data()+lighting_stride*(i+1);
-        if(std::memcmp(light_written,&source_light,sizeof(source_light))!=0){
-            std::memcpy(light_written,&source_light,sizeof(source_light));
-            std::memcpy(static_cast<std::byte*>(lighting_buffer.mapped)+lighting_stride*(i+1),&source_light,sizeof(source_light));
-        }
+        if(!complete){diag.source_material_fallback_reason=incomplete_reason;record_reason(IncompleteReason);}
+        if(!binding.initialized||std::memcmp(&binding.value,&material,sizeof(material))!=0)pending_material_writes.push_back(std::uint32_t(i));
+        write_lighting(i,source_light);
         const auto frame_buffer=sky?sky_globals_buffer.handle:globals_buffer.handle;
         const std::array<VkDescriptorBufferInfo,6> buffers{{{frame_buffer,0,sizeof(VulkanGlobals)},{material_buffer.handle,material_stride*(i+1),sizeof(VulkanMaterial)},{quality_buffer.handle,0,sizeof(quality::QualityUniforms)},shadow_buffer_info(),{globals_buffer.handle,0,128},{lighting_buffer.handle,lighting_stride*(i+1),sizeof(SourceLightingUniforms)}}};
         const std::string_view material_name=sky?std::string_view{}:std::string_view(entity->material);
         if(!sky&&binding.initialized&&(binding.source_material!=material_name||std::memcmp(images.data(),binding.images.data(),9*sizeof(VkDescriptorImageInfo))!=0))material_identity_changed=true;
         if(binding.source_material!=material_name)binding.source_material=material_name;
         if(!binding.initialized||std::memcmp(images.data(),binding.images.data(),sizeof(images))!=0||std::memcmp(buffers.data(),binding.buffers.data(),sizeof(buffers))!=0){
-            constexpr std::array<unsigned,12> image_slots{0,2,3,4,5,6,7,8,9,12,16,17};constexpr std::array<unsigned,6> buffer_slots{1,10,11,13,14,15};
-            const VkDescriptorImageInfo caster_depth{neutral_shadow_sampler,neutral_shadow.view,neutral_shadow_layout};
-            std::array<VkWriteDescriptorSet,36> writes{};
-            for(unsigned variant=0;variant<2;++variant){
-                const auto set=variant?binding.shadow_set:binding.set;
-                for(unsigned slot=0;slot<12;++slot){auto& write=writes[variant*18+slot];write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;write.dstSet=set;write.dstBinding=image_slots[slot];write.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;write.descriptorCount=1;write.pImageInfo=variant&&slot==9?&caster_depth:&images[slot];}
-                for(unsigned slot=0;slot<6;++slot){auto& write=writes[variant*18+slot+12];write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;write.dstSet=set;write.dstBinding=buffer_slots[slot];write.descriptorType=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;write.descriptorCount=1;write.pBufferInfo=&buffers[slot];}
-            }
-            vkUpdateDescriptorSets(device,std::uint32_t(writes.size()),writes.data(),0,nullptr);
+            pending_descriptor_writes.push_back(std::uint32_t(i));
             binding.images=images;binding.buffers=buffers;
         }
         binding.value=material;binding.initialized=true;
+        memo.valid=!sky&&memo.reason_op_count<=memo.reason_ops.size();
+        if(memo.valid){
+            std::memcpy(&memo.state,&source,sizeof(source));if(alpha)std::memcpy(&memo.alpha,alpha,sizeof(*alpha));if(cache)std::memcpy(&memo.cache,cache,sizeof(*cache));
+            memo.texture=entity->texture_index;memo.tertiary_uv=mesh_view.tertiary_uv.size();memo.vertices=mesh_view.vertices.size();
+            memo.flags=flags;memo.mesh_index=mesh_index;memo.cull_mode=entity->source_cull_mode;memo.bits=memo_bits(*entity);memo.kind=entity->kind;
+            memo.tangent_provenance=mesh_view.tangent_provenance;memo.technique=draw.technique;
+        }
     }
-    if(material_identity_changed&&rays)rays->invalidate_history();
+    pending_material_identity_change=pending_material_identity_change||material_identity_changed;
     if(resolved.texture_filtering!=quality::TextureFiltering::Original&&!filtering_precision_reason.empty()){
         if(!diag.source_material_fallback_reason.empty())diag.source_material_fallback_reason+="; ";
         diag.source_material_fallback_reason+=filtering_precision_reason;
     }
+}
+
+void VulkanScene::Impl::apply_materials() {
+    for(const auto i:pending_material_writes)std::memcpy(static_cast<std::byte*>(material_buffer.mapped)+material_stride*(i+1),&material_bindings[i].value,sizeof(VulkanMaterial));
+    for(const auto [i,lines]:pending_lighting_writes){
+        auto* mapped=static_cast<std::byte*>(lighting_buffer.mapped)+lighting_stride*(i+1);const auto* written=lighting_written.data()+lighting_stride*(i+1);
+        for(auto remaining=lines;remaining;remaining&=remaining-1){const auto offset=std::size_t(std::countr_zero(remaining))*lighting_line;std::memcpy(mapped+offset,written+offset,lighting_line);}
+    }
+    constexpr std::array<unsigned,12> image_slots{0,2,3,4,5,6,7,8,9,12,16,17};constexpr std::array<unsigned,6> buffer_slots{1,10,11,13,14,15};
+    const VkDescriptorImageInfo caster_depth{neutral_shadow_sampler,neutral_shadow.view,neutral_shadow_layout};
+    for(const auto i:pending_descriptor_writes){
+        const auto& binding=material_bindings[i];
+        std::array<VkWriteDescriptorSet,36> writes{};
+        for(unsigned variant=0;variant<2;++variant){
+            const auto set=variant?binding.shadow_set:binding.set;
+            for(unsigned slot=0;slot<12;++slot){auto& write=writes[variant*18+slot];write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;write.dstSet=set;write.dstBinding=image_slots[slot];write.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;write.descriptorCount=1;write.pImageInfo=variant&&slot==9?&caster_depth:&binding.images[slot];}
+            for(unsigned slot=0;slot<6;++slot){auto& write=writes[variant*18+slot+12];write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;write.dstSet=set;write.dstBinding=buffer_slots[slot];write.descriptorType=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;write.descriptorCount=1;write.pBufferInfo=&binding.buffers[slot];}
+        }
+        vkUpdateDescriptorSets(device,std::uint32_t(writes.size()),writes.data(),0,nullptr);
+    }
+    pending_material_writes.clear();pending_lighting_writes.clear();pending_descriptor_writes.clear();
+    if(pending_material_identity_change&&rays)rays->invalidate_history();
+    pending_material_identity_change=false;
 }
 
 void VulkanScene::Impl::record_sky(VkCommandBuffer cmd) {
@@ -1175,7 +1326,7 @@ void VulkanScene::Impl::record_sky(VkCommandBuffer cmd) {
         const std::array<VkDeviceSize,4> offsets{},strides{sizeof(assets::Vertex),mesh.uv1.handle?8u:0u,mesh.uv2.handle?16u:0u,0};
         vkCmdBindVertexBuffers2(cmd,0,4,buffers.data(),offsets.data(),nullptr,strides.data());vkCmdBindIndexBuffer(cmd,mesh.indices.handle,0,VK_INDEX_TYPE_UINT32);
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,raster_layout,0,1,&binding.set,0,nullptr);
-        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline({false,raster.blend,true,false,raster.source_blend,raster.destination_blend,1,true}));
+        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline({false,raster.blend,true,false,raster.source_blend,raster.destination_blend,1,true,auxiliary_outputs()}));
         VulkanDraw push{};push.model=active_frame->sky->model_to_world[i];
         push.config[1]=raster.color_key?2u:raster.alpha_comparison==AlphaComparison::GreaterEqual?1u:0u;
         push.params={1,1,raster.blend?face.material_state.entity_alpha:1,raster.alpha_reference};
@@ -1189,23 +1340,32 @@ void VulkanScene::Impl::record_geometry(VkCommandBuffer cmd,bool shadow,unsigned
     if(shadow&&!supplemental_shadows_allowed())return;
     // 0x100552f0: 10054c20(0) opaque list, 10054220/10011df0 sky, 10054c20(4) sorted transparent list.
     const auto opaque=rendering::source_entity_draw_order(*active_frame,draw_order);
+    // Bound vertex/index buffers and pipeline persist across draws in this command
+    // buffer (strides are dynamic state); rebinding identical objects draws nothing new.
+    const Mesh* bound_mesh=nullptr;VkPipeline bound_pipeline=VK_NULL_HANDLE;
+    PipelineKey looked_up_key{};VkPipeline looked_up=VK_NULL_HANDLE;const bool auxiliary=shadow||auxiliary_outputs();
     for(std::size_t k=0;k<=draw_order.size();++k){
-        if(!shadow&&k==opaque)record_sky(cmd);
+        if(!shadow&&k==opaque){record_sky(cmd);bound_mesh=nullptr;bound_pipeline=VK_NULL_HANDLE;}
         if(k==draw_order.size())break;
         const auto i=draw_order[k];
         const auto& entity=active_frame->instances[i];if(!instance_visible(entity))continue;
         const auto& mesh=meshes[entity.mesh_index];if(!mesh.count)continue;
         const auto& source=entity.material_state;const auto& material=material_bindings[i];
         if(shadow&&!material.shadow_caster)continue;
-        const std::array<VkBuffer,4> buffers{mesh.vertices.handle,mesh.uv1.handle?mesh.uv1.handle:zero_attribute.handle,mesh.uv2.handle?mesh.uv2.handle:zero_attribute.handle,zero_attribute.handle};
-        const std::array<VkDeviceSize,4> offsets{},strides{sizeof(assets::Vertex),mesh.uv1.handle?8u:0u,mesh.uv2.handle?16u:0u,0};
-        vkCmdBindVertexBuffers2(cmd,0,4,buffers.data(),offsets.data(),nullptr,strides.data());vkCmdBindIndexBuffer(cmd,mesh.indices.handle,0,VK_INDEX_TYPE_UINT32);
+        if(&mesh!=bound_mesh){
+            const std::array<VkBuffer,4> buffers{mesh.vertices.handle,mesh.uv1.handle?mesh.uv1.handle:zero_attribute.handle,mesh.uv2.handle?mesh.uv2.handle:zero_attribute.handle,zero_attribute.handle};
+            const std::array<VkDeviceSize,4> offsets{},strides{sizeof(assets::Vertex),mesh.uv1.handle?8u:0u,mesh.uv2.handle?16u:0u,0};
+            vkCmdBindVertexBuffers2(cmd,0,4,buffers.data(),offsets.data(),nullptr,strides.data());vkCmdBindIndexBuffer(cmd,mesh.indices.handle,0,VK_INDEX_TYPE_UINT32);
+            bound_mesh=&mesh;
+        }
         const auto descriptor=shadow?material.shadow_set:material.set;
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,raster_layout,0,1,&descriptor,0,nullptr);
         const auto draw=original_material_draw_state(source,active_frame->source_effects_enabled);
         for(unsigned p=0;p<draw.passes.size();++p){
             const auto& pass=draw.passes[p];const auto& raster=material.raster[p];
-            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline({shadow,shadow?false:raster.blend,shadow?true:raster.depth_test,shadow?true:raster.depth_write,raster.source_blend,raster.destination_blend,entity.source_cull_mode}));
+            const PipelineKey key{shadow,shadow?false:raster.blend,shadow?true:raster.depth_test,shadow?true:raster.depth_write,raster.source_blend,raster.destination_blend,entity.source_cull_mode,false,auxiliary};
+            if(!looked_up||key!=looked_up_key){looked_up=pipeline(key);looked_up_key=key;}
+            if(looked_up!=bound_pipeline){vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,looked_up);bound_pipeline=looked_up;}
             VulkanDraw push{};push.model=entity.model_to_world;push.diffuse=entity.diffuse;push.config[0]=p;push.config[3]=cascade;
             push.config[1]=raster.color_key?2u:raster.alpha_comparison==AlphaComparison::GreaterEqual?1u:0u;
             push.params={pass.uv_scale[0],pass.uv_scale[1],raster.blend?source.entity_alpha:1,raster.alpha_reference};
@@ -1302,6 +1462,7 @@ VulkanScene::Impl::Image VulkanScene::Impl::generate_mips(const Image& source,bo
 }
 
 void VulkanScene::Impl::prepare_filtering() {
+    ++material_epoch;
     if(resolved.texture_filtering==quality::TextureFiltering::Original)return;
     for(std::size_t i=0;i<textures.size();++i){
         const auto& texture=textures[i];

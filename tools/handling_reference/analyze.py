@@ -7,9 +7,9 @@ engine's own time_step (the value the WDL `time` multiplies); native rows are
 active over (T[k-1], T[k]]; a native script event at frame F is active from F*0.5
 ticks. Both use the start of that interval as the event time.
 
-Usage:
-  analyze.py original RUN_DIR [--out-csv F]           -> JSON metrics on stdout
-  analyze.py native SERIES.csv SCRIPT.input [--out-csv F]
+Usage (KIND = straight | steer | bwr | robot, one per plans/*.json):
+  analyze.py original RUN_DIR --kind KIND [--out-csv F]           -> JSON metrics on stdout
+  analyze.py native SERIES.csv SCRIPT.input --kind KIND [--out-csv F]
 """
 import argparse
 import csv
@@ -262,7 +262,9 @@ def steer_metrics(s):
             peak = float(np.max(np.abs(yon[seg])))
             t100 = interp_time(s["t"][seg] - a["t"], np.abs(yon[seg]), 99.9)
             after = window(s, b["t"], b["t"] + 32)
-            t0 = interp_time(s["t"][after] - b["t"], np.abs(yon[after]), 0.01, rising=False)
+            # Signed crossing: the next opposite-lock press can carry yon through zero between samples.
+            sgn = np.sign(np.interp(b["t"], s["t"], yon)) or 1.0
+            t0 = interp_time(s["t"][after] - b["t"], sgn * yon[after], 0.0, rising=False)
             seg2 = window(s, a["t"], b["t"] + 8)
             segs.append({"key": key, "press_after_go_s": (a["t"] - go) / 16, "hold_s": (b["t"] - a["t"]) / 16,
                          "ivme_at_press": float(np.interp(a["t"], s["t"], ivme)),
@@ -299,20 +301,6 @@ def steer_metrics(s):
         m["handbrake_heading_change_deg"] = float(np.degrees(np.unwrap(np.radians(s["pan"][seg])))[-1]
                                                   - np.degrees(np.unwrap(np.radians(s["pan"][seg])))[0]) if len(seg) > 1 else None
     m["collisions_after_go"] = int(np.sum(np.diff((s["collision_ok"][s["t"] > go] > 0).astype(int)) == 1))
-    return m
-
-
-def boost_metrics(s):
-    go = s["go_t"]
-    up = edges(s, "key_cuu", go)
-    m = {}
-    if up:
-        t0 = up[0]["t"]
-        seg = window(s, t0, t0 + 32)
-        m["press_after_go_s"] = (t0 - go) / 16
-        m["start_turbo_peak"] = float(np.nanmax(s["start_turbo"][seg])) if len(seg) else None
-        tt = s["t"][seg] - t0
-        m["ivme_at_s"] = {f"{k:.2f}": float(np.interp(k * 16, tt, s["arac_ivme"][seg])) for k in (0.25, 0.5, 1.0, 1.5)}
     return m
 
 
@@ -463,8 +451,6 @@ def analyze(s, kind):
         out["metrics"] = straight_metrics(s)
     elif kind == "steer":
         out["metrics"] = steer_metrics(s)
-    elif kind == "boost":
-        out["metrics"] = boost_metrics(s)
     elif kind == "bwr":
         out["metrics"] = bwr_metrics(s)
     elif kind == "robot":
@@ -476,7 +462,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", choices=["original", "native"])
     parser.add_argument("inputs", nargs="+")
-    parser.add_argument("--kind", choices=["straight", "steer", "boost", "bwr", "robot"], required=True)
+    parser.add_argument("--kind", choices=["straight", "steer", "bwr", "robot"], required=True)
     parser.add_argument("--out-csv")
     args = parser.parse_args()
     s = load_original(args.inputs[0]) if args.source == "original" else load_native(*args.inputs[:2])

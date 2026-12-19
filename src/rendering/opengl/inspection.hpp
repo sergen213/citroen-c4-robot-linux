@@ -37,32 +37,135 @@ class InspectionScene {
     std::uint64_t source_gpu_texture_count_{}, source_gpu_precision_fallback_count_{};
     std::vector<std::string> source_gpu_fallback_reasons_;
     std::optional<EnhancedTextureFiltering> texture_filtering_;
+    // All source meshes live in four shared buffers (vertices, UV1, tangents,
+    // indices). A vertex slot is one uploaded vertex span (shared by every mesh
+    // with the same span and UV1 span) at `base` vertices into each attribute
+    // arena; meshes draw with glDrawElementsBaseVertex from their index offset.
     struct VertexUpload {
-        GLuint buffer;
+        std::size_t base;
         std::uint64_t revision;
-        GLuint tangent_buffer{};
+        const void* secondary;
+        bool tangent{};
         bool mutable_pose{};
     };
     std::vector<VertexUpload> vertex_uploads_;
     std::vector<std::size_t> vertex_upload_indices_;
-    std::vector<GLuint> index_buffers_, secondary_buffers_;
+    std::vector<std::size_t> index_offsets_; // Bytes into index_arena_.
+    GLuint vertex_arena_{}, secondary_arena_{}, tangent_arena_{}, index_arena_{};
+    // Vertex array objects over the arenas, indexed [UV1 array][tangent array];
+    // other renderers keep using VAO 0.
+    std::array<std::array<GLuint, 2>, 2> arena_vaos_{};
+    GLuint bound_vao_{};
+    // Current values of disabled attributes 3/4 are context state, not VAO state.
+    bool absent_attribute_values_known_{};
+    // The quality shadow program's per-caster uniforms; draw_shadow is their only
+    // writer. Reset every frame, so a relinked program never sees stale values.
+    UniformCache shadow_uniforms_{gl_};
+    // Raster state set by raster()/sprite_cull()/enable(); same validity rules
+    // as the texture shadow below. -1 = unknown.
+    enum Capability : std::size_t { DepthTestCap, BlendCap, CullFaceCap, AlphaTestCap, DitherCap, CapabilityCount };
+    static constexpr std::array<GLenum, CapabilityCount> capabilities_{
+        GL_DEPTH_TEST, GL_BLEND, GL_CULL_FACE, GL_ALPHA_TEST, GL_DITHER};
+    std::array<int, CapabilityCount> enabled_{-1, -1, -1, -1, -1};
+    GLint depth_func_{-1}, depth_mask_{-1}, blend_source_{-1}, blend_destination_{-1}, front_face_{-1}, cull_mode_{-1};
+    void enable(Capability capability, bool on) {
+        if (enabled_[capability] == static_cast<int>(on)) return;
+        if (on) glEnable(capabilities_[capability]); else glDisable(capabilities_[capability]);
+        enabled_[capability] = on;
+    }
+    void depth_func(GLenum value) {
+        if (depth_func_ != static_cast<GLint>(value)) { glDepthFunc(value); depth_func_ = static_cast<GLint>(value); }
+    }
+    void depth_mask(bool value) {
+        if (depth_mask_ != static_cast<GLint>(value)) { glDepthMask(value ? GL_TRUE : GL_FALSE); depth_mask_ = value; }
+    }
+    void blend_func(GLenum source, GLenum destination) {
+        if (blend_source_ == static_cast<GLint>(source) && blend_destination_ == static_cast<GLint>(destination)) return;
+        glBlendFunc(source, destination);
+        blend_source_ = static_cast<GLint>(source);
+        blend_destination_ = static_cast<GLint>(destination);
+    }
+    void front_face(GLenum value) {
+        if (front_face_ != static_cast<GLint>(value)) { glFrontFace(value); front_face_ = static_cast<GLint>(value); }
+    }
+    void cull_mode(GLenum value) {
+        if (cull_mode_ != static_cast<GLint>(value)) { glCullFace(value); cull_mode_ = static_cast<GLint>(value); }
+    }
     std::array<rendering::Instance, 6> sky_instances_;
     std::vector<std::uint32_t> draw_order_; // Reused per frame: source entity list order.
     std::uint64_t draw_calls_{}, world_draw_calls_{}, mesh_draw_calls_{}, image_draw_calls_{};
     std::uint64_t incomplete_material_draw_calls_{}, shadow_draw_calls_{}, pbr_draw_calls_{};
     unsigned active_shadow_cascades_{}, active_shadow_size_{};
     float caster_reach_{};
+    // Shadow of the texture unit/binding/parameter state texture() sets. Only
+    // trusted between forget_gl_state() calls, which run wherever other
+    // code may have changed that state (frame start, shadow callbacks, attrib pops).
+    static constexpr GLuint unknown_binding_ = ~GLuint{};
+    static constexpr unsigned texture_units_ = 6;
+    std::array<std::array<GLuint, 2>, texture_units_> bound_textures_{};
+    unsigned active_unit_{};
+    bool active_unit_known_{};
+    struct TextureParameters {
+        std::uint64_t generation{};
+        std::array<GLint, 5> values{}; // wrap S/T/R, mag, min
+    };
+    enum TextureParameter : std::size_t { WrapS, WrapT, WrapR, MagFilter, MinFilter };
+    std::vector<TextureParameters> texture_parameters_;
+    std::uint64_t texture_generation_{1};
+    // Forget every shadowed texture, attribute and raster value; called wherever
+    // other code may have changed that state.
+    void forget_gl_state() {
+        for (auto& unit : bound_textures_) unit.fill(unknown_binding_);
+        active_unit_known_ = false;
+        absent_attribute_values_known_ = false;
+        ++texture_generation_;
+        enabled_.fill(-1);
+        depth_func_ = depth_mask_ = blend_source_ = blend_destination_ = front_face_ = cull_mode_ = -1;
+        material_.forget_current_program();
+    }
+    void bind_vertex_array(GLuint vao) {
+        if (bound_vao_ == vao) return;
+        gl_.glBindVertexArray(vao);
+        bound_vao_ = vao;
+    }
+    void active_texture(unsigned unit) {
+        if (active_unit_known_ && active_unit_ == unit) return;
+        gl_.glActiveTexture(GL_TEXTURE0 + unit);
+        active_unit_ = unit;
+        active_unit_known_ = true;
+    }
+    void bind_texture(unsigned unit, GLenum target, GLuint id) {
+        auto& bound = bound_textures_[unit][target == GL_TEXTURE_CUBE_MAP];
+        if (bound == id) return;
+        active_texture(unit);
+        glBindTexture(target, id);
+        bound = id;
+    }
+    // Sets a parameter of texture `id`, which must be bound to `target` on `unit`.
+    void texture_parameter(unsigned unit, GLenum target, GLuint id, TextureParameter parameter,
+                           GLenum name, GLint value) {
+        if (id >= texture_parameters_.size()) texture_parameters_.resize(id + 1);
+        auto& known = texture_parameters_[id];
+        if (known.generation != texture_generation_) {
+            known.generation = texture_generation_;
+            known.values.fill(-1); // No valid GL enum is -1.
+        }
+        if (known.values[parameter] == value) return;
+        active_texture(unit);
+        glTexParameteri(target, name, value);
+        known.values[parameter] = value;
+    }
     struct ShadowContext { InspectionScene& renderer; const rendering::FrameSnapshot& frame; };
-    static void sprite_cull(const rendering::Instance& instance) {
+    void sprite_cull(const rendering::Instance& instance) {
         if (!instance.source_sprite) return;
         if (!instance.source_sprite_state_known)
             throw std::runtime_error("Missing original sprite raster state");
         // Preserve original RS22 screen winding; the XYZ/XZY basis swaps
         // cancel between sprite vertices and WVP, not the source fan order.
         switch (instance.source_cull_mode) {
-        case 1: glDisable(GL_CULL_FACE); break;
-        case 2: glFrontFace(GL_CCW); glCullFace(GL_BACK); glEnable(GL_CULL_FACE); break;
-        case 3: glFrontFace(GL_CW); glCullFace(GL_BACK); glEnable(GL_CULL_FACE); break;
+        case 1: enable(CullFaceCap, false); break;
+        case 2: front_face(GL_CCW); cull_mode(GL_BACK); enable(CullFaceCap, true); break;
+        case 3: front_face(GL_CW); cull_mode(GL_BACK); enable(CullFaceCap, true); break;
         default: throw std::runtime_error("Invalid original sprite RS22 cull mode");
         }
     }
@@ -72,6 +175,7 @@ class InspectionScene {
         auto& context = *static_cast<ShadowContext*>(user);
         auto& renderer = context.renderer;
         const auto& frame = context.frame;
+        renderer.forget_gl_state(); // Quality pass code runs between callbacks.
         renderer.gl_.glUseProgram(pass.program);
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LEQUAL);
@@ -99,17 +203,17 @@ class InspectionScene {
                 raster.depth_write = false;
             if (!rendering::raster_shadow_caster(instance, draw.technique, raster, alpha).value_or(false)) continue;
             const bool cutout = raster.color_key || raster.alpha_comparison != rendering::AlphaComparison::Always;
-            renderer.gl_.glUniform1i(pass.alpha_uniforms[Q::AlphaTest], cutout);
+            renderer.shadow_uniforms_.integer(pass.alpha_uniforms[Q::AlphaTest], cutout);
             // Match Original's shaderPosition=position.xzy and native model
             // coordinates: permute input columns only; light clip output stays native.
             const auto model = quality_source_matrix_to_native(instance.model_to_world);
-            renderer.gl_.glUniformMatrix4fv(pass.model_uniform, 1, GL_FALSE, model.data());
+            renderer.shadow_uniforms_.mat4(pass.model_uniform, model.data());
             renderer.bind_mesh(instance.mesh_index); // Includes live animated/sprite uploads.
-            if (instance.source_sprite) sprite_cull(instance);
-            else glDisable(GL_CULL_FACE); // Shared native mesh caster policy; no stale sprite cull.
+            if (instance.source_sprite) renderer.sprite_cull(instance);
+            else renderer.enable(CullFaceCap, false); // Shared native mesh caster policy; no stale sprite cull.
             const bool terrain = draw.technique >= rendering::MaterialTechnique::Terrain4A &&
                                  draw.technique <= rendering::MaterialTechnique::Terrain5C;
-            if (terrain || draw.technique == rendering::MaterialTechnique::Water) glDisable(GL_CULL_FACE);
+            if (terrain || draw.technique == rendering::MaterialTechnique::Water) renderer.enable(CullFaceCap, false);
             if (cutout) {
                 const bool normal = rendering::material_requires_tangent(draw.technique);
                 const auto base = frame.source_effects_enabled
@@ -121,11 +225,11 @@ class InspectionScene {
                     throw std::runtime_error("Shadow cutout requires actual source draw alpha decision");
                 renderer.texture(0, base, frame.source_effects_enabled
                     ? renderer.sampler_for(state, base) : source_pass.sampler);
-                renderer.gl_.glUniform1i(pass.alpha_uniforms[Q::Technique], static_cast<int>(draw.technique));
-                renderer.gl_.glUniform1i(pass.alpha_uniforms[Q::Textured], base.has_value());
-                renderer.gl_.glUniform1i(pass.alpha_uniforms[Q::ModulateDiffuse], alpha && alpha->modulate_diffuse);
-                renderer.gl_.glUniform1f(pass.alpha_uniforms[Q::DiffuseAlpha], alpha ? alpha->diffuse_alpha : 1.f);
-                renderer.gl_.glUniform1f(pass.alpha_uniforms[Q::AlphaReference], raster.alpha_reference);
+                renderer.shadow_uniforms_.integer(pass.alpha_uniforms[Q::Technique], static_cast<int>(draw.technique));
+                renderer.shadow_uniforms_.integer(pass.alpha_uniforms[Q::Textured], base.has_value());
+                renderer.shadow_uniforms_.integer(pass.alpha_uniforms[Q::ModulateDiffuse], alpha && alpha->modulate_diffuse);
+                renderer.shadow_uniforms_.scalar(pass.alpha_uniforms[Q::DiffuseAlpha], alpha ? alpha->diffuse_alpha : 1.f);
+                renderer.shadow_uniforms_.scalar(pass.alpha_uniforms[Q::AlphaReference], raster.alpha_reference);
                 if (normal) {
                     if (!frame.visuals || !frame.visuals->view_inputs_known ||
                         !state.ambient_alpha_known || (state.skills_known_mask & 0x7fu) != 0x7fu ||
@@ -143,31 +247,31 @@ class InspectionScene {
                         const auto index = rendering::material_texture(state, role);
                         renderer.texture(unit, index, renderer.sampler_for(state, index), unit == 3);
                     }
-                    renderer.gl_.glUniform4fv(pass.alpha_uniforms[Q::SourceAmbient], 1, state.ambient.data());
-                    renderer.gl_.glUniform4fv(pass.alpha_uniforms[Q::Skills], 1, state.skills.data());
-                    renderer.gl_.glUniform1f(pass.alpha_uniforms[Q::ReflectionWeight], state.skills[8]);
-                    renderer.gl_.glUniform3fv(pass.alpha_uniforms[Q::ViewPosition], 1, frame.visuals->view_position.data());
-                    renderer.gl_.glUniform3fv(pass.alpha_uniforms[Q::SunDirection], 1, frame.visuals->sun_direction.data());
-                    renderer.gl_.glUniform3fv(pass.alpha_uniforms[Q::ViewDirection], 1, frame.visuals->view_direction.data());
-                    renderer.gl_.glUniform3fv(pass.alpha_uniforms[Q::Skill5], 1, state.skills.data() + 4);
+                    renderer.shadow_uniforms_.vec4(pass.alpha_uniforms[Q::SourceAmbient], state.ambient.data());
+                    renderer.shadow_uniforms_.vec4(pass.alpha_uniforms[Q::Skills], state.skills.data());
+                    renderer.shadow_uniforms_.scalar(pass.alpha_uniforms[Q::ReflectionWeight], state.skills[8]);
+                    renderer.shadow_uniforms_.vec3(pass.alpha_uniforms[Q::ViewPosition], frame.visuals->view_position.data());
+                    renderer.shadow_uniforms_.vec3(pass.alpha_uniforms[Q::SunDirection], frame.visuals->sun_direction.data());
+                    renderer.shadow_uniforms_.vec3(pass.alpha_uniforms[Q::ViewDirection], frame.visuals->view_direction.data());
+                    renderer.shadow_uniforms_.vec3(pass.alpha_uniforms[Q::Skill5], state.skills.data() + 4);
                 } else if (draw.technique == rendering::MaterialTechnique::ShadowMap ||
                            draw.technique == rendering::MaterialTechnique::Water) {
                     const auto role = draw.technique == rendering::MaterialTechnique::Water
                         ? rendering::TextureRole::BumpDuDv : rendering::TextureRole::Lightmap;
                     const auto index = rendering::material_texture(state, role);
                     renderer.texture(2, index, renderer.sampler_for(state, index));
-                    renderer.gl_.glUniformMatrix4fv(pass.alpha_uniforms[Q::TextureTransform], 1, GL_FALSE,
-                                                   state.texture_transform.data());
+                    renderer.shadow_uniforms_.mat4(pass.alpha_uniforms[Q::TextureTransform], state.texture_transform.data());
                 } else if (terrain) {
                     const auto index = source_pass.material_slot == 0 ? state.entity_skins[0]
                         : state.material_skins[source_pass.material_slot - 1];
                     renderer.texture(0, index, source_pass.sampler);
-                    renderer.gl_.glUniform2fv(pass.alpha_uniforms[Q::PassScale], 1, source_pass.uv_scale.data());
+                    renderer.shadow_uniforms_.vec2(pass.alpha_uniforms[Q::PassScale], source_pass.uv_scale.data());
                 }
             }
-            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(mesh.indices.size()), GL_UNSIGNED_INT, nullptr);
+            renderer.draw_mesh(instance.mesh_index);
             ++renderer.shadow_draw_calls_;
         }
+        renderer.bind_vertex_array(0);
     }
 
     GLuint allocate_buffer() {
@@ -187,52 +291,59 @@ class InspectionScene {
         }
         throw std::runtime_error("Unknown source blend factor");
     }
-    static void raster(const rendering::RasterState& state) {
-        if (state.depth_test) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
-        glDepthFunc(GL_LEQUAL);
-        glDepthMask(state.depth_write ? GL_TRUE : GL_FALSE);
+    void raster(const rendering::RasterState& state) {
+        enable(DepthTestCap, state.depth_test);
+        depth_func(GL_LEQUAL);
+        depth_mask(state.depth_write);
         if (state.blend) {
-            glEnable(GL_BLEND);
-            glBlendFunc(blend_factor(state.source_blend), blend_factor(state.destination_blend));
-        } else glDisable(GL_BLEND);
+            enable(BlendCap, true);
+            blend_func(blend_factor(state.source_blend), blend_factor(state.destination_blend));
+        } else enable(BlendCap, false);
         // Alpha comparison is performed on the actual shader RGBA output, not
         // on an unrelated fixed-function texture stage.
-        glDisable(GL_ALPHA_TEST);
+        enable(AlphaTestCap, false);
     }
-    static void address(GLenum target, GLenum coordinate, rendering::AddressMode mode) {
+    void address(unsigned unit, GLenum target, GLuint id, TextureParameter parameter, GLenum coordinate,
+                 rendering::AddressMode mode) {
         using A = rendering::AddressMode;
         switch (mode) {
-        case A::Wrap: glTexParameteri(target, coordinate, GL_REPEAT); break;
-        case A::Clamp: glTexParameteri(target, coordinate, GL_CLAMP_TO_EDGE); break;
-        case A::Mirror: glTexParameteri(target, coordinate, GL_MIRRORED_REPEAT); break;
+        case A::Wrap: texture_parameter(unit, target, id, parameter, coordinate, GL_REPEAT); break;
+        case A::Clamp: texture_parameter(unit, target, id, parameter, coordinate, GL_CLAMP_TO_EDGE); break;
+        case A::Mirror: texture_parameter(unit, target, id, parameter, coordinate, GL_MIRRORED_REPEAT); break;
         case A::Unspecified: break; // Preserve inherited state; not a parity assertion.
         }
     }
+    // Leaves `unit` active (as every caller expected of the uncached version)
+    // unless `defer_active` is set; bind_textures then restores unit 0 itself.
     void texture(unsigned unit, std::optional<std::uint32_t> index,
-                 const rendering::SamplerState& sampler, bool cube = false) {
-        gl_.glActiveTexture(GL_TEXTURE0 + unit);
+                 const rendering::SamplerState& sampler, bool cube = false, bool defer_active = false) {
+        if (!defer_active) active_texture(unit);
         const GLenum target = cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
-        if (!index) { glBindTexture(target, 0); return; }
+        if (!index) { bind_texture(unit, target, 0); return; }
         if (*index >= scene_.textures.size()) throw std::runtime_error("Source material texture index out of range");
         const auto& image = scene_.gpu_textures[*index];
         if ((image.face_count == 6) != cube) throw std::runtime_error("Source material sampler/image dimensionality mismatch");
         const auto id = texture_filtering_ && quality_
             ? texture_filtering_->texture(*index, quality_->resolved()) : resources_.textures[*index];
         if (!id) throw std::runtime_error("Source material refers to an unprepared GPU texture");
-        glBindTexture(target, id);
-        address(target, GL_TEXTURE_WRAP_S, sampler.u);
-        address(target, GL_TEXTURE_WRAP_T, sampler.v);
-        if (cube) address(target, GL_TEXTURE_WRAP_R, sampler.w);
+        bind_texture(unit, target, id);
+        address(unit, target, id, WrapS, GL_TEXTURE_WRAP_S, sampler.u);
+        address(unit, target, id, WrapT, GL_TEXTURE_WRAP_T, sampler.v);
+        if (cube) address(unit, target, id, WrapR, GL_TEXTURE_WRAP_R, sampler.w);
         const bool original_filtering = !quality_ ||
             quality_->resolved().texture_filtering == rendering::quality::TextureFiltering::Original;
         if (sampler.filter_explicit && original_filtering) {
-            glTexParameteri(target, GL_TEXTURE_MAG_FILTER, sampler.linear ? GL_LINEAR : GL_NEAREST);
-            glTexParameteri(target, GL_TEXTURE_MIN_FILTER, image.levels.size() <= 1
+            texture_parameter(unit, target, id, MagFilter, GL_TEXTURE_MAG_FILTER,
+                              sampler.linear ? GL_LINEAR : GL_NEAREST);
+            texture_parameter(unit, target, id, MinFilter, GL_TEXTURE_MIN_FILTER, image.levels.size() <= 1
                 ? (sampler.linear ? GL_LINEAR : GL_NEAREST)
                 : (sampler.linear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST));
         }
-        if (texture_filtering_ && quality_)
+        if (texture_filtering_ && quality_ &&
+            quality_->resolved().texture_filtering != rendering::quality::TextureFiltering::Original) {
+            active_texture(unit); // apply_sampler changes the texture bound on the active unit.
             texture_filtering_->apply_sampler(*index, target, quality_->resolved());
+        }
     }
     rendering::SamplerState sampler_for(const rendering::NativeMaterialState& state,
                                        std::optional<std::uint32_t> index) const {
@@ -243,76 +354,61 @@ class InspectionScene {
     void bind_textures(const rendering::NativeMaterialState& state, const rendering::MaterialPass& pass,
                        bool source_effects_enabled) {
         if (!source_effects_enabled) {
-            texture(0, state.entity_skins[0], pass.sampler);
+            texture(0, state.entity_skins[0], pass.sampler, false, true);
             for (unsigned unit = 1; unit < 6; ++unit)
-                texture(unit, std::nullopt, pass.sampler, unit == 3);
-            gl_.glActiveTexture(GL_TEXTURE0);
+                texture(unit, std::nullopt, pass.sampler, unit == 3, true);
+            active_texture(0);
             return;
         }
         using R = rendering::TextureRole;
         for (unsigned unit = 0; unit < 5; ++unit) {
             const std::array roles{R::Color, R::Normal, R::Lightmap, R::Environment, R::BumpDuDv};
             const auto index = rendering::material_texture(state, roles[unit]);
-            texture(unit, index, sampler_for(state, index), unit == 3);
+            texture(unit, index, sampler_for(state, index), unit == 3, true);
         }
         const auto layer = pass.material_slot == 0 ? state.entity_skins[0] : state.material_skins[pass.material_slot - 1];
-        texture(5, layer, pass.sampler);
-        gl_.glActiveTexture(GL_TEXTURE0);
+        texture(5, layer, pass.sampler, false, true);
+        active_texture(0);
     }
     void bind_mesh(std::size_t index) {
         const auto& mesh = scene_.meshes[index];
         auto& upload = vertex_uploads_[vertex_upload_indices_[index]];
-        gl_.glBindBuffer(GL_ARRAY_BUFFER, upload.buffer);
         if (upload.revision != mesh.pose_revision) {
             if (upload.mutable_pose) {
-                gl_.glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(mesh.vertices.size_bytes()),
-                                    mesh.vertices.data());
+                gl_.glBindBuffer(GL_ARRAY_BUFFER, vertex_arena_);
+                gl_.glBufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(upload.base * sizeof(assets::Vertex)),
+                                    static_cast<GLsizeiptr>(mesh.vertices.size_bytes()), mesh.vertices.data());
             } else if (!mesh.tangent_binding ||
                        mesh.tangent_provenance != assets::TangentProvenance::SourceAlgorithmNativePort) {
                 throw std::runtime_error("Unexpected pose revision for immutable source vertices");
             }
             if (!mesh.tertiary_uv.empty()) {
-                if (mesh.tertiary_uv.size() != mesh.vertices.size())
+                if (mesh.tertiary_uv.size() != mesh.vertices.size() || !tangent_arena_)
                     throw std::runtime_error("Invalid live original source tangent span");
-                if (!upload.tangent_buffer) {
-                    upload.tangent_buffer = allocate_buffer();
-                    gl_.glBindBuffer(GL_ARRAY_BUFFER, upload.tangent_buffer);
-                    gl_.glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.tertiary_uv.size_bytes()),
-                                     mesh.tertiary_uv.data(), GL_DYNAMIC_DRAW);
-                } else {
-                    gl_.glBindBuffer(GL_ARRAY_BUFFER, upload.tangent_buffer);
-                    gl_.glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(mesh.tertiary_uv.size_bytes()),
-                                        mesh.tertiary_uv.data());
-                }
-                gl_.glBindBuffer(GL_ARRAY_BUFFER, upload.buffer);
+                gl_.glBindBuffer(GL_ARRAY_BUFFER, tangent_arena_);
+                gl_.glBufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(upload.base * sizeof(std::array<float, 4>)),
+                                    static_cast<GLsizeiptr>(mesh.tertiary_uv.size_bytes()), mesh.tertiary_uv.data());
+                upload.tangent = true;
             }
             upload.revision = mesh.pose_revision;
         }
-        gl_.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index_buffers_[index]);
-        gl_.glEnableVertexAttribArray(0);
-        gl_.glEnableVertexAttribArray(1);
-        gl_.glEnableVertexAttribArray(2);
-        gl_.glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(assets::Vertex), reinterpret_cast<const void*>(offsetof(assets::Vertex, x)));
-        gl_.glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(assets::Vertex), reinterpret_cast<const void*>(offsetof(assets::Vertex, u)));
-        gl_.glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(assets::Vertex), reinterpret_cast<const void*>(offsetof(assets::Vertex, nx)));
-        if (secondary_buffers_[index]) {
-            gl_.glBindBuffer(GL_ARRAY_BUFFER, secondary_buffers_[index]);
-            gl_.glEnableVertexAttribArray(3);
-            gl_.glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(std::array<float, 2>), nullptr);
-        } else {
-            gl_.glDisableVertexAttribArray(3);
+        const bool secondary = upload.secondary != nullptr;
+        const bool tangent = upload.tangent && !mesh.tertiary_uv.empty();
+        bind_vertex_array(arena_vaos_[secondary][tangent]);
+        if ((!secondary || !tangent) && !absent_attribute_values_known_) {
+            // Values read by a disabled array: secondaryUV (0,0) and tertiaryUV (0,0,0,0).
             gl_.glVertexAttrib2f(3, 0, 0);
-        }
-        if (upload.tangent_buffer && !mesh.tertiary_uv.empty()) {
-            gl_.glBindBuffer(GL_ARRAY_BUFFER, upload.tangent_buffer);
-            gl_.glEnableVertexAttribArray(4);
-            gl_.glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, sizeof(std::array<float, 4>), nullptr);
-        } else {
-            gl_.glDisableVertexAttribArray(4);
             gl_.glVertexAttrib4f(4, 0, 0, 0, 0);
+            absent_attribute_values_known_ = true;
         }
     }
 
+    // Draws mesh `index` after bind_mesh(index).
+    void draw_mesh(std::size_t index) const {
+        gl_.glDrawElementsBaseVertex(GL_TRIANGLES, static_cast<GLsizei>(scene_.meshes[index].indices.size()),
+            GL_UNSIGNED_INT, reinterpret_cast<const void*>(index_offsets_[index]),
+            static_cast<GLint>(vertex_uploads_[vertex_upload_indices_[index]].base));
+    }
     void draw_sky(const rendering::FrameSnapshot& frame, bool quality_active) {
         if (!scene_.sky || !frame.sky) return;
         glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT | GL_POLYGON_BIT |
@@ -323,7 +419,6 @@ class InspectionScene {
         for (std::size_t face = 0; face < sky_instances_.size(); ++face) {
             auto& instance = sky_instances_[face];
             instance.model_to_world = frame.sky->model_to_world[face];
-            const auto& mesh = scene_.meshes[instance.mesh_index];
             const auto& state = instance.material_state;
             const auto draw = rendering::original_material_draw_state(state, false);
             bind_mesh(instance.mesh_index);
@@ -336,9 +431,9 @@ class InspectionScene {
                 sky_raster.depth_test = true;
                 sky_raster.depth_write = false;
                 raster(sky_raster);
-                glDisable(GL_CULL_FACE);
+                enable(CullFaceCap, false);
                 gl_.glBlendEquation(GL_FUNC_ADD);
-                glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(mesh.indices.size()), GL_UNSIGNED_INT, nullptr);
+                draw_mesh(instance.mesh_index);
                 if (material_.incomplete_source_state()) ++incomplete_material_draw_calls_;
                 ++draw_calls_;
                 ++image_draw_calls_;
@@ -355,23 +450,16 @@ public:
         if (scene.meshes.size() > maximum / 4 || scene.textures.size() > maximum)
             throw std::runtime_error("Too many source mesh/image resources for OpenGL");
         vertex_upload_indices_.resize(scene.meshes.size());
-        index_buffers_.resize(scene.meshes.size());
-        secondary_buffers_.resize(scene.meshes.size());
+        index_offsets_.resize(scene.meshes.size());
         vertex_uploads_.reserve(scene.meshes.size());
-        resources_.buffers.reserve(scene.meshes.size() * 4);
-        struct SharedBuffer { std::size_t bytes, index; };
-        std::unordered_map<const void*, SharedBuffer> uploaded_vertices, uploaded_attributes, uploaded_indices;
-        const auto attribute = [&](auto span, GLenum usage = GL_STATIC_DRAW) -> GLuint {
-            if (span.empty()) return 0;
-            const auto found = uploaded_attributes.find(span.data());
-            if (found != uploaded_attributes.end() && found->second.bytes == span.size_bytes())
-                return static_cast<GLuint>(found->second.index);
-            const auto buffer = allocate_buffer();
-            gl_.glBindBuffer(GL_ARRAY_BUFFER, buffer);
-            gl_.glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(span.size_bytes()), span.data(), usage);
-            uploaded_attributes.emplace(span.data(), SharedBuffer{span.size_bytes(), buffer});
-            return buffer;
-        };
+        // Slot assignment first: arena sizes must be known before any upload.
+        std::unordered_map<const void*, std::vector<std::size_t>> slots_by_vertices;
+        std::unordered_map<const void*, std::pair<std::size_t, std::size_t>> uploaded_indices; // bytes, offset
+        std::vector<std::size_t> slot_mesh; // First mesh of each slot: its spans are uploaded.
+        std::vector<std::optional<std::size_t>> slot_tangent_mesh;
+        std::size_t total_vertices = 0, total_index_bytes = 0;
+        bool any_secondary = false, any_tangent = false, any_mutable = false;
+        std::vector<std::size_t> index_sources; // Meshes whose index span is uploaded.
         for (std::size_t i = 0; i < scene.meshes.size(); ++i) {
             const auto& mesh = scene.meshes[i];
             if (mesh.vertices.empty() || mesh.indices.empty() || mesh.indices.size() % 3 || mesh.indices.size() > maximum ||
@@ -382,13 +470,15 @@ public:
                 throw std::runtime_error("Invalid original source mesh/attribute span");
             for (const auto index : mesh.indices) if (index >= mesh.vertices.size())
                 throw std::runtime_error("Source mesh index out of range");
-            const auto found = uploaded_vertices.find(mesh.vertices.data());
-            if (found != uploaded_vertices.end() && found->second.bytes == mesh.vertices.size_bytes()) {
-                vertex_upload_indices_[i] = found->second.index;
+            const void* secondary = mesh.secondary_uv.empty() ? nullptr : mesh.secondary_uv.data();
+            auto& candidates = slots_by_vertices[mesh.vertices.data()];
+            const auto found = std::find_if(candidates.begin(), candidates.end(), [&](std::size_t slot) {
+                const auto& first = scene.meshes[slot_mesh[slot]];
+                return first.vertices.size() == mesh.vertices.size() && vertex_uploads_[slot].secondary == secondary;
+            });
+            if (found != candidates.end()) {
+                vertex_upload_indices_[i] = *found;
             } else {
-                const GLuint buffer = allocate_buffer();
-                vertex_upload_indices_[i] = vertex_uploads_.size();
-                uploaded_vertices.emplace(mesh.vertices.data(), SharedBuffer{mesh.vertices.size_bytes(), vertex_uploads_.size()});
                 const bool mutable_pose = std::any_of(scene.posed_vertices.begin(), scene.posed_vertices.end(),
                     [&](const auto& vertices) {
                         return vertices.data() == mesh.vertices.data() && vertices.size() == mesh.vertices.size();
@@ -397,24 +487,95 @@ public:
                         const auto& vertices = scene.meshes.at(binding.mesh_index).vertices;
                         return vertices.data() == mesh.vertices.data() && vertices.size() == mesh.vertices.size();
                     });
-                vertex_uploads_.push_back({buffer, mesh.pose_revision, 0, mutable_pose});
-                gl_.glBindBuffer(GL_ARRAY_BUFFER, buffer);
-                gl_.glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.vertices.size_bytes()),
-                                 mesh.vertices.data(), mutable_pose ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
+                vertex_upload_indices_[i] = vertex_uploads_.size();
+                candidates.push_back(vertex_uploads_.size());
+                vertex_uploads_.push_back({total_vertices, mesh.pose_revision, secondary, false, mutable_pose});
+                slot_mesh.push_back(i);
+                slot_tangent_mesh.emplace_back();
+                total_vertices += mesh.vertices.size();
+                any_secondary = any_secondary || secondary;
+                any_mutable = any_mutable || mutable_pose;
             }
-            const auto indices = uploaded_indices.find(mesh.indices.data());
-            if (indices != uploaded_indices.end() && indices->second.bytes == mesh.indices.size_bytes()) {
-                index_buffers_[i] = static_cast<GLuint>(indices->second.index);
-            } else {
-                index_buffers_[i] = allocate_buffer();
-                uploaded_indices.emplace(mesh.indices.data(), SharedBuffer{mesh.indices.size_bytes(), index_buffers_[i]});
-                gl_.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index_buffers_[i]);
-                gl_.glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.indices.size_bytes()), mesh.indices.data(), GL_STATIC_DRAW);
-            }
-            secondary_buffers_[i] = attribute(mesh.secondary_uv);
             auto& upload = vertex_uploads_[vertex_upload_indices_[i]];
-            if (!upload.tangent_buffer)
-                upload.tangent_buffer = attribute(mesh.tertiary_uv, GL_DYNAMIC_DRAW);
+            if (!upload.tangent && !mesh.tertiary_uv.empty()) {
+                upload.tangent = true;
+                slot_tangent_mesh[vertex_upload_indices_[i]] = i;
+            }
+            any_tangent = any_tangent || !mesh.tertiary_uv.empty() || mesh.tangent_binding;
+            const auto indices = uploaded_indices.find(mesh.indices.data());
+            if (indices != uploaded_indices.end() && indices->second.first == mesh.indices.size_bytes()) {
+                index_offsets_[i] = indices->second.second;
+            } else {
+                index_offsets_[i] = total_index_bytes;
+                uploaded_indices.insert_or_assign(mesh.indices.data(),
+                                                  std::pair{mesh.indices.size_bytes(), total_index_bytes});
+                index_sources.push_back(i);
+                total_index_bytes += mesh.indices.size_bytes();
+            }
+        }
+        if (total_vertices > static_cast<std::size_t>(std::numeric_limits<GLint>::max()) ||
+            total_vertices > static_cast<std::size_t>(std::numeric_limits<GLsizeiptr>::max()) / sizeof(assets::Vertex) ||
+            total_index_bytes > static_cast<std::size_t>(std::numeric_limits<GLsizeiptr>::max()))
+            throw std::runtime_error("Source mesh arenas exceed OpenGL limits");
+        const auto arena = [&](GLenum target, std::size_t bytes, GLenum usage) {
+            const GLuint buffer = allocate_buffer();
+            gl_.glBindBuffer(target, buffer);
+            gl_.glBufferData(target, static_cast<GLsizeiptr>(bytes), nullptr, usage);
+            return buffer;
+        };
+        const auto upload_span = [&](GLenum target, std::size_t offset, auto span) {
+            gl_.glBufferSubData(target, static_cast<GLintptr>(offset), static_cast<GLsizeiptr>(span.size_bytes()),
+                                span.data());
+        };
+        if (!scene.meshes.empty()) {
+            vertex_arena_ = arena(GL_ARRAY_BUFFER, total_vertices * sizeof(assets::Vertex),
+                                  any_mutable ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
+            for (std::size_t slot = 0; slot < vertex_uploads_.size(); ++slot)
+                upload_span(GL_ARRAY_BUFFER, vertex_uploads_[slot].base * sizeof(assets::Vertex),
+                            scene.meshes[slot_mesh[slot]].vertices);
+            if (any_secondary) {
+                secondary_arena_ = arena(GL_ARRAY_BUFFER, total_vertices * sizeof(std::array<float, 2>), GL_STATIC_DRAW);
+                for (std::size_t slot = 0; slot < vertex_uploads_.size(); ++slot)
+                    if (vertex_uploads_[slot].secondary)
+                        upload_span(GL_ARRAY_BUFFER, vertex_uploads_[slot].base * sizeof(std::array<float, 2>),
+                                    scene.meshes[slot_mesh[slot]].secondary_uv);
+            }
+            if (any_tangent) {
+                tangent_arena_ = arena(GL_ARRAY_BUFFER, total_vertices * sizeof(std::array<float, 4>), GL_DYNAMIC_DRAW);
+                for (std::size_t slot = 0; slot < vertex_uploads_.size(); ++slot)
+                    if (slot_tangent_mesh[slot])
+                        upload_span(GL_ARRAY_BUFFER, vertex_uploads_[slot].base * sizeof(std::array<float, 4>),
+                                    scene.meshes[*slot_tangent_mesh[slot]].tertiary_uv);
+            }
+            index_arena_ = arena(GL_ELEMENT_ARRAY_BUFFER, total_index_bytes, GL_STATIC_DRAW);
+            for (const auto i : index_sources)
+                upload_span(GL_ELEMENT_ARRAY_BUFFER, index_offsets_[i], scene.meshes[i].indices);
+            for (unsigned secondary = 0; secondary < 2; ++secondary)
+                for (unsigned tangent = 0; tangent < 2; ++tangent) {
+                    if ((secondary && !secondary_arena_) || (tangent && !tangent_arena_)) continue;
+                    auto& vao = arena_vaos_[secondary][tangent];
+                    gl_.glGenVertexArrays(1, &vao);
+                    if (!vao) throw std::runtime_error("OpenGL could not allocate source mesh vertex array");
+                    resources_.vertex_arrays.push_back(vao);
+                    gl_.glBindVertexArray(vao);
+                    gl_.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index_arena_);
+                    gl_.glBindBuffer(GL_ARRAY_BUFFER, vertex_arena_);
+                    for (GLuint attribute = 0; attribute < 3; ++attribute) gl_.glEnableVertexAttribArray(attribute);
+                    gl_.glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(assets::Vertex), reinterpret_cast<const void*>(offsetof(assets::Vertex, x)));
+                    gl_.glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(assets::Vertex), reinterpret_cast<const void*>(offsetof(assets::Vertex, u)));
+                    gl_.glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(assets::Vertex), reinterpret_cast<const void*>(offsetof(assets::Vertex, nx)));
+                    if (secondary) {
+                        gl_.glBindBuffer(GL_ARRAY_BUFFER, secondary_arena_);
+                        gl_.glEnableVertexAttribArray(3);
+                        gl_.glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(std::array<float, 2>), nullptr);
+                    }
+                    if (tangent) {
+                        gl_.glBindBuffer(GL_ARRAY_BUFFER, tangent_arena_);
+                        gl_.glEnableVertexAttribArray(4);
+                        gl_.glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, sizeof(std::array<float, 4>), nullptr);
+                    }
+                }
+            gl_.glBindVertexArray(0);
         }
         GLint maximum_texture{}, maximum_cube{}, texture_units{};
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maximum_texture);
@@ -528,6 +689,8 @@ public:
     void draw(const rendering::FrameSnapshot& frame) {
         if (&frame.scene != &scene_) throw std::runtime_error("Source snapshot does not match uploaded scene");
         active_shadow_cascades_ = active_shadow_size_ = 0;
+        forget_gl_state(); // Other renderers ran since the last frame.
+        shadow_uniforms_.reset();
         if (frame.overlay && !frame.overlay->draw_world) return;
         const bool effects_enabled = frame.source_effects_enabled;
         const auto camera = quality_ && quality_->resolved().enhanced()
@@ -575,10 +738,10 @@ public:
         material_.bind_quality_frame(quality_active ? quality_ : nullptr, cascades ? &*cascades : nullptr,
                                      camera ? &camera->positiveDepthRow : nullptr);
         gl_.glBlendEquation(GL_FUNC_ADD);
+        forget_gl_state(); // Shadow and quality scene setup ran since the frame start.
         const auto draw_instance = [&](const rendering::Instance& instance) {
             if (!rendering::instance_visible(instance)) return;
             if (instance.mesh_index >= scene_.meshes.size()) throw std::runtime_error("Source frame instance mesh out of range");
-            const auto& mesh = scene_.meshes[instance.mesh_index];
             const auto& state = instance.material_state;
             if (effects_enabled && (state.pass_count == 0 || state.pass_count > state.passes.size()))
                 throw std::runtime_error("Invalid original material pass count");
@@ -586,13 +749,13 @@ public:
             if (draw.passes.empty()) throw std::runtime_error("Missing original draw pass");
             bind_mesh(instance.mesh_index);
             if (instance.source_sprite) sprite_cull(instance);
-            else glDisable(GL_CULL_FACE); // Ordinary meshes must not inherit a preceding sprite's RS22.
+            else enable(CullFaceCap, false); // Ordinary meshes must not inherit a preceding sprite's RS22.
             const auto image_index = state.entity_skins[0];
             const auto* image = image_index ? &scene_.gpu_textures.at(*image_index) : nullptr;
             const auto* alpha = instance.original_alpha ? &*instance.original_alpha : nullptr;
             const bool terrain = draw.technique >= rendering::MaterialTechnique::Terrain4A && draw.technique <= rendering::MaterialTechnique::Terrain5C;
             if (terrain || draw.technique == rendering::MaterialTechnique::Water) {
-                glDisable(GL_CULL_FACE); glEnable(GL_DITHER);
+                enable(CullFaceCap, false); enable(DitherCap, true);
             }
             for (std::size_t pass_index = 0; pass_index < draw.passes.size(); ++pass_index) {
                 const auto& pass = draw.passes[pass_index];
@@ -600,7 +763,7 @@ public:
                 raster(material_.bind_instance(instance, pass, pass_index, image, alpha, draw, effects_enabled,
                     quality_active ? quality_->material_overrides()
                                    : std::span<const rendering::quality::ModernMaterialOverride>{}));
-                glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(mesh.indices.size()), GL_UNSIGNED_INT, nullptr);
+                draw_mesh(instance.mesh_index);
                 if (material_.incomplete_source_state()) ++incomplete_material_draw_calls_;
                 if (quality_active && material_.pbr_active()) ++pbr_draw_calls_;
                 ++draw_calls_;
@@ -615,10 +778,12 @@ public:
         for (std::size_t k = 0; k < opaque; ++k) draw_instance(frame.instances[draw_order_[k]]);
         if (scene_.sky && frame.sky) {
             draw_sky(frame, quality_active);
+            forget_gl_state(); // Its glPopAttrib restored bindings and bound objects' parameters.
             material_.bind_quality_frame(quality_active ? quality_ : nullptr, cascades ? &*cascades : nullptr,
                                          camera ? &camera->positiveDepthRow : nullptr);
         }
         for (std::size_t k = opaque; k < draw_order_.size(); ++k) draw_instance(frame.instances[draw_order_[k]]);
+        bind_vertex_array(0); // Effects, quality passes and UI use the default vertex array.
         glDepthMask(GL_TRUE);
         if (frame.effects) effects_.draw(*frame.effects, frame.camera,
             quality_active && quality_->resolved().internal_hdr);

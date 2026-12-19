@@ -228,8 +228,10 @@ Vertex vertex(Bytes record, const std::array<float, 3>& scale,
         position[axis] = scale[axis] * u16(record, axis * 2) + translation[axis];
         if (!std::isfinite(position[axis])) fail("decoded coordinate overflows");
     }
+    // CONFIRMED: the engine negates this lookup at runtime; HMP builder 1005e97f..9bc
+    // stores zero vector 102272cc minus table 101e5b68 (byte-identical to 101f2ca8).
     const auto& normal = normals[index];
-    return {position[0], position[1], position[2], 0, 0, normal[0], normal[1], normal[2]};
+    return {position[0], position[1], position[2], 0, 0, -normal[0], -normal[1], -normal[2]};
 }
 } // namespace
 

@@ -471,7 +471,10 @@ void check_authentic_tiers(const std::filesystem::path& root) {
         });
         constexpr std::array<int,4> question_x{470,476,485,490};
         assert(last_question != quads.rend());
-        assert((question->rect[0]+last_question->rect[0]+time_w[tier])*.5f == x(question_x[tier]));
+        // Acknex center_x: line starts at pos-count*(width-1)/2 (49-character restart question);
+        // original Wine restart-confirm frame shows the line at 195..438 for tier 0.
+        assert(question->rect[0] == std::floor(x(question_x[tier]) - static_cast<float>(49*(time_w[tier]-1))*.5f));
+        assert(last_question->rect[0]-question->rect[0] == static_cast<float>(48*time_w[tier]));
         assert(click(x(520)+5,y(436)+5) == c4::game::UiCommand::none);
         assert(menu.screen() == Screen::pause);
         state.phase = c4::game::GamePhase::results;
@@ -483,7 +486,7 @@ void check_authentic_tiers(const std::filesystem::path& root) {
         const auto result_glyph = std::find_if(quads.begin(),quads.end(),[&](const Quad& q) {
             return q.image_index == time_font && q.source_order == source_ui_order(4,1030);
         });
-        assert(result_glyph != quads.end() && result_glyph->rect[0] == x(280)
+        assert(result_glyph != quads.end() && result_glyph->rect[0] == std::floor(x(280)) // Acknex TEXT truncates x
                && result_glyph->rect[1] == y(356) && result_glyph->rect[2] == time_w[tier]
                && result_glyph->rect[3] == time_h[tier]);
         assert(click(x(365)+5,y(436)+5) == c4::game::UiCommand::none);

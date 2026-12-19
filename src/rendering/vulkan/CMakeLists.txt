@@ -39,6 +39,25 @@ foreach(shader IN ITEMS raster.vert raster.frag compose.frag rt.comp temporal.co
         DEPFILE "${binary}.d"
         VERBATIM)
     list(APPEND C4_VULKAN_SHADER_BINARIES "${binary}")
+    if(shader STREQUAL "raster.frag")
+        # Same source, fewer outputs: depth-only raster shadows (alpha-test discard
+        # only) and single-attachment composition passes.
+        foreach(variant IN ITEMS "raster_shadow;C4_SHADOW_DEPTH_ONLY" "raster_color;C4_COLOR_OUTPUT_ONLY")
+            list(GET variant 0 variant_name)
+            list(GET variant 1 variant_define)
+            set(variant_binary "${C4_VULKAN_SHADER_BUILD_DIR}/${variant_name}.frag.spv")
+            add_custom_command(
+                OUTPUT "${variant_binary}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${C4_VULKAN_SHADER_BUILD_DIR}"
+                COMMAND "${C4_GLSLC_EXECUTABLE}" --target-env=vulkan1.3 -D${variant_define}
+                    -I "${PROJECT_SOURCE_DIR}/src/rendering" -MD -MF "${variant_binary}.d"
+                    "${source}" -o "${variant_binary}"
+                DEPENDS ${shader_dependencies}
+                DEPFILE "${variant_binary}.d"
+                VERBATIM)
+            list(APPEND C4_VULKAN_SHADER_BINARIES "${variant_binary}")
+        endforeach()
+    endif()
 endforeach()
 add_custom_target(c4_vulkan_shaders DEPENDS ${C4_VULKAN_SHADER_BINARIES})
 

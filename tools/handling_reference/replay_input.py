@@ -12,6 +12,8 @@ import argparse
 from pathlib import Path
 import sys
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import analyze  # noqa: E402
 
@@ -22,7 +24,10 @@ TO_NATIVE = {"key_cuu": "Up", "key_cud": "Down", "key_cul": "Left", "key_cur": "
 def replay_lines(run_dir, go_frame=344):
     s = analyze.load_original(run_dir)
     events = []
+    pre = max(int(np.searchsorted(s["t"], s["go_t"])) - 1, 0)
     for key, name in TO_NATIVE.items():
+        if s[key][pre] > 0:  # held through the countdown (plan hold_before_go): press from frame 0
+            events.append((0, 1, name))
         for e in analyze.edges(s, key, s["go_t"]):
             events.append((go_frame + round((e["t"] - s["go_t"]) * 2), int(e["rising"]), name))
     events.sort(key=lambda e: (e[0], e[1]))

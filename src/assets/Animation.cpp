@@ -22,7 +22,8 @@ using Bytes = std::span<const std::uint8_t>;
 
 // Record offsets, not importer code: Assimp MDLFileData.h, checked against
 // work/reports/model-animation-inventory.json (all original archive MDLs).
-// Coordinates, explicit float normals and normalized UVs stay native.
+// Coordinates and normalized UVs stay native; explicit float normals are negated
+// (see vertex()).
 std::uint16_t u16(Bytes bytes, std::size_t offset) {
     return static_cast<std::uint16_t>(bytes[offset]) |
            static_cast<std::uint16_t>(bytes[offset + 1]) << 8;
@@ -56,9 +57,14 @@ std::string label(Bytes bytes) {
     return std::string(reinterpret_cast<const char*>(bytes.data()),
                        static_cast<std::size_t>(end - bytes.begin()));
 }
+// HYPOTHESIS (MDL7 float-normal conversion site not located in acknex.dll):
+// MDL file normals point into the mesh (C4_BALON 878/905 vertices, car roof
+// nz -0.90), while imported D3D meshes point out (sh_ay 858/956). The original
+// lights both as outward: against Wine race frames with rca0 applied, negated
+// MDL normals bring car roof/rails/barriers to within ~1 level (were -9..-70).
 Vertex vertex(Bytes bytes) {
     return {number(bytes, 0), number(bytes, 4), number(bytes, 8), 0, 0,
-            number(bytes, 14), number(bytes, 18), number(bytes, 22)};
+            -number(bytes, 14), -number(bytes, 18), -number(bytes, 22)};
 }
 Skin skin(Cursor& group) {
     const auto header = group.take(28);
@@ -383,11 +389,39 @@ bool sample_pose(const ModelGroup& group, AnimationSample sample, std::span<Vert
     if (output.size() != group.mesh.vertices.size()) fail("output span does not match mesh vertex count");
     if (group.source_indices.size() != output.size()) fail("invalid mesh source index mapping");
     validate_pose(group, sample);
+    // Pose each source vertex once: one linear walk over the two sorted, unique
+    // sparse frames replaces a binary search per seam-expanded mesh vertex.
+    // Per-vertex arithmetic is exactly pose_vertex's.
+    thread_local std::vector<Vertex> posed;
+    const auto source_count = group.source_vertices.size();
+    posed.resize(source_count);
+    const auto& first_edits = group.frames[sample.first_frame].edits;
+    const auto& second_edits = group.frames[sample.second_frame].edits;
+    auto first_edit = first_edits.begin();
+    auto second_edit = second_edits.begin();
+    const bool blended = sample.blend != 0;
+    for (std::uint32_t source = 0; source < source_count; ++source) {
+        while (first_edit != first_edits.end() && first_edit->index < source) ++first_edit;
+        const auto& first = first_edit != first_edits.end() && first_edit->index == source ?
+            first_edit->vertex : group.source_vertices[source];
+        auto& value = posed[source];
+        value = first;
+        if (!blended) continue;
+        while (second_edit != second_edits.end() && second_edit->index < source) ++second_edit;
+        const auto& second = second_edit != second_edits.end() && second_edit->index == source ?
+            second_edit->vertex : group.source_vertices[source];
+        value.x = position_component(first.x, second.x, sample.blend);
+        value.y = position_component(first.y, second.y, sample.blend);
+        value.z = position_component(first.z, second.z, sample.blend);
+        value.nx = std::lerp(first.nx, second.nx, sample.blend);
+        value.ny = std::lerp(first.ny, second.ny, sample.blend);
+        value.nz = std::lerp(first.nz, second.nz, sample.blend);
+    }
     bool changed = false;
     for (std::size_t i = 0; i < output.size(); ++i) {
         const auto source = group.source_indices[i];
-        if (source >= group.source_vertices.size()) fail("mesh source index is out of range");
-        auto value = pose_vertex(group, sample, source);
+        if (source >= source_count) fail("mesh source index is out of range");
+        auto value = posed[source];
         value.u = group.mesh.vertices[i].u;
         value.v = group.mesh.vertices[i].v;
         changed = changed || std::memcmp(&output[i], &value, sizeof(Vertex)) != 0;

@@ -242,7 +242,7 @@ struct QualityMaterialUniforms {
         }
     }
     // Cascades here and in draw_shadows MUST use the same NATIVE world basis.
-    void bind_frame(InspectionGL& gl, const rendering::quality::OpenGLQuality* helper,
+    void bind_frame(InspectionGL& gl, UniformCache& u, const rendering::quality::OpenGLQuality* helper,
                     const rendering::quality::ShadowCascades* cascades,
                     const rendering::NativeGameVisualState& visuals,
                     const std::array<float, 4>* nativePositiveDepthRow = nullptr) {
@@ -250,8 +250,8 @@ struct QualityMaterialUniforms {
         const bool active = settings && settings->enhanced();
         pbr_enabled = active && settings->pbr;
         pbr_active = false;
-        gl.glUniform1i(enhanced, active); gl.glUniform1i(hdr, active && settings->internal_hdr);
-        gl.glUniform1i(view_known, visuals.view_inputs_known);
+        u.integer(enhanced, active); u.integer(hdr, active && settings->internal_hdr);
+        u.integer(view_known, visuals.view_inputs_known);
         const std::array<float, 3> eye{visuals.view_position[0], visuals.view_position[2], visuals.view_position[1]};
         const std::array<float, 3> sun{visuals.sun_direction[0], visuals.sun_direction[2], visuals.sun_direction[1]};
         frame_sun_direction = sun;
@@ -264,33 +264,33 @@ struct QualityMaterialUniforms {
             directionLength += static_cast<double>(sun[i]) * sun[i];
         }
         source_light_known = source_light_known && directionLength > 0.0;
-        gl.glUniform3fv(view_position, 1, eye.data()); gl.glUniform3fv(sun_direction, 1, sun.data());
+        u.vec3(view_position, eye.data()); u.vec3(sun_direction, sun.data());
         const auto view = quality_source_matrix_to_native(visuals.world_to_view);
         const std::array<float, 4> depthRow{view[2], view[6], view[10], view[14]};
-        gl.glUniform4fv(view_depth_row, 1, nativePositiveDepthRow ? nativePositiveDepthRow->data() : depthRow.data());
+        u.vec4(view_depth_row, nativePositiveDepthRow ? nativePositiveDepthRow->data() : depthRow.data());
         unsigned count = 0;
         if (active && visuals.view_inputs_known && cascades && helper->shadow_texture()
             && helper->capabilities().max_shadow_size
             && settings->shadows != rendering::quality::ShadowQuality::Off)
             count = std::min({cascades->count, settings->shadow_cascades, 4u});
-        gl.glUniform1i(cascade_count, static_cast<GLint>(count));
+        u.integer(cascade_count, static_cast<GLint>(count));
         if (!count) return;
-        gl.glUniform4fv(splits, 1, cascades->split_depths.data());
+        u.vec4(splits, cascades->split_depths.data());
         const float texel = 1.0f / (2.0f * static_cast<float>(helper->capabilities().max_shadow_size));
         const std::array<float, 2> texels{texel, texel};
-        gl.glUniform2fv(atlas_texel, 1, texels.data());
+        u.vec2(atlas_texel, texels.data());
         for (unsigned i = 0; i < count; ++i) {
-            gl.glUniformMatrix4fv(light[i], 1, GL_FALSE, cascades->matrices[i].data());
-            gl.glUniform2fv(shadow_bias[i], 1, cascades->depth_bias[i].data());
+            u.mat4(light[i], cascades->matrices[i].data());
+            u.vec2(shadow_bias[i], cascades->depth_bias[i].data());
             const auto atlasTile = helper->shadow_tile(i);
-            gl.glUniform4fv(tile[i], 1, atlasTile.data());
+            u.vec4(tile[i], atlasTile.data());
         }
         GLint previousActive{}; glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActive);
         // Source material samplers occupy units 0..5, including water/lightmap.
         gl.glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, helper->shadow_texture());
-        gl.glUniform1i(shadow_atlas, 6); gl.glActiveTexture(static_cast<GLenum>(previousActive));
+        u.integer(shadow_atlas, 6); gl.glActiveTexture(static_cast<GLenum>(previousActive));
     }
-    void bind_material(InspectionGL& gl, const rendering::NativeMaterialState& material,
+    void bind_material(UniformCache& u, const rendering::NativeMaterialState& material,
                        bool normalTechnique, bool sourceDirectKnown,
                        const rendering::SourceLightingUniforms* selectedFixed = nullptr,
                        std::string_view material_name = {},
@@ -356,14 +356,14 @@ struct QualityMaterialUniforms {
         lightKnown = lightKnown && sunLength > 0.0;
         pbr_active = pbr_enabled && sourceComplete && source_light_known && lightKnown && direct
             && (known || modern[3] == 2.0f);
-        gl.glUniform1i(pbr, pbr_active);
-        gl.glUniform1i(normal, normalTechnique); gl.glUniform1i(direct_known, direct);
+        u.integer(pbr, pbr_active);
+        u.integer(normal, normalTechnique); u.integer(direct_known, direct);
         using T = rendering::MaterialTechnique;
-        gl.glUniform1i(alpha_mask, normalTechnique
+        u.integer(alpha_mask, normalTechnique
             && (material.technique == T::NormalTileSpec || material.technique == T::NormalTSpecShadow));
-        gl.glUniform1f(metallic, modern[0]); gl.glUniform1f(roughness, modern[1]);
-        gl.glUniform1f(reflectivity, modern[2]);
-        gl.glUniform3fv(sun_direction, 1, sourceSunDirection);
+        u.scalar(metallic, modern[0]); u.scalar(roughness, modern[1]);
+        u.scalar(reflectivity, modern[2]);
+        u.vec3(sun_direction, sourceSunDirection);
     }
 };
 

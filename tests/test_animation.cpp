@@ -70,9 +70,10 @@ Vertex mix(const Vertex& a, const Vertex& b, float weight) {
             a.u, a.v, a.nx+(b.nx-a.nx)*weight, a.ny+(b.ny-a.ny)*weight,
             a.nz+(b.nz-a.nz)*weight};
 }
+// v holds decoded values; MDL files store the negated (inward) normal.
 void vertex(Bytes& b, const Vertex& v, std::uint16_t index) {
     f32(b,v.x); f32(b,v.y); f32(b,v.z); u16(b,index);
-    f32(b,v.nx); f32(b,v.ny); f32(b,v.nz);
+    f32(b,-v.nx); f32(b,-v.ny); f32(b,-v.nz);
 }
 struct Temp {
     std::filesystem::path dir = std::filesystem::temp_directory_path() /
@@ -595,9 +596,9 @@ std::uint32_t raw32(const Bytes& b, std::size_t offset) {
     std::uint32_t n=0; for (int i=0;i<4;++i) n |= std::uint32_t(b.at(offset+i))<<(8*i); return n;
 }
 float raw_float(const Bytes& b, std::size_t offset) { return std::bit_cast<float>(raw32(b,offset)); }
-Vertex raw_vertex(const Bytes& b, std::size_t offset) {
+Vertex raw_vertex(const Bytes& b, std::size_t offset) { // Decoded convention: file normal negated.
     return {raw_float(b,offset),raw_float(b,offset+4),raw_float(b,offset+8),0,0,
-            raw_float(b,offset+14),raw_float(b,offset+18),raw_float(b,offset+22)};
+            -raw_float(b,offset+14),-raw_float(b,offset+18),-raw_float(b,offset+22)};
 }
 void original(const std::filesystem::path& path) {
     const auto bytes = c4::assets::read_resource(path);
@@ -779,9 +780,10 @@ void legacy_decoding() {
         require(g.mesh.secondary_uv[i]==std::array<float,2>{g.mesh.vertices[i].u,g.mesh.vertices[i].v},
                 "MDL4 UV1 lost split vertex UV0");
     require(g.mesh.secondary_uv[0]!=g.mesh.secondary_uv[3], "MDL4 UV1 seam was welded");
-    near(g.source_vertices[0].nx,-0.442863f,"legacy indexed normal x");
-    near(g.source_vertices[0].ny,0.238856f,"legacy indexed normal y");
-    near(g.source_vertices[0].nz,0.864188f,"legacy indexed normal z");
+    // Table entry 1 (-0.442863,0.238856,0.864188), negated like every MDL normal.
+    near(g.source_vertices[0].nx,0.442863f,"legacy indexed normal x");
+    near(g.source_vertices[0].ny,-0.238856f,"legacy indexed normal y");
+    near(g.source_vertices[0].nz,-0.864188f,"legacy indexed normal z");
     std::vector<Vertex> output(g.mesh.vertices.size()); c4::assets::sample_pose(g,{1,1,0},output);
     near(output[0].x,10,"legacy frame coordinate"); pose(output[0],output[3]);
     near(output[3].u,1.5f,"legacy seam animation U");

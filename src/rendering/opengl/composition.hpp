@@ -138,7 +138,9 @@ class OriginalComposition {
     void initialize_gamma() {
         if (resources_.programs[GammaPass].id) return;
         // The final display transfer has no bloom quad enlargement and no
-        // exponent. RGB16 normalized samples are the source uint16 / 65535.
+        // exponent. RGB16 normalized samples are the source uint16 / 65535;
+        // the 8-bit display keeps the WORD's high byte (set_gamma_ramp values are
+        // clamp(x)*256), so v*256/65535 must not be renormalized to 255.
         const char* vertex_source =
             "#version 120\nvarying vec2 uv;void main(){uv=gl_MultiTexCoord0.xy;"
             "gl_Position=vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,0.0,1.0);}\n";
@@ -147,9 +149,10 @@ class OriginalComposition {
             "#version 120\nuniform sampler2D image,ramp;varying vec2 uv;"
             "void main(){vec4 color=texture2D(image,vec2(uv.x,1.0-uv.y));"
             "vec3 index=floor(clamp(color.rgb,0.0,1.0)*255.0+0.5);"
-            "gl_FragColor=vec4(texture2D(ramp,vec2((index.r+0.5)/256.0,0.5)).r,"
+            "vec3 word=vec3(texture2D(ramp,vec2((index.r+0.5)/256.0,0.5)).r,"
             "texture2D(ramp,vec2((index.g+0.5)/256.0,0.5)).g,"
-            "texture2D(ramp,vec2((index.b+0.5)/256.0,0.5)).b,color.a);}\n");
+            "texture2D(ramp,vec2((index.b+0.5)/256.0,0.5)).b)*65535.0;"
+            "gl_FragColor=vec4(floor((word+0.5)/256.0)/255.0,color.a);}\n");
         auto& program = resources_.programs[GammaPass];
         program.auxiliary = uniform(program.id, "ramp");
         gl_.glUniform1i(program.auxiliary, 1);

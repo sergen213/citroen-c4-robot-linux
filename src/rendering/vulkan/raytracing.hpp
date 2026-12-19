@@ -103,6 +103,7 @@ public:
                             bool high_ray_quality = false, bool input_hdr = false);
     bool supported() const noexcept;
     std::uint32_t enabled_effects() const noexcept;
+    std::uint32_t requested_effects() const noexcept;
     std::uint32_t available_effects() const noexcept;
     bool high_quality() const noexcept;
     bool input_hdr() const noexcept;

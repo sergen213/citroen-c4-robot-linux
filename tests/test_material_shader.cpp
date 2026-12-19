@@ -11,6 +11,7 @@
 #include "rendering/vulkan/VulkanShaderData.hpp"
 #include "rendering/opengl/inspection.hpp"
 #include "rendering/opengl/ui.hpp"
+#include "rendering/opengl/composition.hpp"
 #include <bit>
 #include <limits>
 #include <SDL3/SDL.h>
@@ -2815,6 +2816,66 @@ void original_world_sprite_winding_checks() {
     }
 }
 
+// set_gamma_ramp WORDs reach an 8-bit display as their high byte (clamp(x)*256),
+// so every scene level must leave the display pass as exactly ramp>>8.
+void original_display_ramp_checks() {
+    const Gl gl;
+    c4::InspectionGL production_gl;
+    production_gl.glUseProgram(0); // Earlier checks may leave a deleted program current.
+    while (glGetError() != GL_NO_ERROR) {}
+    struct Target {
+        const Gl& gl;
+        GLuint framebuffer{}, color{};
+        ~Target() {
+            gl.bind_framebuffer(GL_FRAMEBUFFER,0);
+            gl.delete_framebuffers(1,&framebuffer);
+            glDeleteTextures(1,&color);
+        }
+    } target{gl};
+    gl.gen_framebuffers(1,&target.framebuffer);
+    gl.bind_framebuffer(GL_FRAMEBUFFER,target.framebuffer);
+    production_gl.glActiveTexture(GL_TEXTURE0);
+    glGenTextures(1,&target.color);
+    glBindTexture(GL_TEXTURE_2D,target.color);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,256,1,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+    gl.framebuffer_texture(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target.color,0);
+    require(gl.framebuffer_status(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE,
+            "display ramp framebuffer incomplete");
+    glDrawBuffer(GL_COLOR_ATTACHMENT0);
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    glViewport(0,0,256,1);
+    std::array<std::uint8_t,1280> bytes{};
+    for (unsigned i=0;i<256;++i) {
+        bytes[i] = static_cast<std::uint8_t>(i < 128 ? i*2 : 255-(i-128)/4);
+        bytes[256+i] = static_cast<std::uint8_t>(i);
+        bytes[512+i] = static_cast<std::uint8_t>(255-i);
+        bytes[768+i] = static_cast<std::uint8_t>((i*7)&255);
+    }
+    auto gamma = c4::rendering::decode_original_gamma(bytes,3);
+    c4::OriginalComposition composition(production_gl);
+    for (const bool corrected : {false,true}) {
+        gamma.corrected_active = corrected;
+        composition.begin(256,1,nullptr,&gamma);
+        glEnable(GL_SCISSOR_TEST);
+        for (int i=0;i<256;++i) {
+            glScissor(i,0,1,1);
+            glClearColor(i/255.0f,i/255.0f,i/255.0f,1);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+        glDisable(GL_SCISSOR_TEST);
+        composition.compose_world();
+        composition.finish();
+        std::array<std::uint8_t,256*4> pixels{};
+        glReadPixels(0,0,256,1,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+        require(glGetError() == GL_NO_ERROR,"display ramp OpenGL error");
+        const auto& ramp = corrected ? gamma.corrected : gamma.defaults;
+        for (unsigned i=0;i<256;++i)
+            for (unsigned channel=0;channel<3;++channel)
+                require(pixels[i*4+channel] == ramp[channel][i]>>8,
+                    std::string(corrected ? "corrected" : "default")+" display ramp level "+std::to_string(i));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2861,6 +2922,7 @@ int main() {
         shader_checks();
         original_ui_canvas_visibility_checks();
         original_world_sprite_winding_checks();
+        original_display_ramp_checks();
         std::cout << "authored material GLSL numerical regressions passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

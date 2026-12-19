@@ -125,9 +125,11 @@ void main() {
         color = texture(sceneColor, uv);
         if (globals.renderOptions.x != 0.0) {
             ivec3 indices = ivec3(round(clamp(color.rgb, 0.0, 1.0) * 255.0));
-            color.r = texelFetch(gammaLUT, ivec2(indices.r, 0), 0).r;
-            color.g = texelFetch(gammaLUT, ivec2(indices.g, 0), 0).g;
-            color.b = texelFetch(gammaLUT, ivec2(indices.b, 0), 0).b;
+            // UNORM16 ramp WORDs (clamp(x)*256); the 8-bit display keeps the high byte.
+            vec3 word = vec3(texelFetch(gammaLUT, ivec2(indices.r, 0), 0).r,
+                             texelFetch(gammaLUT, ivec2(indices.g, 0), 0).g,
+                             texelFetch(gammaLUT, ivec2(indices.b, 0), 0).b) * 65535.0;
+            color.rgb = floor((word + 0.5) / 256.0) / 255.0;
         }
     } else {
         color = c4BloomComposite(texture(sceneColor, uv),

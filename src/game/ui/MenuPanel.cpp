@@ -1168,7 +1168,29 @@ void MenuPanel::persist_settings() {
 }
 
 void MenuPanel::text(Painter& painter, std::string_view value, float x, float y, bool centered) const {
-    painter.bitmap_text(time_font_,font_width[resources_.tier()],font_height[resources_.tier()],value,x,y,centered);
+    const int width = font_width[resources_.tier()], height = font_height[resources_.tier()];
+    // Acknex places TEXT on whole pixels by truncation: the tier-0 restart question starts at
+    // floor(293.75-98)=195 in the original frame (rounding would give 196).
+    if (!centered) {
+        painter.bitmap_text(time_font_,width,height,value,std::floor(x),y,false);
+        return;
+    }
+    // Acknex TEXT center_x offsets each line by count*(font width-1)/2 while glyphs still advance
+    // the full font width. Original Wine credits and restart-question frames (tier 0) put every
+    // line at pos-2*count, and the authored smartpanel_yazipos 470/476/485/490 centre the question
+    // on SM_taban (512) at every tier only with width-1 (game_over.wdl:1039).
+    std::size_t begin = 0;
+    while (begin <= value.size()) {
+        const auto end = value.find('\n', begin);
+        const auto line = value.substr(begin, end == std::string_view::npos ? value.size() - begin : end - begin);
+        const auto count = std::count_if(line.begin(), line.end(),
+            [](char byte) { return (static_cast<unsigned char>(byte) & 0xc0u) != 0x80u; });
+        painter.bitmap_text(time_font_,width,height,line,
+                            std::floor(x-static_cast<float>(count*(width-1))*.5f),y,false);
+        if (end == std::string_view::npos) break;
+        begin = end + 1;
+        y += static_cast<float>(height);
+    }
 }
 
 void MenuPanel::draw_panel_image(Painter& painter, PanelId id, std::uint32_t image, float alpha, bool filtered) const {
@@ -1205,8 +1227,10 @@ void MenuPanel::draw_screen(Painter& painter, Screen screen, Var x, bool active)
         painter.solid(white_,button.x+border,button.y+border,button.native_width-2*border,
                       button.native_height-2*border,{1,1,1,1});
         const auto begin = painter.quads.size();
-        text(painter,"AYARLAR / Settings",button.x+button.native_width*.5f,
-             button.y+(button.native_height-font_height[resources_.tier()])*.5f,true);
+        // Native control: exact geometric centring, not the Acknex TEXT center_x offset.
+        painter.bitmap_text(time_font_,font_width[resources_.tier()],font_height[resources_.tier()],
+                            "AYARLAR / Settings",button.x+button.native_width*.5f,
+                            button.y+(button.native_height-font_height[resources_.tier()])*.5f,true);
         for (std::size_t quad = begin; quad < painter.quads.size(); ++quad)
             painter.quads[quad].color = {0,0,0,1};
         painter.set_source_order(panel.source_order);
@@ -1337,8 +1361,10 @@ void MenuPanel::draw_menu_art(Painter& painter) {
     if (ready() && screen_ == Screen::scores) {
         painter.set_layer(22);
         painter.set_source_order(0);
-        text(painter,"ÇEVRİMDIŞI MOD\nOrijinal HTTP bağımlılığı kullanılamıyor.\nPOST http://77.92.136.178/\noyun_sunucu/c4_sfx_high.php",
-             pixel(canvas_x(498)),pixel(canvas_y(230)),true);
+        // No native HTTP: show what pl_highscores_sor (ana_menu.wdl:2475) leaves when the server
+        // cannot answer, at Highscores_Text1 pos 370,214 with center_x off (ana_menu.wdl:2310,863).
+        // Original Wine run original-ui-menu-screens-001 shows exactly this after ~0.7 s.
+        text(painter,"HATA 45: Sunucuya bağlanılamadı!",pixel(canvas_x(370)),pixel(canvas_y(214)));
     }
 }
 } // namespace c4::ui

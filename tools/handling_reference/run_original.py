@@ -2,11 +2,14 @@
 """Original C4.exe handling run: private Xvfb + Wine sandbox, race-relative key plan,
 per-frame read-only memory sampling (sampler/handling_sampler.c).
 
-Reuses the isolation proof and launcher/menu click schedule of tools/observe_original.py
+Reuses the isolation proof and the launcher/menu click targets of tools/observe_original.py
 (unchanged launcher C4_Robot.exe, offline-start, bundled d3dx9_30, default colour, no ghost).
-Differences: WINEDEBUG=-all (no trace slowdown), Xvfb key auto-repeat off, the key plan
-starts when the sampler sees ghost_yaris_start become 1 (race GO), and the sampler runs
+Differences: WINEDEBUG=-all (no trace slowdown), Xvfb key auto-repeat off, click groups start
+when the launcher / main menu is seen on screen (crop match against work/verification/
+handling-001/ref), a private real-time null audio sink (PipeWire, see --no-audio), the key
+plan starts when the sampler sees ghost_yaris_start become 1 (race GO), and the sampler runs
 for the whole race. The original install is bound read-only and copied into the output.
+Needs the sampler PE: tools/handling_reference/sampler/build.sh work/verification/handling-001/bin
 
 Example:
   python3 tools/handling_reference/run_original.py --plan tools/handling_reference/plans/straight.json \
@@ -15,6 +18,7 @@ Example:
 import argparse
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -30,9 +34,12 @@ KEYS = {"Up", "Down", "Left", "Right", "space", "s", "d", "c", "Escape"}
 
 
 def load_plan(path):
+    """Plan JSON: "actions" [{at, keys, hold}] and/or raw "events" [[t, key, 1|0]] in seconds after
+    race GO; optional "hold_before_go" keys pressed after the race-start click (held through the
+    countdown, released by a later event)."""
     plan = json.loads(Path(path).read_text())
     events = []
-    for action in plan["actions"]:
+    for action in plan.get("actions", []):
         keys = action["keys"]
         if not keys or any(k not in KEYS for k in keys):
             raise ValueError(f"bad keys in {action}")
@@ -42,8 +49,123 @@ def load_plan(path):
         for k in keys:
             events.append((at, 1, k, action.get("label", "")))
             events.append((at + hold, 0, k, action.get("label", "")))
+    for t, key, down in plan.get("events", []):
+        if key not in KEYS or float(t) < 0 or down not in (0, 1):
+            raise ValueError(f"bad event {[t, key, down]}")
+        events.append((float(t), int(down), key, "event"))
+    if any(k not in KEYS for k in plan.get("hold_before_go", [])):
+        raise ValueError("bad hold_before_go key")
     events.sort(key=lambda e: (e[0], e[1]))  # releases before presses at equal times
     return plan, events
+
+
+class Xtest:
+    """Direct XTEST key injection (sub-millisecond; an xdotool exec per event took 10-15 ms)."""
+    def __init__(self, display):
+        import ctypes
+        self.x11 = ctypes.CDLL("libX11.so.6")
+        self.xtst = ctypes.CDLL("libXtst.so.6")
+        self.x11.XOpenDisplay.restype = ctypes.c_void_p
+        self.x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        self.x11.XStringToKeysym.restype = ctypes.c_ulong
+        self.x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+        self.x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+        self.x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        self.x11.XFlush.argtypes = [ctypes.c_void_p]
+        self.xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+        self.dpy = self.x11.XOpenDisplay(display.encode())
+        if not self.dpy:
+            raise RuntimeError("XOpenDisplay failed")
+        self.codes = {}
+
+    def key(self, name, down):
+        code = self.codes.get(name)
+        if code is None:
+            code = self.codes[name] = self.x11.XKeysymToKeycode(self.dpy, self.x11.XStringToKeysym(name.encode()))
+        self.xtst.XTestFakeKeyEvent(self.dpy, code, 1 if down else 0, 0)
+        self.x11.XFlush(self.dpy)
+
+
+class Follower:
+    """Closed-loop path follower for the original (plan "follow"): pure pursuit on the native
+    reference path, speed governor on the native reference speed, and route-only keys (D, S)
+    fired at the path position (arc length) where the native route pressed them.
+
+    follow = {"waypoints": [[x, y, ivme_ref], ...], "events": [[s, key, 1|0], ...],
+              "segments": [[s0, s1, "full" | "turbo"]], "end_s": s_end}
+    "full" holds Up; "turbo" also holds S once ivme >= turbo_from_ivme and fuel remains.
+    Every decision is logged with its inputs (follower.jsonl)."""
+
+    def __init__(self, cfg, xtest, log):
+        wp = np.array(cfg["waypoints"], dtype=float)
+        self.px, self.py, self.pv = wp[:, 0], wp[:, 1], wp[:, 2]
+        self.ps = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(self.px), np.diff(self.py)))])
+        self.events = sorted(cfg.get("events", []))
+        self.segments = cfg.get("segments", [])
+        self.turbo_from = cfg.get("turbo_from_ivme", 300)
+        self.end_s = cfg.get("end_s", float(self.ps[-1]))
+        self.xtest, self.log = xtest, log
+        self.idx = None
+        self.held = set()
+        self.prev = None
+        self.done = False
+
+    def key(self, name, down):
+        if down and name not in self.held:
+            self.xtest.key(name, True)
+            self.held.add(name)
+        elif not down and name in self.held:
+            self.xtest.key(name, False)
+            self.held.discard(name)
+
+    def update(self, t, x, y, pan, ivme, fuel):
+        lo = 0 if self.idx is None else self.idx
+        hi = len(self.px) if self.idx is None else min(len(self.px), self.idx + 80)
+        d = np.hypot(self.px[lo:hi] - x, self.py[lo:hi] - y)
+        self.idx = lo + int(np.argmin(d))
+        s_now = float(self.ps[self.idx])
+        while self.events and self.events[0][0] <= s_now:
+            _, key, down = self.events.pop(0)
+            self.key(key, bool(down))
+        if s_now >= self.end_s:
+            for k in ("Up", "Left", "Right", "s"):
+                self.key(k, False)
+            self.key("Down", ivme > 1)
+            self.done = True
+            return
+        speed = abs(ivme) * 11.0
+        look = float(np.clip(0.45 * speed, 250.0, 1600.0))
+        j = min(int(np.searchsorted(self.ps, s_now + look)), len(self.px) - 1)
+        desired = math.degrees(math.atan2(self.py[j] - y, self.px[j] - x))
+        reverse = self.pv[self.idx] < -5
+        heading = pan + (180.0 if reverse else 0.0)
+        err = (desired - heading + 180.0) % 360.0 - 180.0
+        omega = 0.0
+        if self.prev is not None and t > self.prev[0]:
+            omega = ((pan - self.prev[1] + 180.0) % 360.0 - 180.0) / (t - self.prev[0])
+        self.prev = (t, pan)
+        pred = err - omega * 0.3 * (-1.0 if reverse else 1.0)
+        left, right = pred > 1.5, pred < -1.5
+        if reverse:
+            left, right = right, left
+        self.key("Left", left)
+        self.key("Right", right)
+        mode = next((m for a, b, m in self.segments if a <= s_now < b), None)
+        target = float(self.pv[self.idx])
+        if mode in ("full", "turbo"):
+            up, down = True, False
+        elif target >= 0:
+            up, down = ivme < target - 2.0, ivme > target + 15.0
+        else:
+            up, down = False, ivme > target + 2.0
+        self.key("Up", up)
+        self.key("Down", down)
+        if mode == "turbo" or "s" in self.held and mode is None:
+            self.key("s", mode == "turbo" and ivme >= self.turbo_from and fuel > 0)
+        self.log.write(json.dumps({"t": round(t, 4), "s": round(s_now, 1), "idx": self.idx, "x": round(x, 1),
+                                   "y": round(y, 1), "pan": round(pan, 2), "ivme": round(ivme, 2),
+                                   "target": round(target, 1), "err": round(err, 2), "pred": round(pred, 2),
+                                   "mode": mode, "keys": sorted(self.held)}) + "\n")
 
 
 def inside(args):
@@ -96,8 +218,7 @@ def inside(args):
             report["status"] = "xvfb_failed"
             return
         obs.command(["/usr/bin/wine", "--version"], "/scratch/wine-version.txt", env=env)
-        # Fresh prefix per run, then wait for wineboot's wineserver to finish first-run setup:
-        # without the wait the launcher window was not ready for the 8 s click (two failed runs).
+        # Fresh prefix per run; let wineboot's wineserver finish first-run setup before the launcher.
         report["wineboot_exit"] = obs.command(["/usr/bin/wineboot", "--init"], "/scratch/wineboot.log", 300, env)
         report["wineserver_wait_exit"] = obs.command(["/usr/bin/wineserver", "-w"], "/scratch/wineserver-wait.log", 300, env)
         started = time.monotonic()
@@ -117,6 +238,12 @@ def inside(args):
             stage["ref_pixels"] = np.asarray(Image.open(stage["ref"]).convert("L"), dtype=float)
         clicks = []
         next_probe = 2.0
+        pre_go_hold_at = None
+        xtest = None
+        follower = None
+        follow_t = 0.0
+        qpc_start = None
+        prev_qpc = None
         samples = Path("/scratch/handling-samples.csv")
         go = None
         header = None
@@ -134,6 +261,8 @@ def inside(args):
                 rc = obs.command(["/usr/bin/xdotool", *focus, "mousemove", str(x), str(y), *mouse],
                                  "/scratch/click-" + action + ".log", env=env)
                 report["events_sent"].append({"click": action, "seconds": round(now, 3), "exit": rc})
+                if action == "start-offline-race" and plan.get("hold_before_go"):
+                    pre_go_hold_at = now + 1.0
             if stages and not clicks and now >= next_probe:
                 next_probe = now + 1.0
                 stage = stages[0]
@@ -150,11 +279,19 @@ def inside(args):
                         clicks = [(now + dt, *rest) for dt, *rest in stage["clicks"]]
                         stages.pop(0)
                         next_probe = clicks[-1][0] + 10
+            if pre_go_hold_at is not None and now >= pre_go_hold_at:
+                pre_go_hold_at = None
+                xtest = xtest or Xtest(":91")
+                obs.command(["/usr/bin/xdotool", "search", "--onlyvisible", "--name", "^C4 ROBOT$",
+                             "windowfocus", "%@"], "/scratch/focus-pre-go.log", env=env)
+                for key in plan["hold_before_go"]:
+                    xtest.key(key, True)
+                    report["events_sent"].append({"key": key, "down": 1, "pre_go": True, "seconds": round(now, 3)})
             if sampler is None and now >= 22:
                 sampler = subprocess.Popen(["/usr/bin/wine", r"Z:\sampler.exe"], env=env,
                                            stdout=open("/scratch/sampler.log", "wb"), stderr=subprocess.STDOUT)
                 report["sampler_started_seconds"] = round(now, 3)
-            if go is None and samples.exists():
+            if (go is None or follower is not None) and samples.exists():
                 with samples.open("rb") as stream:
                     stream.seek(read_at)
                     chunk = partial + stream.read()
@@ -163,32 +300,58 @@ def inside(args):
                 partial = lines.pop()
                 for raw in lines:
                     fields = raw.decode().split(",")
+                    if follower is not None and fields[0] == "S" and len(fields) == len(header):
+                        col = {n: i for i, n in enumerate(header)}
+                        q10 = lambda n: float(fields[col[n]]) / 1024.0
+                        follow_t += q10("time_step") / 16.0
+                        if not follower.done:
+                            follower.update(follow_t, q10("x"), q10("y"), q10("pan"), q10("arac_ivme"),
+                                            q10("turbo_ekle_miktar"))
+                        continue
+                    if raw.startswith(b"# qpc_frequency="):
+                        qpc_start = int(raw.split(b"qpc_start=")[1])
                     if fields[0] == "H":
                         header = fields
                     elif fields[0] == "S" and header and go is None:
                         value = fields[header.index("ghost_yaris_start")]
-                        if value not in ("NA", "0"):
-                            go = {"seconds": round(time.monotonic() - started, 3), "qpc": int(fields[1]),
+                        if value in ("NA", "0"):
+                            prev_qpc = int(fields[1])
+                        else:
+                            detected = time.monotonic()
+                            go = {"seconds": round(detected - started, 3), "qpc": int(fields[1]),
                                   "frame": int(fields[2])}
+                            # GO acts during the flagged frame, which started when the previous row was
+                            # sampled. Wine QPC (100 ns) and CLOCK_MONOTONIC share an epoch here; use
+                            # that anchor when it is within 0.2 s of the detection time.
+                            if qpc_start is not None and prev_qpc is not None:
+                                anchor = (qpc_start + prev_qpc) / 1e7
+                                go["anchor_minus_detection_s"] = round(anchor - detected, 4)
+                                if -0.2 < anchor - detected <= 0:
+                                    go["seconds"] = round(anchor - started, 4)
+                                    go["anchor"] = "qpc previous-row"
                             report["go"] = go
+                            if "follow" in plan:
+                                xtest = xtest or Xtest(":91")
+                                follower = Follower(plan["follow"], xtest, open("/scratch/follower.jsonl", "w"))
+                                follow_t = 0.0
                             obs.command(["/usr/bin/xdotool", "search", "--onlyvisible", "--name", "^C4 ROBOT$",
                                          "windowfocus", "%@"], "/scratch/focus.log", env=env)
                             deadline = min(deadline, time.monotonic() + plan["end"] + 2)
                             next_capture = time.monotonic()
                             obs.save("/scratch/run.json", report)
             if go is not None:
-                t = time.monotonic() - started - go["seconds"]
+                # A key injected during original frame k is first used by frame k+1, so inject half
+                # an original frame (~15 ms) early to centre the delivery on the planned time.
+                t = time.monotonic() - started - go["seconds"] + 0.015
                 while next_event < len(events) and t >= events[next_event][0]:
                     at, down, key, label = events[next_event]
+                    xtest = xtest or Xtest(":91")
                     sent = time.monotonic() - started
-                    rc = subprocess.run(["/usr/bin/xdotool", "keydown" if down else "keyup", key], env=env,
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+                    xtest.key(key, down)
                     report["events_sent"].append({"key": key, "down": down, "plan_at": at, "label": label,
-                                                  "go_relative": round(sent - go["seconds"], 4),
-                                                  "done_go_relative": round(time.monotonic() - started - go["seconds"], 4),
-                                                  "exit": rc})
+                                                  "go_relative": round(sent - go["seconds"], 4)})
                     next_event += 1
-                    t = time.monotonic() - started - go["seconds"]
+                    t = time.monotonic() - started - go["seconds"] + 0.015
                 if args.capture_interval and time.monotonic() >= next_capture:
                     name = f"frame-go{t:+07.2f}.png"
                     captures.append(subprocess.Popen(
@@ -206,6 +369,9 @@ def inside(args):
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
                 report["captures"].append({"seconds": int(now), "file": name})
             time.sleep(0.002 if go is not None else 0.05)
+        if follower is not None:
+            report["follower"] = {"reached_end": follower.done, "last_idx": follower.idx,
+                                  "waypoints": len(follower.px), "game_seconds": round(follow_t, 3)}
         report["status"] = "plan_complete" if go is not None and next_event == len(events) else "no_race_go" if go is None else "deadline"
         report["elapsed_seconds"] = round(time.monotonic() - started, 3)
     finally:

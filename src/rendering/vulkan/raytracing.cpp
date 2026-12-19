@@ -1290,6 +1290,7 @@ RayTracingOutput RayTracing::record(const FrameSnapshot& frame, VkCommandBuffer 
 }
 bool RayTracing::supported() const noexcept { return impl_->active; }
 std::uint32_t RayTracing::enabled_effects() const noexcept { return impl_->effects; }
+std::uint32_t RayTracing::requested_effects() const noexcept { return impl_->requested; }
 std::uint32_t RayTracing::available_effects() const noexcept { return supported() ? 7u : 0u; }
 bool RayTracing::high_quality() const noexcept { return impl_->active && impl_->effects && impl_->high_quality; }
 quality::Denoising RayTracing::denoising_mode() const noexcept { return impl_->denoising_mode(); }

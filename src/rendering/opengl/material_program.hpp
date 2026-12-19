@@ -36,9 +36,18 @@ class OriginalMaterialProgram {
     bool incomplete_source_state_{};
     std::array<std::array<GLint, 7>, 8> light_locations_{};
     std::array<GLint, 13> lighting_locations_{};
-    // Last lighting values set on program_ (only bind_lighting writes these uniforms):
-    // 69 glUniform calls per draw were the main OpenGL driver-thread cost at 4K.
-    mutable std::optional<rendering::SourceLightingUniforms> bound_lighting_;
+    // Every uniform write to program_ goes through this cache (this class and
+    // quality_); per-draw glUniform calls were the main OpenGL driver-thread cost at 4K.
+    UniformCache uniforms_{gl_};
+    // Fixed-function normal matrix per scene instance, reused while the bits of
+    // its model_to_world stay the same (the inverse is a pure function of them).
+    struct NormalMatrix { bool known{}; Matrix model{}, normal{}; };
+    std::vector<NormalMatrix> normal_matrices_;
+    // Last block bind_lighting wrote; an equal block needs no per-location checks.
+    std::optional<rendering::SourceLightingUniforms> bound_lighting_;
+    // True while program_ is known to be current; the owner calls
+    // forget_current_program() wherever other code may have switched programs.
+    bool current_{};
     static constexpr std::array<const char*, 13> lighting_names_{
         "worldToView", "viewPosition", "globalAmbient", "fogColor", "fogParams",
         "diffuse", "ambient", "specular", "emissive", "materialParams", "controls", "status", "options"
@@ -62,52 +71,47 @@ class OriginalMaterialProgram {
         "bumpImage", "terrainImage"
     };
 
-    void matrix(Uniform uniform, const Matrix& value) const {
-        gl_.glUniformMatrix4fv(locations_[uniform], 1, GL_FALSE, value.data());
-    }
-    void integer(Uniform uniform, int value) const { gl_.glUniform1i(locations_[uniform], value); }
-    void scalar(Uniform uniform, float value) const { gl_.glUniform1f(locations_[uniform], value); }
+    void matrix(Uniform uniform, const Matrix& value) { uniforms_.mat4(locations_[uniform], value.data()); }
+    void integer(Uniform uniform, int value) { uniforms_.integer(locations_[uniform], value); }
+    void scalar(Uniform uniform, float value) { uniforms_.scalar(locations_[uniform], value); }
     [[noreturn]] static void missing(const rendering::Instance& instance, const char* input) {
         throw std::runtime_error("Original OpenGL material '" + instance.material + "' (" +
                                  instance.source + "): missing critical original input: " + input);
     }
 
-    void bind_lighting(const rendering::SourceLightingUniforms& state) const {
+    void bind_lighting(const rendering::SourceLightingUniforms& state) {
+        // Byte compares against the block last written through uniforms_ (only this
+        // function writes these locations); a padding difference only costs the
+        // per-location checks.
+        const auto* previous = bound_lighting_ ? &*bound_lighting_ : nullptr;
+        if (previous && std::memcmp(previous, &state, sizeof state) == 0) return;
         constexpr std::array members{
             &rendering::SourceLight::diffuse, &rendering::SourceLight::specular,
             &rendering::SourceLight::ambient, &rendering::SourceLight::position_range,
             &rendering::SourceLight::direction_type, &rendering::SourceLight::attenuation_falloff,
             &rendering::SourceLight::cone_enabled
         };
-        // Bitwise comparison: a skipped upload must leave exactly the same bits bound.
-        const auto* previous = bound_lighting_ ? &*bound_lighting_ : nullptr;
-        const auto changed = [previous](const auto& value, const auto& before) {
-            return !previous || std::memcmp(value.data(), before.data(), sizeof(value)) != 0;
-        };
-        for (std::size_t light = 0; light < state.lights.size(); ++light)
-            for (std::size_t field = 0; field < members.size(); ++field) {
-                const auto& value = state.lights[light].*members[field];
-                if (changed(value, previous ? previous->lights[light].*members[field] : value))
-                    gl_.glUniform4fv(light_locations_[light][field], 1, value.data());
-            }
-        if (changed(state.world_to_view, previous ? previous->world_to_view : state.world_to_view))
-            gl_.glUniformMatrix4fv(lighting_locations_[0], 1, GL_FALSE, state.world_to_view.data());
+        for (std::size_t light = 0; light < state.lights.size(); ++light) {
+            if (previous && std::memcmp(&previous->lights[light], &state.lights[light], sizeof state.lights[light]) == 0)
+                continue;
+            for (std::size_t field = 0; field < members.size(); ++field)
+                uniforms_.vec4(light_locations_[light][field], (state.lights[light].*members[field]).data());
+        }
+        uniforms_.mat4(lighting_locations_[0], state.world_to_view.data());
         constexpr std::array vectors{&rendering::SourceLightingUniforms::view_position,
             &rendering::SourceLightingUniforms::global_ambient, &rendering::SourceLightingUniforms::fog_color,
             &rendering::SourceLightingUniforms::fog_params, &rendering::SourceLightingUniforms::diffuse,
             &rendering::SourceLightingUniforms::ambient, &rendering::SourceLightingUniforms::specular,
             &rendering::SourceLightingUniforms::emissive, &rendering::SourceLightingUniforms::material_params};
         for (std::size_t i = 0; i < vectors.size(); ++i)
-            if (changed(state.*vectors[i], previous ? previous->*vectors[i] : state.*vectors[i]))
-                gl_.glUniform4fv(lighting_locations_[i + 1], 1, (state.*vectors[i]).data());
+            uniforms_.vec4(lighting_locations_[i + 1], (state.*vectors[i]).data());
         constexpr std::array flags{&rendering::SourceLightingUniforms::controls,
             &rendering::SourceLightingUniforms::status, &rendering::SourceLightingUniforms::options};
         for (std::size_t i = 0; i < flags.size(); ++i) {
-            if (!changed(state.*flags[i], previous ? previous->*flags[i] : state.*flags[i])) continue;
             std::array<float, 4> values{};
             for (unsigned channel = 0; channel < 4; ++channel)
                 values[channel] = static_cast<float>((state.*flags[i])[channel]);
-            gl_.glUniform4fv(lighting_locations_[i + 10], 1, values.data());
+            uniforms_.vec4(lighting_locations_[i + 10], values.data());
         }
         bound_lighting_ = state;
     }
@@ -366,7 +370,12 @@ public:
     bool qualitySupport() const noexcept { return program_ != 0 && quality_.has_value(); }
     bool pbr_active() const noexcept { return quality_ && quality_->pbr_active; }
     bool incomplete_source_state() const noexcept { return incomplete_source_state_; }
-    void use() const { gl_.glUseProgram(program_); }
+    void use() {
+        if (current_) return;
+        gl_.glUseProgram(program_);
+        current_ = true;
+    }
+    void forget_current_program() noexcept { current_ = false; }
 
     void set_lighting_device(const rendering::SourceLightingDeviceState& device) {
         lighting_device_ = device;
@@ -382,9 +391,9 @@ public:
         visuals_ = frame.visuals ? *frame.visuals : rendering::NativeGameVisualState{};
         source_lighting_known_ = frame.source_lighting != nullptr;
         source_lighting_ = frame.source_lighting ? *frame.source_lighting : rendering::SourceLightingState{};
-        gl_.glUniform3fv(locations_[ViewPosition], 1, visuals_.view_position.data());
-        gl_.glUniform3fv(locations_[ViewDirection], 1, visuals_.view_direction.data());
-        gl_.glUniform3fv(locations_[SunDirection], 1, visuals_.sun_direction.data());
+        uniforms_.vec3(locations_[ViewPosition], visuals_.view_position.data());
+        uniforms_.vec3(locations_[ViewDirection], visuals_.view_direction.data());
+        uniforms_.vec3(locations_[SunDirection], visuals_.sun_direction.data());
         matrix(WorldToView, visuals_.world_to_view);
         bind_quality_frame(nullptr, nullptr);
     }
@@ -403,7 +412,7 @@ public:
                             const rendering::quality::ShadowCascades* cascades,
                             const std::array<float, 4>* nativePositiveDepthRow = nullptr) {
         use();
-        quality_->bind_frame(gl_, quality, cascades, visuals_, nativePositiveDepthRow);
+        quality_->bind_frame(gl_, uniforms_, quality, cascades, visuals_, nativePositiveDepthRow);
     }
 
     rendering::RasterState bind_instance(const rendering::Instance& instance, const rendering::MaterialPass& pass,
@@ -528,13 +537,23 @@ public:
             fixed_normal_uploaded_ = false;
         }
         if (!normalTechnique && !inspectionImage && !fixed_normal_uploaded_) {
-            const auto inverse = quality_matrix_inverse(instance.model_to_world);
-            if (!inverse) missing(instance, "invertible fixed-function world normal transform");
-            Matrix normalMatrix{};
-            for (unsigned column = 0; column < 4; ++column)
-                for (unsigned row = 0; row < 4; ++row)
-                    normalMatrix[column * 4 + row] = (*inverse)[row * 4 + column];
-            matrix(FixedNormalMatrix, normalMatrix);
+            const auto& instances = scene_->instances;
+            NormalMatrix uncached; // Sky faces and other instances outside the scene list.
+            auto* entry = &uncached;
+            if (&instance >= instances.data() && &instance < instances.data() + instances.size()) {
+                if (normal_matrices_.size() != instances.size()) normal_matrices_.assign(instances.size(), {});
+                entry = &normal_matrices_[static_cast<std::size_t>(&instance - instances.data())];
+            }
+            if (!entry->known || std::memcmp(entry->model.data(), instance.model_to_world.data(), sizeof(Matrix)) != 0) {
+                const auto inverse = quality_matrix_inverse(instance.model_to_world);
+                if (!inverse) missing(instance, "invertible fixed-function world normal transform");
+                entry->known = true;
+                entry->model = instance.model_to_world;
+                for (unsigned column = 0; column < 4; ++column)
+                    for (unsigned row = 0; row < 4; ++row)
+                        entry->normal[column * 4 + row] = (*inverse)[row * 4 + column];
+            }
+            matrix(FixedNormalMatrix, entry->normal);
             fixed_normal_uploaded_ = true;
         }
         integer(TechniqueId, static_cast<int>(technique));
@@ -543,21 +562,21 @@ public:
         integer(PassIndex, static_cast<int>(passIndex));
         integer(OverlayMode, overlayMode);
         scalar(OverlayReference, effectiveRaster.alpha_reference);
-        gl_.glUniform2fv(locations_[PassScale], 1, pass.uv_scale.data());
-        gl_.glUniform4fv(locations_[SourceAmbient], 1, state.ambient.data());
-        gl_.glUniform4fv(locations_[Skill1], 1, state.skills.data());
-        gl_.glUniform3fv(locations_[Skill5], 1, state.skills.data() + 4);
+        uniforms_.vec2(locations_[PassScale], pass.uv_scale.data());
+        uniforms_.vec4(locations_[SourceAmbient], state.ambient.data());
+        uniforms_.vec4(locations_[Skill1], state.skills.data());
+        uniforms_.vec3(locations_[Skill5], state.skills.data() + 4);
         scalar(ReflectionWeight, state.skills[8]);
         scalar(TextureFactorAlpha, static_cast<float>(state.texture_factor >> 24) / 255.0f);
-        gl_.glUniform4fv(locations_[BumpMatrix], 1, state.bump_environment_matrix.data());
+        uniforms_.vec4(locations_[BumpMatrix], state.bump_environment_matrix.data());
         // Neutral inspection tint belongs only to image inspection, never source lighting.
-        gl_.glUniform4fv(locations_[InspectionTint], 1, instance.diffuse.data());
+        uniforms_.vec4(locations_[InspectionTint], instance.diffuse.data());
         const auto sunSlotPlusOne = lighting ? lighting->options[3] : 0u;
         const bool fixedDirectKnown = lighting && lighting->status[0] != 0 && lighting->controls[0] != 0 &&
             sunSlotPlusOne != 0 && sunSlotPlusOne <= lighting->status[1] &&
             sunSlotPlusOne <= lighting->lights.size() &&
             lighting->lights[sunSlotPlusOne - 1].cone_enabled[2] != 0.0f;
-        quality_->bind_material(gl_, state, normalTechnique, normalTechnique || fixedDirectKnown,
+        quality_->bind_material(uniforms_, state, normalTechnique, normalTechnique || fixedDirectKnown,
                                 lighting ? &*lighting : nullptr, instance.material, overrides,
                                 qualitySourceComplete);
         return effectiveRaster;

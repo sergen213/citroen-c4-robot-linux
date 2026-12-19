@@ -4,6 +4,8 @@
 #include <SDL3/SDL_opengl.h>
 #include <SDL3/SDL_opengl_glext.h>
 #include <array>
+#include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -65,15 +67,67 @@ struct InspectionGL {
     C4_GL_FUNCTION(PFNGLFRAMEBUFFERRENDERBUFFEREXTPROC, glFramebufferRenderbufferEXT);
     C4_GL_FUNCTION(PFNGLENABLEVERTEXATTRIBARRAYPROC, glEnableVertexAttribArray);
     C4_GL_FUNCTION(PFNGLVERTEXATTRIBPOINTERPROC, glVertexAttribPointer);
+    C4_GL_FUNCTION(PFNGLGENVERTEXARRAYSPROC, glGenVertexArrays);
+    C4_GL_FUNCTION(PFNGLDELETEVERTEXARRAYSPROC, glDeleteVertexArrays);
+    C4_GL_FUNCTION(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray);
+    C4_GL_FUNCTION(PFNGLDRAWELEMENTSBASEVERTEXPROC, glDrawElementsBaseVertex);
 #undef C4_GL_FUNCTION
+};
+
+// Skips glUniform* writes whose bits equal the last value written to the same
+// location of ONE program. Valid only while every uniform write to that program
+// goes through this cache and the program is never relinked. Location -1 is a
+// GL no-op, so it is skipped outright.
+class UniformCache {
+    InspectionGL& gl_;
+    struct Value {
+        std::uint32_t bytes{};
+        std::array<std::uint32_t, 16> bits{};
+    };
+    std::vector<Value> values_;
+    bool unchanged(GLint location, const void* data, std::uint32_t bytes) {
+        const auto index = static_cast<std::size_t>(location);
+        if (index >= values_.size()) values_.resize(index + 1);
+        auto& value = values_[index];
+        if (value.bytes == bytes && std::memcmp(value.bits.data(), data, bytes) == 0) return true;
+        value.bytes = bytes;
+        std::memcpy(value.bits.data(), data, bytes);
+        return false;
+    }
+
+public:
+    explicit UniformCache(InspectionGL& gl) : gl_(gl) {}
+    void reset() { values_.clear(); }
+    void integer(GLint location, GLint value) {
+        if (location >= 0 && !unchanged(location, &value, sizeof value)) gl_.glUniform1i(location, value);
+    }
+    void scalar(GLint location, GLfloat value) {
+        if (location >= 0 && !unchanged(location, &value, sizeof value)) gl_.glUniform1f(location, value);
+    }
+    void vec2(GLint location, const GLfloat* value) {
+        if (location >= 0 && !unchanged(location, value, 2 * sizeof(GLfloat))) gl_.glUniform2fv(location, 1, value);
+    }
+    void vec3(GLint location, const GLfloat* value) {
+        if (location >= 0 && !unchanged(location, value, 3 * sizeof(GLfloat))) gl_.glUniform3fv(location, 1, value);
+    }
+    void vec4(GLint location, const GLfloat* value) {
+        if (location >= 0 && !unchanged(location, value, 4 * sizeof(GLfloat))) gl_.glUniform4fv(location, 1, value);
+    }
+    void mat4(GLint location, const GLfloat* value) {
+        if (location >= 0 && !unchanged(location, value, 16 * sizeof(GLfloat)))
+            gl_.glUniformMatrix4fv(location, 1, GL_FALSE, value);
+    }
 };
 
 struct InspectionResources {
     InspectionGL& gl;
     std::vector<GLuint> buffers;
     std::vector<GLuint> textures;
+    std::vector<GLuint> vertex_arrays;
     GLuint program = 0;
     ~InspectionResources() {
+        if (!vertex_arrays.empty())
+            gl.glDeleteVertexArrays(static_cast<GLsizei>(vertex_arrays.size()), vertex_arrays.data());
         if (!buffers.empty()) gl.glDeleteBuffers(static_cast<GLsizei>(buffers.size()), buffers.data());
         if (!textures.empty()) glDeleteTextures(static_cast<GLsizei>(textures.size()), textures.data());
         if (program) gl.glDeleteProgram(program);

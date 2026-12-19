@@ -156,7 +156,7 @@ struct SourceComposite::Impl {
             gamma_staging = buffer(256 * 4 * sizeof(std::uint16_t), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_memory);
             raster_vertex = shader("raster.vert.spv");
             fullscreen_vertex = shader("fullscreen.vert.spv");
-            raster_fragment = shader("raster.frag.spv");
+            raster_fragment = shader("raster_color.frag.spv");
             compose_fragment = shader("compose.frag.spv");
         } catch (...) { cleanup(); throw; }
     }

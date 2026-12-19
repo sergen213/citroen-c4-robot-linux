@@ -41,6 +41,7 @@ Details: [PROGRESS.md](docs/PROGRESS.md), "0.1.5 (unreleased)".
 
 - Text drawn with the original bitmap fonts: punctuation in the 0x80–0x9F range (… „ “ ” – — • ™ and others) was drawn as `?`. The letters Ð ð Ý ý Þ þ were drawn as Ğ ğ İ ı Ş ş. Both now follow Windows-1254. The 12 Turkish letters were already correct.
 - An unreadable `bhlt.rc4` was overwritten by the next finished race. It is now reported and left unchanged.
+- Original screens now match captures of the original game: the pause and restart screens dim the race only lightly, as the original does, instead of turning it almost black. The credits have their blank lines between sections. Centred texts (credits, pause questions) sit where the original puts them. Mirrored panels (TV frame, car, right-hand menu side, time and speed panels) are no longer 1 pixel off. The score list shows the original "HATA 45: Sunucuya bağlanılamadı!" message.
 - Every Pause → Menu → Play added one more looping street sound that never stopped. After 20 round trips 21 copies played at once, and after about 26 the 32-voice limit was reached and new sounds stayed silent. The original game has the same bug (the handle in `tekrarLevel_yukle` is a local variable). The port now keeps the handle and stops it on menu return. This is an intentional difference from the original.
 
 ### Known issues

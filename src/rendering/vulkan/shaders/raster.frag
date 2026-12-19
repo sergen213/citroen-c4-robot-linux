@@ -103,11 +103,28 @@ layout(location = 12) in float vertexFog;
 layout(location = 13) in vec3 sunlessDiffuse;
 layout(location = 14) in vec3 sunlessSpecular;
 
+#if defined(C4_SHADOW_DEPTH_ONLY)
+// Raster shadow passes have no color attachments: the same code runs only for its
+// alpha-test discard, so the color results stay private and are eliminated.
+vec4 baseColor;
+vec4 positionOutput;
+vec4 normalOutput;
+vec4 materialOutput;
+vec4 sunOutput;
+#elif defined(C4_COLOR_OUTPUT_ONLY)
+// Composition passes (overlay, effects, HUD meshes) have one color attachment.
+layout(location = 0) out vec4 baseColor;
+vec4 positionOutput;
+vec4 normalOutput;
+vec4 materialOutput;
+vec4 sunOutput;
+#else
 layout(location = 0) out vec4 baseColor;
 layout(location = 1) out vec4 positionOutput;
 layout(location = 2) out vec4 normalOutput;
 layout(location = 3) out vec4 materialOutput;
 layout(location = 4) out vec4 sunOutput;
+#endif
 
 const uint FixedFunction = 0;
 const uint NormalOptim = 1;
