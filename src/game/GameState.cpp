@@ -49,7 +49,11 @@ std::shared_ptr<const audio::Clip> GameContext::clip(std::string_view name) cons
     return found->second;
 }
 audio::Handle GameContext::sound(std::string_view name,Var volume,bool loop) {
-    return audio.play(clip(name),static_cast<float>(number(volume)),0,loop);
+    // Native settings group only; volume/handle semantics stay the original snd_play.
+    const bool music=name.starts_with("muzik_")||name=="load_music_wav";
+    if(sound_started)sound_started(name);
+    return audio.play(clip(name),static_cast<float>(number(volume)),0,loop,
+                      music?audio::Category::Music:audio::Category::Effects);
 }
 void GameContext::stop_music() {
     audio.stop(std::exchange(state.music_handle,0));
@@ -163,7 +167,7 @@ struct GameRuntime::Impl {
         bool noparticle, bloom_noparticle, black_visible, help_visible, help_open, help_esc_seen;
     } restart_state{};
     Impl(assets::WorldScene& world,physics::PhysicsWorld& physics,audio::Audio& audio,SharedState& state,ComponentIds& ids,std::vector<VisualState>& visuals,std::filesystem::path asset_root)
-        :root(std::move(asset_root)),effects(root),ctx{world,physics,audio,state,ids,visuals,root,sounds,&effects},world_actors(ctx) {
+        :root(std::move(asset_root)),effects(root),ctx{world,physics,audio,state,ids,visuals,root,sounds,&effects,true,{}},world_actors(ctx) {
         state.oyuncu_ismi=native_player_name(); // game_start.wdl:48, before local Ghost load/HUD.
         if(audio.mode()==audio::Mode::Offline){
             output_rate=audio.output_rate();

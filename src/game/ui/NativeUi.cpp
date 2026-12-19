@@ -9,6 +9,7 @@
 #include "physics/NativeNumeric.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <stdexcept>
 #include <vector>
 
@@ -18,8 +19,8 @@ using physics::v;
 
 struct NativeUi::Impl {
     explicit Impl(const std::filesystem::path& root, const assets::GpuImageRuntimeContext& file_context,
-                  int launch_width, int launch_height)
-        : resources(root, file_context, launch_width, launch_height), menu(resources), hud(resources),
+                  int launch_width, int launch_height, std::optional<std::filesystem::path> ui_pack)
+        : resources(root, file_context, launch_width, launch_height, std::move(ui_pack)), menu(resources), hud(resources),
           hud_meshes(resources), graphics(resources), video(root / "video.wmv") {
         cursor = resources.add(std::array{"arrow_640.tga", "arrow_800.tga",
                                           "arrow_1024.tga", "arrow_1280.tga"}[resources.tier()]);
@@ -70,18 +71,23 @@ struct NativeUi::Impl {
 };
 
 NativeUi::NativeUi(const std::filesystem::path& root, const assets::GpuImageRuntimeContext& file_context,
-                   int launch_width, int launch_height)
-    : impl_(std::make_unique<Impl>(root, file_context, launch_width, launch_height)) {}
+                   int launch_width, int launch_height, std::optional<std::filesystem::path> ui_pack)
+    : impl_(std::make_unique<Impl>(root, file_context, launch_width, launch_height, std::move(ui_pack))) {}
 NativeUi::~NativeUi() = default;
 game::UiCommand NativeUi::input(const MenuInput& input, UiPass pass) {
     auto& ui = *impl_;
     ui.pointer = input;
-    if (pass == UiPass::BeforeWorld)
+    if (pass == UiPass::BeforeWorld) {
         ui.graphics_input_captured = ui.graphics.is_open();
+        ui.graphics.tick(GraphicsPanel::Clock::now());
+    }
     if (ui.graphics.is_open() || ui.graphics_input_captured) {
         (void)ui.menu.observe_pointer(input); // Capture blocks callbacks, not source button-held sampling.
-        if (pass == UiPass::BeforeWorld)
+        if (pass == UiPass::BeforeWorld) {
+            ui.graphics.set_master_volume(ui.menu.settings().volume);
             ui.graphics.input(input);
+            if (const auto volume = ui.graphics.take_master_volume()) ui.menu.set_volume(*volume);
+        }
         ui.menu.finish_ui_pass(pass);
         return game::UiCommand::none;
     }
@@ -225,11 +231,19 @@ void NativeUi::configure_graphics(const Settings& active,
     const rendering::quality::ResolvedGraphics& effective,
     std::uint32_t supported_rt_effects, std::uint32_t active_rt_effects,
     std::string_view backend_name, std::string_view capability_reason,
-    std::string_view apply_error, std::optional<bool> observed_vsync) {
+    std::string_view apply_error, std::optional<bool> observed_vsync, const DisplayInfo& display) {
     impl_->graphics.configure(active, capabilities, effective, supported_rt_effects,
-                              active_rt_effects, backend_name, capability_reason, apply_error, observed_vsync);
+                              active_rt_effects, backend_name, capability_reason, apply_error, observed_vsync, display);
 }
-std::optional<Settings> NativeUi::take_graphics_request() { return impl_->graphics.take_request(); }
+std::optional<GraphicsRequest> NativeUi::take_graphics_request() { return impl_->graphics.take_request(); }
+std::optional<Settings> NativeUi::take_live_settings() { return impl_->graphics.take_live_request(); }
+bool NativeUi::take_display_kept() { return impl_->graphics.take_display_kept(); }
+void NativeUi::set_gamepad_status(bool connected, bool rumble) { impl_->graphics.set_gamepad(connected, rumble); }
+bool NativeUi::menu_navigation() const noexcept {
+    const auto screen = impl_->menu.screen();
+    return impl_->graphics.is_open() ||
+        (screen != MenuPanel::Screen::hidden && screen != MenuPanel::Screen::loading);
+}
 bool NativeUi::cursor_visible() const noexcept { return impl_->cursor_shown; }
 bool NativeUi::captures_game_input() const noexcept { return impl_->graphics.is_open(); }
 bool NativeUi::captures_game_input(const MenuInput& input) const noexcept {

@@ -30,6 +30,7 @@
 #include <QVariant>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstring>
@@ -1118,7 +1119,7 @@ void Scenario::nativeEvidence() {
     bool valid = true;
     while (stream >> key) {
         if (persisted.contains(QString::fromStdString(key))) { valid = false; break; }
-        if (key == "game_dir" || key == "renderer") {
+        if (key == "game_dir" || key == "renderer" || key == "ui_pack") {
             stream >> std::ws;
             if (stream.peek() != '"' || !(stream >> std::quoted(text))) { valid = false; break; }
             const auto next = stream.peek();
@@ -1127,7 +1128,7 @@ void Scenario::nativeEvidence() {
             }
             persisted[QString::fromStdString(key)] = QString::fromStdString(text);
         } else if (key == "quality" || key == "post_aa" || key == "shadows" || key == "tone_map"
-            || key == "texture_filter" || key == "denoising") {
+            || key == "texture_filter" || key == "denoising" || key == "fullscreen_mode" || key == "language") {
             if (!(stream >> text)) { valid = false; break; }
             const bool accepted = key == "quality"
                 ? (text == "original" || text == "enhanced" || text == "ultra" || text == "custom")
@@ -1135,6 +1136,8 @@ void Scenario::nativeEvidence() {
                 : key == "shadows" ? (text == "off" || text == "low" || text == "high")
                 : key == "tone_map" ? (text == "reinhard" || text == "aces")
                 : key == "texture_filter" ? (text == "original" || text == "trilinear" || text == "anisotropic")
+                : key == "fullscreen_mode" ? (text == "borderless" || text == "exclusive")
+                : key == "language" ? (text == "en" || text == "tr")
                 : (text == "off" || text == "standard" || text == "high");
             if (!accepted) { valid = false; break; }
             persisted[QString::fromStdString(key)] = QString::fromStdString(text);
@@ -1143,7 +1146,8 @@ void Scenario::nativeEvidence() {
             if (!(stream >> value) || !std::isfinite(value) || value < -10 || value > 10) { valid = false; break; }
             persisted[QString::fromStdString(key)] = value;
         } else if (key == "fullscreen" || key == "vsync" || key == "ssao" || key == "pbr"
-            || key == "internal_hdr" || key == "bloom" || key == "backend_override") {
+            || key == "internal_hdr" || key == "bloom" || key == "backend_override"
+            || key == "gamepad" || key == "vibration" || key == "ui_pack_enabled") {
             if (!(stream >> text) || (text != "on" && text != "off")) { valid = false; break; }
             persisted[QString::fromStdString(key)] = text == "on";
         } else if (key == "source_atq" || key == "source_mtq" || key == "source_stq"
@@ -1153,6 +1157,19 @@ void Scenario::nativeEvidence() {
                 : key == "source_ano" || key == "source_bloom" ? 1 : 2;
             if (!(stream >> value) || value < 0 || value > maximum) { valid = false; break; }
             persisted[QString::fromStdString(key)] = value;
+        } else if (key == "refresh_rate" || key == "music_volume" || key == "effects_volume"
+            || key == "gamepad_deadzone" || key.rfind("bind_", 0) == 0) {
+            // runtime.conf v2 options; written by the game only when non-default.
+            static const std::array<std::string, 8> binds{"bind_accelerate", "bind_brake", "bind_left", "bind_right",
+                                                          "bind_transform", "bind_jump", "bind_handbrake", "bind_camera"};
+            int value = 0;
+            const bool bind = key.rfind("bind_", 0) == 0;
+            if ((bind && std::find(binds.begin(), binds.end(), key) == binds.end()) || !(stream >> value)
+                || (key == "refresh_rate" && (value < 1 || value > 1000))
+                || ((key == "music_volume" || key == "effects_volume") && (value < 0 || value > 100))
+                || (key == "gamepad_deadzone" && (value < 5 || value > 90))
+                || (bind && (value < 0 || value > 511))) { valid = false; break; }
+            persisted[QString::fromStdString(key)] = value;
         } else if (key == "version" || key == "width" || key == "height" || key == "frame_limit"
             || key == "rt_effects" || key == "msaa") {
             int value = 0;
@@ -1161,7 +1178,7 @@ void Scenario::nativeEvidence() {
             persisted[QString::fromStdString(key)] = value;
         } else { valid = false; break; }
     }
-    QJsonObject expectedSettings{{"version", 1}, {"game_dir", sourceRoot}, {"renderer", "opengl"},
+    QJsonObject expectedSettings{{"version", 2}, {"game_dir", sourceRoot}, {"renderer", "opengl"},
         {"width", 640}, {"height", 480}, {"fullscreen", false}, {"vsync", false},
         {"frame_limit", 75}, {"rt_effects", 0}, {"quality", "original"}};
     for (auto it = requestedQuality_.begin(); it != requestedQuality_.end(); ++it) {

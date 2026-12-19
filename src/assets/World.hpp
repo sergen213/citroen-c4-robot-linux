@@ -105,6 +105,39 @@ struct WorldScene {
 // boundaries are checked. Unsupported nonempty geometry sections fail explicitly.
 // Separating parsing from resource resolution permits malformed-input tests without assets.
 WorldScene parse_world(std::span<const std::uint8_t> bytes);
+
+// Read-only inspection of an original 7.01 WMB7 *block* level: the BSP dialect
+// parse_world refuses (e.g. C4.wrs::bos.wmb, loaded once by C4.wdl:307 as
+// levelname_menu and never visible behind the menu). Record sizes, fields and
+// cross-references follow the acknex.dll 0x10060440 list loaders for WMB
+// version >= 3; everything those loaders do not interpret stays raw here.
+// Nothing is rendered or simulated from this result.
+struct BlockLevelSection {
+    std::uint32_t offset{}, length{}, records{};
+};
+struct BlockLevelTexture {
+    std::string name; // 16-byte disk name (loader 1005be20 copies and upper-cases it)
+    std::uint32_t width{}, height{}, type{}; // +0x10/+0x14/+0x18; pixel data (+0x28) kept raw
+};
+struct BlockLevel {
+    // List index -> disk offset/length; records uses the loader's record size
+    // (0 when the list has no fixed record size).
+    std::array<BlockLevelSection, 19> sections{};
+    std::vector<BlockLevelTexture> textures;
+    std::array<float, 3> bounds_min{}, bounds_max{}; // vertex extent, as loader 1005d130
+    std::array<std::uint8_t, 768> palette{}; // list 0, when present (as parse_world)
+    std::array<std::uint8_t, 60> info_record{}; // raw INFO object; decoded fields below
+    std::vector<std::uint8_t> model_records; // raw 160-byte list-14 records (fields unproven)
+    std::uint32_t object_count{}, info_flags{}, sun_color{}, ambient_color{};
+    std::array<std::uint32_t, 4> fog_colors{};
+    float compiler_version{}, sun_azimuth{}, sun_elevation{};
+    std::uint8_t gamma{}, lightmap_size_code{};
+    bool has_palette{};
+};
+// Validates every header, record boundary and loader-proven cross-reference;
+// throws on anything else. Lists 8/16/17/18 (lightmaps and unknown blocks) and
+// entity objects have no evidence-backed decoder and fail as unsupported.
+BlockLevel inspect_block_level(std::span<const std::uint8_t> bytes);
 // Resolves actual original archives next to the selected archive/loose WMB.
 // Never executes WDL or manufactures missing meshes, textures, or object placements.
 // Ordinary original C4 source-game startup: 1003acb0/1004a280/10044d10.

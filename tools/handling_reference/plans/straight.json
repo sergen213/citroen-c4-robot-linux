@@ -1,0 +1,30 @@
+{
+ "description": "Straight-line longitudinal test from race GO: plain acceleration (Up after the 0.5 s start-boost window), brake to stop and reverse (Down), reverse coast, reverse-to-forward (Up), forward coast.",
+ "actions": [
+  {
+   "at": 1.0,
+   "keys": [
+    "Up"
+   ],
+   "hold": 4.5,
+   "label": "accelerate from standstill"
+  },
+  {
+   "at": 5.5,
+   "keys": [
+    "Down"
+   ],
+   "hold": 5.0,
+   "label": "brake to stop then reverse"
+  },
+  {
+   "at": 12.5,
+   "keys": [
+    "Up"
+   ],
+   "hold": 2.5,
+   "label": "brake reverse then accelerate"
+  }
+ ],
+ "end": 20.0
+}

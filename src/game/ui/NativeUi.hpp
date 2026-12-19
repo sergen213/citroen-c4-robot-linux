@@ -23,6 +23,9 @@ enum class UiCommand;
 
 namespace c4::ui {
 
+struct DisplayInfo;
+struct GraphicsRequest;
+
 struct UiSettings {
     int volume{100}, brightness{}, music{1}, color{}, ghost{1};
 };
@@ -34,6 +37,10 @@ struct MenuInput {
     // Source mouse_mode != 0; disabled passes must not change button-held history.
     bool pointer_enabled{};
     bool tab{}, shift{}, enter{}, left{}, right{}, escape_pressed{}, escape_released{};
+    // Native settings panel only (original menus never read these): row focus, LB/RB tab
+    // switching, and the HID scancode of a newly pressed key for rebinding capture.
+    bool up{}, down{}, page_left{}, page_right{};
+    std::uint16_t key_pressed{};
 };
 
 enum class UiPass { BeforeWorld, AfterWorld };
@@ -106,8 +113,10 @@ struct Viewport {
 
 class NativeUi {
 public:
+    // ui_pack: Enhanced UI pack directory chosen at launch; nullopt keeps the original art.
     explicit NativeUi(const std::filesystem::path& original_root,
-        const assets::GpuImageRuntimeContext& file_context, int launch_width, int launch_height);
+        const assets::GpuImageRuntimeContext& file_context, int launch_width, int launch_height,
+        std::optional<std::filesystem::path> ui_pack);
     ~NativeUi();
     NativeUi(const NativeUi&) = delete;
     NativeUi& operator=(const NativeUi&) = delete;
@@ -129,8 +138,15 @@ public:
         const rendering::quality::ResolvedGraphics& effective,
         std::uint32_t supported_rt_effects, std::uint32_t active_rt_effects,
         std::string_view backend_name, std::string_view capability_reason,
-        std::string_view apply_error, std::optional<bool> observed_vsync);
-    std::optional<Settings> take_graphics_request();
+        std::string_view apply_error, std::optional<bool> observed_vsync, const DisplayInfo& display);
+    // Native settings panel outputs: renderer/display transaction, immediately applied
+    // fields (audio, controls, interface), and the keep-display confirmation.
+    std::optional<GraphicsRequest> take_graphics_request();
+    std::optional<Settings> take_live_settings();
+    bool take_display_kept();
+    void set_gamepad_status(bool connected, bool rumble);
+    // True while a menu, not gameplay, should receive gamepad buttons.
+    bool menu_navigation() const noexcept;
     bool cursor_visible() const noexcept;
     bool captures_game_input() const noexcept;
     // Pure pre-SIM capture query; the actual graphics-opening callback remains in UI1.

@@ -103,6 +103,154 @@ void rejects(const Bytes& bytes, std::string_view reason) {
     }
     throw std::runtime_error("malformed world accepted: " + std::string(reason));
 }
+// Minimal authored block level: one triangle, laid out with the version >= 3
+// record sizes of the acknex.dll list loaders. lists maps list index -> bytes.
+Bytes block_level(std::map<unsigned, Bytes> lists) {
+    Bytes bytes(header_size);
+    std::copy_n("WMB7", 4, bytes.begin());
+    for (auto& [index, list] : lists) {
+        if (list.empty()) continue;
+        put32(bytes, 4 + index * 8, static_cast<std::uint32_t>(bytes.size()));
+        put32(bytes, 8 + index * 8, static_cast<std::uint32_t>(list.size()));
+        bytes.insert(bytes.end(), list.begin(), list.end());
+    }
+    return bytes;
+}
+std::map<unsigned, Bytes> block_lists() {
+    std::map<unsigned, Bytes> lists;
+    Bytes planes(20);
+    put_float(planes, 8, 1.f);
+    planes[16] = 2;
+    lists[1] = planes;
+    Bytes textures(4 + 4 + 40);
+    put32(textures, 0, 1);
+    put32(textures, 4, 8);
+    put_text(textures, 8, 16, "#default");
+    put32(textures, 8 + 0x10, 128);
+    put32(textures, 8 + 0x14, 64);
+    put32(textures, 8 + 0x18, 10);
+    lists[2] = textures;
+    Bytes vertices(36);
+    const std::array<float, 9> points{-32.f, 0.f, 0.f, 32.f, 0.f, 0.f, 0.f, 48.f, -16.f};
+    for (std::size_t i = 0; i < points.size(); ++i) put_float(vertices, i * 4, points[i]);
+    lists[3] = vertices;
+    lists[4] = Bytes{0x3f};
+    Bytes nodes(40);
+    put32(nodes, 0x18, 0xffffffffU); // leaf 0
+    put32(nodes, 0x1c, 0xfffffffeU); // leaf 1
+    lists[5] = nodes;
+    Bytes texinfo(64);
+    put_float(texinfo, 0, 1.f);
+    put_float(texinfo, 20, 1.f);
+    lists[6] = texinfo;
+    Bytes faces(24);
+    faces[8] = 3; // edge count
+    lists[7] = faces;
+    Bytes leafs(72);
+    put32(leafs, 0, 0xffffff80U);
+    put32(leafs, 4, 0xffffffffU);
+    put32(leafs, 36, 0xffffff00U);
+    put32(leafs, 36 + 0x20, 1);
+    lists[10] = leafs;
+    lists[11] = Bytes(4);
+    Bytes edges(24);
+    for (std::uint32_t e = 0; e < 3; ++e) {
+        put32(edges, e * 8, e);
+        put32(edges, e * 8 + 4, (e + 1) % 3);
+    }
+    lists[12] = edges;
+    Bytes face_edges(12);
+    put32(face_edges, 4, 1);
+    put32(face_edges, 8, 0xfffffffeU); // edge 2, second vertex
+    lists[13] = face_edges;
+    Bytes models(160);
+    models[0x94] = 7;
+    lists[14] = models;
+    Bytes objects(8);
+    put32(objects, 0, 1);
+    put32(objects, 4, 8);
+    const auto info = info_record();
+    objects.insert(objects.end(), info.begin(), info.end());
+    lists[15] = objects;
+    return lists;
+}
+void block_rejects(std::map<unsigned, Bytes> lists, std::string_view reason) {
+    try { (void)c4::assets::inspect_block_level(block_level(std::move(lists))); }
+    catch (const std::runtime_error&) {
+        return;
+    }
+    throw std::runtime_error("malformed block level accepted: " + std::string(reason));
+}
+void block_levels() {
+    const auto bytes = block_level(block_lists());
+    rejects(bytes, "block level through the entity-only parser");
+    const auto level = c4::assets::inspect_block_level(bytes);
+    require(level.sections[1].records == 1 && level.sections[3].records == 3 &&
+            level.sections[7].records == 1 && level.sections[12].records == 3 &&
+            level.sections[13].records == 3 && level.sections[10].records == 2 &&
+            level.sections[4].records == 1, "block level record counts");
+    require(level.textures.size() == 1 && level.textures[0].name == "#default" &&
+            level.textures[0].width == 128 && level.textures[0].height == 64 &&
+            level.textures[0].type == 10, "block level texture header");
+    require(level.bounds_min == std::array<float, 3>{-32.f, 0.f, -16.f} &&
+            level.bounds_max == std::array<float, 3>{32.f, 48.f, 0.f}, "block level vertex bounds");
+    require(level.object_count == 1 && level.sun_azimuth == 123.5f && level.sun_elevation == -35.25f &&
+            level.info_flags == 0x12345678 && level.gamma == 128 && level.lightmap_size_code == 2 &&
+            level.fog_colors[3] == 0x00010206 && level.info_record[0] == 5, "block level INFO");
+    require(level.model_records.size() == 160 && level.model_records[0x94] == 7, "block level raw models");
+    require(!level.has_palette, "block level without palette");
+
+    auto lists = block_lists();
+    lists[12][4] = 3;
+    block_rejects(lists, "edge vertex out of range");
+    lists = block_lists();
+    put32(lists[13], 8, 0xfffffffdU);
+    block_rejects(lists, "negative face edge out of range");
+    lists = block_lists();
+    lists[7][10] = 1;
+    block_rejects(lists, "face texinfo out of range");
+    lists = block_lists();
+    put32(lists[7], 0x14, 1);
+    block_rejects(lists, "face plane out of range");
+    lists = block_lists();
+    put32(lists[7], 4, 1);
+    block_rejects(lists, "face edges past the face edge list");
+    lists = block_lists();
+    put32(lists[6], 0x20, 1);
+    block_rejects(lists, "texinfo texture out of range");
+    lists = block_lists();
+    put32(lists[5], 0x1c, 0xfffffffdU);
+    block_rejects(lists, "node leaf child out of range");
+    lists = block_lists();
+    put32(lists[10], 36 + 0x1c, 1);
+    block_rejects(lists, "leaf face list overflow");
+    lists = block_lists();
+    put32(lists[10], 4, 1);
+    block_rejects(lists, "leaf PVS offset past the PVS");
+    lists = block_lists();
+    lists[11][0] = 1;
+    block_rejects(lists, "leaf face out of range");
+    lists = block_lists();
+    lists[1].push_back(0);
+    block_rejects(lists, "partial plane record");
+    lists = block_lists();
+    lists[16] = Bytes(4);
+    block_rejects(lists, "lightmaps have no evidence-backed layout");
+    lists = block_lists();
+    lists[7].clear();
+    block_rejects(lists, "no faces is not a block level");
+    lists = block_lists();
+    {
+        auto& objects = lists[15];
+        put32(objects, 0, 2);
+        objects.insert(objects.begin() + 8, {0, 0, 0, 0});
+        put32(objects, 4, 12);
+        put32(objects, 8, 72);
+        const auto entity = entity_record(false);
+        objects.insert(objects.end(), entity.begin(), entity.end());
+    }
+    block_rejects(lists, "entity records are not decoded for block levels");
+}
 void source_profiles() {
     using c4::assets::SourceProfile;
     using Axis = std::uint8_t SourceProfile::*;
@@ -990,6 +1138,7 @@ int main(int argc, char** argv) {
         malformed();
         transforms();
         source_profiles();
+        block_levels();
         if (argc >= 2) {
             const auto disk = original_world(argv[1]);
             if (argc == 3) {

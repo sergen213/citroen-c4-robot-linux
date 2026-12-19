@@ -1,0 +1,17 @@
+LIBRARY KERNEL32.dll
+EXPORTS
+    CreateToolhelp32Snapshot@8
+    Process32First@8
+    Process32Next@8
+    Module32First@8
+    Module32Next@8
+    OpenProcess@12
+    ReadProcessMemory@20
+    CloseHandle@4
+    GetLastError@0
+    CreateFileA@28
+    WriteFile@20
+    Sleep@4
+    QueryPerformanceCounter@4
+    QueryPerformanceFrequency@4
+    ExitProcess@4

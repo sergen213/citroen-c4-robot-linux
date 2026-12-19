@@ -87,6 +87,7 @@ struct Audio::Impl {
         Handle handle = 0;
         std::shared_ptr<const Clip> clip;
         State state;
+        Category category = Category::Effects;
     };
     std::array<Voice, 32> voices;
     mutable std::mutex mutex;
@@ -100,6 +101,7 @@ struct Audio::Impl {
     std::array<char, 256> failure{};
     std::uint64_t frames = 0;
     float master = 100;
+    std::array<float, 2> category_volume{100, 100};
 
     Impl(int rate, Mode selected) : output_rate(rate), mode(selected) {}
     ~Impl() {
@@ -120,7 +122,9 @@ struct Audio::Impl {
             const auto& clip = *voice.clip;
             const auto source_frames = clip.frames();
             const double step = static_cast<double>(clip.sample_rate) / output_rate * state.frequency / 100.;
-            const float gain = state.volume / 100.f;
+            // x * 1.0f is exact, so a 100% group gain keeps the mixed samples bit-identical.
+            const float gain = state.volume / 100.f *
+                (category_volume[static_cast<std::size_t>(voice.category)] / 100.f);
             const float left = gain * (state.balance > 0 ? 1 - state.balance / 100.f : 1);
             const float right = gain * (state.balance < 0 ? 1 + state.balance / 100.f : 1);
             for (std::size_t frame = 0; frame < count; ++frame) {
@@ -185,7 +189,8 @@ Audio::~Audio() = default;
 Mode Audio::mode() const { return impl_->mode; }
 int Audio::output_rate() const { return impl_->output_rate; }
 
-Handle Audio::play(std::shared_ptr<const Clip> clip, float volume, float balance, bool loop) {
+Handle Audio::play(std::shared_ptr<const Clip> clip, float volume, float balance, bool loop,
+                   Category category) {
     if (!clip) throw std::runtime_error("null audio clip");
     valid_clip(*clip);
     range(volume, 0, 100, "volume"); range(balance, -100, 100, "balance");
@@ -198,6 +203,7 @@ Handle Audio::play(std::shared_ptr<const Clip> clip, float volume, float balance
         voice.handle = handle;
         voice.clip = std::move(clip);
         voice.state = {true, loop, 0, volume, 100, balance};
+        voice.category = category;
         return voice.handle;
     }
     return 0;
@@ -241,6 +247,15 @@ void Audio::set_master_volume(float volume) {
 float Audio::master_volume() const {
     std::lock_guard lock(impl_->mutex);
     return impl_->master;
+}
+void Audio::set_category_volume(Category category, float volume) {
+    range(volume, 0, 100, "category volume");
+    std::lock_guard lock(impl_->mutex);
+    impl_->category_volume.at(static_cast<std::size_t>(category)) = volume;
+}
+float Audio::category_volume(Category category) const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->category_volume.at(static_cast<std::size_t>(category));
 }
 void Audio::render(std::span<float> stereo) {
     if (impl_->mode != Mode::Offline) throw std::runtime_error("manual audio render requires offline mode");

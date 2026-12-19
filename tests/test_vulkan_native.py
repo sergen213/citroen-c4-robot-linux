@@ -96,6 +96,8 @@ def main():
         root = args.output_dir.resolve()
         root.mkdir(parents=True, exist_ok=False)
     environment = os.environ.copy()
+    if args.require_validation:
+        environment["C4_VULKAN_VALIDATION"] = "1"
     hashes = {}
     raster_state = None
     pbr_references = {}
@@ -212,9 +214,11 @@ def main():
                         f"{name}: incorrect actual PBR draw evidence: {gpu['pbr_draw_calls']}")
             rays = gpu["raytracing"]
             require(gpu["rt_requested"] == mask, f"{name}: request flags changed")
-            require(gpu["validation_errors"] == 0, f"{name}: Vulkan validation errors")
             if args.require_validation:
                 require(gpu["validation_enabled"], f"{name}: validation layer was not enabled")
+            if gpu["validation_enabled"]:
+                require(gpu["validation_errors"] == 0,
+                        f"{name}: Vulkan validation errors: {gpu['validation_messages']}")
             if gpu["rt_supported"]:
                 require(rays["supported"] and rays["available_effects"] == 7
                         and rays["source_coverage_ready"] is True,

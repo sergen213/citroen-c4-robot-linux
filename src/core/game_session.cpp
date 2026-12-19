@@ -73,7 +73,8 @@ game::GameContext& initialize_ui(ui::NativeUi& ui, game::GameRuntime& runtime) {
     return context;
 }
 
-audio::Audio initialize_audio(std::string& device_error) {
+audio::Audio initialize_audio(bool offline, std::string& device_error) {
+    if (offline) return audio::Audio(48000, audio::Mode::Offline);
     try {
         return audio::Audio(48000, audio::Mode::Device);
     } catch (const audio::AudioDeviceError& error) {
@@ -123,15 +124,21 @@ struct GameSession::Impl {
     bool draw_world{};
     bool selected_bloom_view{};
     int pixel_width{}, pixel_height{};
+    // update dispatches at most: continuation, scripted, UI1 and UI2.
+    std::array<game::UiCommand, 4> tick_commands{};
+    std::size_t tick_command_count{};
 
-    Impl(const Settings& settings, const assets::GpuImageRuntimeContext& file_context)
+    Impl(const Settings& settings, const assets::GpuImageRuntimeContext& file_context,
+         const GameSessionOptions& options)
         : root(original_app_root(settings)),
           scene(prepare_scene(settings, root, state, actor_visuals, ids, file_context)),
-          physics(*scene.world), audio(initialize_audio(audio_device_error)),
+          physics(*scene.world), audio(initialize_audio(options.offline_audio, audio_device_error)),
           runtime(*scene.world, physics, audio, state, ids, actor_visuals, root),
           effects(*runtime.context().source_effects),
-          ui(root, file_context, settings.width, settings.height), bridge(scene, initialize_ui(ui, runtime)),
+          ui(root, file_context, settings.width, settings.height, selected_ui_pack(settings)),
+          bridge(scene, initialize_ui(ui, runtime)),
           pixel_width(settings.width), pixel_height(settings.height) {
+        runtime.context().persist_ghosts = options.persist_ghosts;
         if (!settings.input_script.empty()) scenario.emplace(game::InputScenario::load(settings.input_script));
         // new_color.wdl selects the LUT from the actual source compile
         // selector, independently of native quality and runtime bloom_aktif.
@@ -145,6 +152,8 @@ struct GameSession::Impl {
 
     void dispatch_ui_command(game::UiCommand command, const game::InputSnapshot& input,
                              const game::FrameTiming& timing) {
+        if (command != game::UiCommand::none && tick_command_count < tick_commands.size())
+            tick_commands[tick_command_count++] = command;
         if (command == game::UiCommand::select_local) ui.set_selected_ghost(1);
         else if (command == game::UiCommand::select_web) ui.set_selected_ghost(2);
         runtime.dispatch_ui_command(command, input, timing);
@@ -193,8 +202,9 @@ struct GameSession::Impl {
     }
 };
 
-GameSession::GameSession(const Settings& settings, const assets::GpuImageRuntimeContext& file_context)
-    : impl_(std::make_unique<Impl>(settings, file_context)) {}
+GameSession::GameSession(const Settings& settings, const assets::GpuImageRuntimeContext& file_context,
+                         const GameSessionOptions& options)
+    : impl_(std::make_unique<Impl>(settings, file_context, options)) {}
 GameSession::~GameSession() = default;
 rendering::RenderScene& GameSession::scene() { return impl_->scene; }
 ui::NativeUi& GameSession::ui() { return impl_->ui; }
@@ -214,6 +224,7 @@ void GameSession::set_viewport(int width, int height, bool) {
 void GameSession::update(game::InputSnapshot input, const ui::MenuInput& menu, double seconds_deadlines) {
     auto& session = *impl_;
     const game::FrameTiming timing{physics::v(.5), session.source_frames, seconds_deadlines, physics::v(.5)};
+    session.tick_command_count = 0;
     if (session.scenario) {
         if (session.source_frames <= session.scenario->last_frame())
             session.scenario_input = session.scenario->frame(session.source_frames);
@@ -298,6 +309,16 @@ bool GameSession::finished() const { return impl_->state.quit_requested; }
 std::uint64_t GameSession::source_frames() const { return impl_->source_frames; }
 bool GameSession::input_scenario_finished() const {
     return impl_->scenario && impl_->scenario->finished(impl_->source_frames);
+}
+std::span<const game::UiCommand> GameSession::ui_commands() const {
+    return {impl_->tick_commands.data(), impl_->tick_command_count};
+}
+const game::SharedState& GameSession::state() const { return impl_->state; }
+const game::ComponentIds& GameSession::ids() const { return impl_->ids; }
+const physics::PhysicsWorld& GameSession::physics() const { return impl_->physics; }
+const std::vector<game::VisualState>& GameSession::visuals() const { return impl_->actor_visuals; }
+void GameSession::observe_sounds(std::function<void(std::string_view)> observer) {
+    impl_->runtime.context().sound_started = std::move(observer);
 }
 std::string GameSession::diagnostics() const {
     auto game = impl_->runtime.diagnostics();

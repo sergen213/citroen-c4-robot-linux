@@ -266,4 +266,82 @@ int main() {
     assert(file.load(recording).frame(0).key_cuu);
     recording += ' ';
     file.reject(recording);
+
+    // Recorder: live published snapshots -> scenario text -> identical playback.
+    {
+        std::mt19937 random(20261219);
+        const auto chance = [&](unsigned percent) { return random() % 100 < percent; };
+        std::vector<InputSnapshot> published;
+        InputSnapshot live;
+        for (int frame = 0; frame < 6000; ++frame) {
+            live.key_esc_pressed = live.key_f1_pressed = false;
+            live.mouse_force_x = {};
+            live.ui_command = UiCommand::none;
+            for (const auto& key : keys) {
+                if (!chance(4)) continue;
+                const bool rising = !(live.*key.second);
+                live.*key.second = rising;
+                if (rising && key.second == &InputSnapshot::key_esc) live.key_esc_pressed = true;
+                if (rising && key.second == &InputSnapshot::key_f1) live.key_f1_pressed = true;
+            }
+            // Release and press again inside one source frame: level stays, pulse fires.
+            if (live.key_esc && chance(3)) live.key_esc_pressed = true;
+            if (live.key_f1 && chance(3)) live.key_f1_pressed = true;
+            if (chance(20)) live.mouse_force_x.raw = static_cast<std::int32_t>(random() % 200001) - 100000;
+            if (chance(2)) live.ui_command = commands[random() % commands.size()].second;
+            published.push_back(live);
+        }
+        c4::game::InputRecorder recorder;
+        std::string text;
+        for (std::size_t frame = 0; frame < published.size(); ++frame) recorder.record(frame, published[frame], text);
+        recorder.finish(published.size() - 1, text);
+        assert(recorder.inexact_mouse_force_frames() == 0);
+        auto replayed = file.load(text);
+        assert(replayed.last_frame() == published.size() - 1);
+        for (std::size_t frame = 0; frame < published.size(); ++frame) {
+            const auto state = replayed.frame(frame);
+            identical(state, published[frame]);
+            assert(state.mouse_force_x.raw == published[frame].mouse_force_x.raw);
+        }
+        assert(replayed.finished(published.size()));
+
+        // Idle session: the terminator alone still spans every frame.
+        c4::game::InputRecorder idle;
+        text.clear();
+        for (std::uint64_t frame = 0; frame < 40; ++frame) idle.record(frame, InputSnapshot{}, text);
+        idle.finish(39, text);
+        auto idle_replay = file.load(text);
+        assert(idle_replay.last_frame() == 39);
+        identical(idle_replay.frame(39), InputSnapshot{});
+
+        // Exact Q10 limits and the unrepresentable case (25 significant bits).
+        c4::game::InputRecorder limits;
+        text.clear();
+        InputSnapshot force;
+        std::uint64_t force_frame = 0;
+        for (const std::int32_t raw : {1, -1, std::numeric_limits<std::int32_t>::min(), 2147483520}) {
+            force.mouse_force_x.raw = raw;
+            limits.record(force_frame++, force, text);
+        }
+        auto limit_replay = file.load(text);
+        assert(limit_replay.frame(0).mouse_force_x.raw == 1 && limit_replay.frame(1).mouse_force_x.raw == -1);
+        assert(limit_replay.frame(2).mouse_force_x.raw == std::numeric_limits<std::int32_t>::min());
+        assert(limit_replay.frame(3).mouse_force_x.raw == 2147483520);
+        assert(limits.inexact_mouse_force_frames() == 0);
+        force.mouse_force_x.raw = (1 << 24) + 1;
+        limits.record(1'000'000, force, text);
+        assert(limits.inexact_mouse_force_frames() == 1);
+
+        c4::game::InputRecorder invalid;
+        text.clear();
+        InputSnapshot pulse_only;
+        pulse_only.key_esc_pressed = true;
+        throws<std::invalid_argument>([&] { invalid.record(0, pulse_only, text); });
+        InputSnapshot silent_rise;
+        silent_rise.key_f1 = true;
+        throws<std::invalid_argument>([&] { invalid.record(0, silent_rise, text); });
+        invalid.record(5, InputSnapshot{}, text);
+        throws<std::invalid_argument>([&] { invalid.record(5, InputSnapshot{}, text); });
+        throws<std::invalid_argument>([&] { invalid.finish(3, text); });
+    }
 }

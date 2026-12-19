@@ -2,8 +2,12 @@
 #include "assets/GpuImage.hpp"
 #include "core/settings.hpp"
 #include "core/game_session.hpp"
+#include "core/source_clock.hpp"
+#include "core/frame_interpolation.hpp"
+#include "core/replay.hpp"
 #include "game/GameState.hpp"
 #include "game/ui/NativeUi.hpp"
+#include "game/ui/GraphicsPanel.hpp"
 #include "rendering/opengl/inspection.hpp"
 #include "rendering/opengl/runtime_diagnostics.hpp"
 #include "rendering/opengl/ui.hpp"
@@ -27,9 +31,11 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <iostream>
 #include <optional>
 #include <utility>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -168,6 +174,8 @@ struct SourceMouse {
 
 // Source keyboard publication is physical held OR pending press (10028274..100282a1).
 // Pending keyboard presses survive render frames; pointer edges use source-tick samples.
+// The eight driving actions come from the rebindable keys, the always-on arrow keys and
+// the gamepad; the original defaults reproduce the recovered hard-wired keys exactly.
 struct SourceInput {
     game::InputSnapshot held;
     struct KeyboardPresses {
@@ -177,28 +185,44 @@ struct SourceInput {
     } pending;
     ui::MenuInput menu;
     bool previous_hardware_pointer_down{};
+    KeyBindings bindings = original_key_bindings;
+    std::array<bool, SDL_SCANCODE_COUNT> keys{};
+    std::array<bool, input_action_count> pad{};
+    bool pad_shift{};
+    static constexpr std::array<SDL_Scancode, 4> arrows{
+        SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT};
 
     static void set_key(bool& physical, bool& pressed, bool down) {
         if (down && !physical) pressed = true;
         physical = down;
     }
+    void update_actions() {
+        const std::array<std::pair<bool*, bool*>, input_action_count> actions{{
+            {&held.key_cuu, &pending.key_cuu}, {&held.key_cud, &pending.key_cud},
+            {&held.key_cul, &pending.key_cul}, {&held.key_cur, &pending.key_cur},
+            {&held.key_d, &pending.key_d}, {&held.key_s, &pending.key_s},
+            {&held.key_space, &pending.key_space}, {&held.key_c, &pending.key_c}}};
+        for (std::size_t action = 0; action < input_action_count; ++action) {
+            const bool down = keys[bindings[action]] || (action < arrows.size() && keys[arrows[action]]) || pad[action];
+            set_key(*actions[action].first, *actions[action].second, down);
+        }
+    }
+    void release_all() {
+        keys = {};
+        pad = {};
+    }
 
     void key(SDL_Scancode code, bool down) {
+        if (code > SDL_SCANCODE_UNKNOWN && code < SDL_SCANCODE_COUNT) keys[code] = down;
+        if (down) menu.key_pressed = static_cast<std::uint16_t>(code);
+        update_actions();
         switch (code) {
-        case SDL_SCANCODE_UP: set_key(held.key_cuu, pending.key_cuu, down); break;
-        case SDL_SCANCODE_DOWN: set_key(held.key_cud, pending.key_cud, down); break;
-        case SDL_SCANCODE_LEFT:
-            set_key(held.key_cul, pending.key_cul, down);
-            if (down) menu.left = true;
-            break;
-        case SDL_SCANCODE_RIGHT:
-            set_key(held.key_cur, pending.key_cur, down);
-            if (down) menu.right = true;
-            break;
-        case SDL_SCANCODE_D: set_key(held.key_d, pending.key_d, down); break;
-        case SDL_SCANCODE_S: set_key(held.key_s, pending.key_s, down); break;
-        case SDL_SCANCODE_SPACE: set_key(held.key_space, pending.key_space, down); break;
-        case SDL_SCANCODE_C: set_key(held.key_c, pending.key_c, down); break;
+        case SDL_SCANCODE_UP: if (down) menu.up = true; break;
+        case SDL_SCANCODE_DOWN: if (down) menu.down = true; break;
+        case SDL_SCANCODE_LEFT: if (down) menu.left = true; break;
+        case SDL_SCANCODE_RIGHT: if (down) menu.right = true; break;
+        case SDL_SCANCODE_Q: case SDL_SCANCODE_PAGEUP: if (down) menu.page_left = true; break;
+        case SDL_SCANCODE_E: case SDL_SCANCODE_PAGEDOWN: if (down) menu.page_right = true; break;
         case SDL_SCANCODE_ESCAPE:
             if (down && !held.key_esc) held.key_esc_pressed = true;
             set_key(held.key_esc, pending.key_esc, down);
@@ -234,19 +258,14 @@ struct SourceInput {
         return input;
     }
     void synchronize_keyboard() {
-        const bool* keys = SDL_GetKeyboardState(nullptr);
-        set_key(held.key_cuu, pending.key_cuu, keys[SDL_SCANCODE_UP]);
-        set_key(held.key_cud, pending.key_cud, keys[SDL_SCANCODE_DOWN]);
-        set_key(held.key_cul, pending.key_cul, keys[SDL_SCANCODE_LEFT]);
-        set_key(held.key_cur, pending.key_cur, keys[SDL_SCANCODE_RIGHT]);
-        set_key(held.key_d, pending.key_d, keys[SDL_SCANCODE_D]);
-        set_key(held.key_s, pending.key_s, keys[SDL_SCANCODE_S]);
-        set_key(held.key_space, pending.key_space, keys[SDL_SCANCODE_SPACE]);
-        set_key(held.key_c, pending.key_c, keys[SDL_SCANCODE_C]);
-        held.key_esc_pressed |= keys[SDL_SCANCODE_ESCAPE] && !held.key_esc;
-        held.key_f1_pressed |= keys[SDL_SCANCODE_F1] && !held.key_f1;
-        set_key(held.key_esc, pending.key_esc, keys[SDL_SCANCODE_ESCAPE]);
-        set_key(held.key_f1, pending.key_f1, keys[SDL_SCANCODE_F1]);
+        int count = 0;
+        const bool* state = SDL_GetKeyboardState(&count);
+        for (int code = 0; code < SDL_SCANCODE_COUNT; ++code) keys[static_cast<std::size_t>(code)] = code < count && state[code];
+        update_actions();
+        held.key_esc_pressed |= state[SDL_SCANCODE_ESCAPE] && !held.key_esc;
+        held.key_f1_pressed |= state[SDL_SCANCODE_F1] && !held.key_f1;
+        set_key(held.key_esc, pending.key_esc, state[SDL_SCANCODE_ESCAPE]);
+        set_key(held.key_f1, pending.key_f1, state[SDL_SCANCODE_F1]);
         menu.shift = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
     }
     void sample_pointer(SDL_MouseButtonFlags buttons, bool focused) {
@@ -261,6 +280,9 @@ struct SourceInput {
         menu.pointer_pressed = menu.pointer_released = false;
         menu.tab = menu.enter = menu.left = menu.right = false;
         menu.escape_pressed = menu.escape_released = false;
+        menu.up = menu.down = menu.page_left = menu.page_right = false;
+        menu.key_pressed = 0;
+        if (std::exchange(pad_shift, false)) menu.shift = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
         held.key_esc_pressed = held.key_f1_pressed = false;
         held.mouse_force_x = {};
     }
@@ -387,6 +409,46 @@ void validate_source_gpu_images(const rendering::RenderScene& scene, const ui::U
     }
 }
 
+// Borderless fullscreen uses the desktop; exclusive selects the exact requested display mode.
+void enter_fullscreen(SDL_Window* window, const Settings& settings) {
+    if (settings.fullscreen_mode == FullscreenMode::Exclusive) {
+        SDL_DisplayMode mode{};
+        const auto display = SDL_GetDisplayForWindow(window);
+        if (!display) sdl_error("SDL_GetDisplayForWindow for exclusive fullscreen");
+        require_sdl(SDL_GetClosestFullscreenDisplayMode(display, settings.width, settings.height,
+                    static_cast<float>(settings.refresh_rate), false, &mode), "Find exclusive fullscreen display mode");
+        if (mode.w != settings.width || mode.h != settings.height ||
+            (settings.refresh_rate && std::lround(mode.refresh_rate) != settings.refresh_rate))
+            throw std::runtime_error("Requested exclusive fullscreen mode " + std::to_string(settings.width) + " x " +
+                                     std::to_string(settings.height) + " is unavailable on the selected display");
+        require_sdl(SDL_SetWindowFullscreenMode(window, &mode), "SDL_SetWindowFullscreenMode exclusive");
+    } else require_sdl(SDL_SetWindowFullscreenMode(window, nullptr), "SDL_SetWindowFullscreenMode borderless");
+    require_sdl(SDL_SetWindowFullscreen(window, true), "SDL_SetWindowFullscreen");
+    // Best effort: some window systems cannot report completion; callers verify the observed state.
+    SDL_SyncWindow(window);
+}
+
+ui::DisplayInfo display_info(SDL_Window* window) {
+    ui::DisplayInfo info;
+    const auto display = SDL_GetDisplayForWindow(window);
+    if (!display) return info;
+    if (const auto* desktop = SDL_GetDesktopDisplayMode(display)) {
+        info.desktop_width = desktop->w;
+        info.desktop_height = desktop->h;
+    }
+    int count = 0;
+    if (auto** modes = SDL_GetFullscreenDisplayModes(display, &count)) {
+        for (int i = 0; i < count; ++i)
+            info.modes.push_back({modes[i]->w, modes[i]->h, static_cast<int>(std::lround(modes[i]->refresh_rate))});
+        SDL_free(modes);
+    }
+    std::sort(info.modes.begin(), info.modes.end(), [](const ui::DisplayMode& a, const ui::DisplayMode& b) {
+        return std::tie(a.width, a.height, a.refresh) < std::tie(b.width, b.height, b.refresh);
+    });
+    info.modes.erase(std::unique(info.modes.begin(), info.modes.end()), info.modes.end());
+    return info;
+}
+
 // Slots stay stable while Apply swaps their owning handles. No source borrowers move.
 struct Backend {
     Window window{nullptr, &SDL_DestroyWindow};
@@ -428,17 +490,15 @@ struct Backend {
             initialize(settings, native_game, hidden, false);
             SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "%s", backend_fallback_reason.c_str());
         }
-        if (hidden && settings.fullscreen) {
-            SDL_DisplayMode mode{};
-            const auto display = SDL_GetDisplayForWindow(window.get());
-            if (!display) sdl_error("SDL_GetDisplayForWindow for graphics Apply");
-            require_sdl(SDL_GetClosestFullscreenDisplayMode(display, settings.width, settings.height,
-                        0, false, &mode), "Find fullscreen display mode for graphics Apply");
-            if (mode.w != settings.width || mode.h != settings.height)
-                throw std::runtime_error("Requested fullscreen resolution is unavailable on the selected display");
-            require_sdl(SDL_SetWindowFullscreenMode(window.get(), &mode), "SDL_SetWindowFullscreenMode for graphics Apply");
-            require_sdl(SDL_SetWindowFullscreen(window.get(), true), "SDL_SetWindowFullscreen for graphics Apply");
-            require_sdl(SDL_SyncWindow(window.get()), "SDL_SyncWindow for graphics Apply");
+        if (hidden && settings.fullscreen) enter_fullscreen(window.get(), settings);
+        else if (settings.fullscreen && settings.fullscreen_mode == FullscreenMode::Exclusive) {
+            try {
+                enter_fullscreen(window.get(), settings);
+            } catch (const std::exception& failure) {
+                // Launch keeps running borderless; an in-game Apply reports the same failure instead.
+                SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "%s; using borderless fullscreen", failure.what());
+                require_sdl(SDL_SetWindowFullscreenMode(window.get(), nullptr), "SDL_SetWindowFullscreenMode borderless fallback");
+            }
         }
         if (!use_vulkan) {
             if (!request_vsync(settings.vsync) && hidden && validate_requested_display)
@@ -639,7 +699,11 @@ int run_runtime(Settings& settings) {
         Settings launch = settings;
         require_sdl(SDL_GetWindowSizeInPixels(backend.window.get(), &launch.width, &launch.height),
                     "SDL_GetWindowSizeInPixels for authored UI launch tier");
-        game = std::make_unique<GameSession>(launch, source_gpu_context);
+        // A replay re-runs someone's session; it must never replace their best-time ghost.
+        GameSessionOptions options;
+        options.persist_ghosts = settings.replay.empty();
+        if (!options.persist_ghosts) SDL_Log("Replay: best-time ghost saving is disabled for this run");
+        game = std::make_unique<GameSession>(launch, source_gpu_context, options);
     } else inspection_scene.emplace(rendering::load_render_scene(settings, source_gpu_context));
     auto& render_scene = game ? game->scene() : *inspection_scene;
     backend.initialize_scene(settings, render_scene, native_game);
@@ -672,11 +736,56 @@ int run_runtime(Settings& settings) {
                              : "F11 fullscreen; V vsync; Escape quit; F5 relaunch inspection (ignored for finite --frames)");
 
     std::unordered_map<SDL_JoystickID, Gamepad> gamepads;
+    bool pad_back_escape = false;
+    const auto update_gamepad_status = [&] {
+        if (!game) return;
+        bool rumble = false;
+        for (const auto& [id, pad] : gamepads)
+            rumble = rumble || SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad.get()), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
+        game->ui().set_gamepad_status(!gamepads.empty(), rumble);
+    };
+    // Gameplay gamepad layout; menus take A/B/D-pad instead (see the button events).
+    const auto gamepad_actions = [&] {
+        std::array<bool, input_action_count> actions{};
+        if (!game || !settings.gamepad || game->ui().menu_navigation()) return actions;
+        const auto threshold = static_cast<Sint16>(settings.gamepad_deadzone * 32767 / 100);
+        const auto set = [&](InputAction action, bool down) { actions[static_cast<std::size_t>(action)] |= down; };
+        for (const auto& [id, gamepad] : gamepads) {
+            auto* pad = gamepad.get();
+            const auto axis = [&](SDL_GamepadAxis value) { return SDL_GetGamepadAxis(pad, value); };
+            const auto button = [&](SDL_GamepadButton value) { return SDL_GetGamepadButton(pad, value); };
+            set(InputAction::Accelerate, axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > threshold || button(SDL_GAMEPAD_BUTTON_DPAD_UP));
+            set(InputAction::Brake, axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > threshold || button(SDL_GAMEPAD_BUTTON_DPAD_DOWN));
+            set(InputAction::Left, axis(SDL_GAMEPAD_AXIS_LEFTX) < -threshold || button(SDL_GAMEPAD_BUTTON_DPAD_LEFT));
+            set(InputAction::Right, axis(SDL_GAMEPAD_AXIS_LEFTX) > threshold || button(SDL_GAMEPAD_BUTTON_DPAD_RIGHT));
+            set(InputAction::Transform, button(SDL_GAMEPAD_BUTTON_NORTH));
+            set(InputAction::Jump, button(SDL_GAMEPAD_BUTTON_SOUTH));
+            set(InputAction::Handbrake, button(SDL_GAMEPAD_BUTTON_EAST));
+            set(InputAction::Camera, button(SDL_GAMEPAD_BUTTON_WEST));
+        }
+        return actions;
+    };
+    // Rumble follows the original impact camera shake (SourceMotion bombacam_*); observation only.
+    std::int32_t last_shake_id = 0;
+    const auto rumble_impacts = [&] {
+        if (!game) return;
+        const auto& state = game->state();
+        const auto shake_id = state.bombacam_salla_id.raw;
+        const bool impact = shake_id != last_shake_id && state.bombacam_salla_m.raw > 0;
+        last_shake_id = shake_id;
+        if (!impact || !settings.gamepad || !settings.vibration) return;
+        const double strength = std::clamp(physics::number(state.bombacam_salla_m) / 0.5, 0.15, 1.0);
+        const auto amplitude = static_cast<Uint16>(strength * 0xffff);
+        for (const auto& [id, pad] : gamepads) SDL_RumbleGamepad(pad.get(), amplitude, amplitude / 2, 250);
+    };
     const auto configure_graphics = [&](std::string_view apply_error = {}) {
         if (!game) return;
         Settings active = settings;
-        require_sdl(SDL_GetWindowSize(window.get(), &active.width, &active.height), "Read active graphics resolution");
         active.fullscreen = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_FULLSCREEN) != 0;
+        // Borderless fullscreen is desktop-sized; keep the remembered windowed size instead.
+        if (!active.fullscreen || active.fullscreen_mode != FullscreenMode::Borderless)
+            require_sdl(SDL_GetWindowSize(window.get(), &active.width, &active.height), "Read active graphics resolution");
+        const auto display = display_info(window.get());
 #if C4_ENABLE_VULKAN
         if (vulkan) {
             const auto& diagnostics = vulkan->diagnostics();
@@ -690,7 +799,7 @@ int run_runtime(Settings& settings) {
             }
             game->ui().configure_graphics(active, vulkan->graphics_capabilities(), effective,
                 vulkan->ray_tracing_capabilities(), diagnostics.rt_enabled, backend.name(), reason, apply_error,
-                diagnostics.present_mode == "fifo");
+                diagnostics.present_mode == "fifo", display);
         } else
 #endif
         {
@@ -706,7 +815,7 @@ int run_runtime(Settings& settings) {
                 reason += gl_quality->diagnostics().fallback_reason;
             }
             game->ui().configure_graphics(active, gl_quality->capabilities(), effective,
-                0, 0, backend.name(), reason, apply_error, observed_vsync);
+                0, 0, backend.name(), reason, apply_error, observed_vsync, display);
         }
     };
     configure_graphics();
@@ -771,9 +880,10 @@ int run_runtime(Settings& settings) {
         if (game) source_mouse.configure(window.get(), game->source_mouse_mode());
     };
     configure_source_mouse();
-    constexpr Uint64 source_interval = 1'000'000'000ULL / 32;
-    const Uint64 source_epoch = SDL_GetTicksNS();
-    Uint64 next_source_tick = source_epoch;
+    SourceClock source_clock(SDL_GetTicksNS());
+    rendering::FrameInterpolator frame_interpolator;
+    std::optional<InputRecording> recording;
+    if (game && !settings.record.empty()) recording.emplace(settings.record);
     Uint64 frame_interval = settings.frame_limit > 0 ?
         1'000'000'000ULL / static_cast<Uint64>(settings.frame_limit) : 0;
 #if C4_ENABLE_VULKAN
@@ -785,17 +895,42 @@ int run_runtime(Settings& settings) {
     if (animation_playback) {
         SDL_Log("donus uses recovered source recurrence and 1/16-second ticks with measured native elapsed time; original VM scheduler not reconstructed");
     }
+    // Display fields applied but not yet kept; never persisted until the user keeps them.
+    std::optional<Settings> unconfirmed_display;
+    const auto persisted = [&](const Settings& current) {
+        auto saved = current;
+        if (unconfirmed_display) copy_display_settings(saved, *unconfirmed_display);
+        return saved;
+    };
+    // Immediately applied settings: key bindings and mixer groups; gamepad fields are read per tick.
+    const auto apply_live = [&] {
+        source_input.bindings = settings.key_bindings;
+        source_input.update_actions();
+        if (game) {
+            game->audio().set_category_volume(audio::Category::Music, static_cast<float>(settings.music_volume));
+            game->audio().set_category_volume(audio::Category::Effects, static_cast<float>(settings.effects_volume));
+        }
+    };
+    apply_live();
     const auto apply_graphics = [&] {
         if (!game) return;
-        const auto request = game->ui().take_graphics_request();
+        if (auto live = game->ui().take_live_settings()) {
+            copy_live_settings(settings, *live);
+            apply_live();
+            save_settings(config_path(), persisted(settings));
+        }
+        if (game->ui().take_display_kept()) {
+            unconfirmed_display.reset();
+            save_settings(config_path(), settings);
+        }
+        const auto graphics_request = game->ui().take_graphics_request();
+        const Settings* request = graphics_request ? &graphics_request->settings : nullptr;
         const bool rebuild = display_rebuild_pending;
         display_rebuild_pending = false;
         if (!request && !rebuild) return;
         if (request && render_scene.world &&
-            source_profile_requires_restart(settings, *request, render_scene.world->source_profile)) {
-            configure_graphics("Changing original source compile selectors requires a new GameSession; graphics Apply preserves the loaded world");
-            return;
-        }
+            source_profile_requires_restart(settings, *request, render_scene.world->source_profile))
+            SDL_Log("Original source compile selectors saved; they apply on the next start (the loaded world is kept)");
         Settings next = settings;
         if (request) {
             next.renderer = request->renderer;
@@ -804,12 +939,14 @@ int run_runtime(Settings& settings) {
             next.source_profile = request->source_profile;
             next.source_cgm_explicit = request->source_cgm_explicit;
             next.source_stq_explicit = request->source_stq_explicit;
-            next.width = request->width;
-            next.height = request->height;
-            next.fullscreen = request->fullscreen;
+            copy_display_settings(next, *request);
             next.vsync = request->vsync;
             next.frame_limit = request->frame_limit;
         }
+        // A confirm request remembers the last kept display; any other success makes the display kept.
+        std::optional<Settings> next_unconfirmed = !request ? unconfirmed_display
+            : graphics_request->confirm_display ? std::optional<Settings>(unconfirmed_display.value_or(settings))
+                                                : std::nullopt;
         std::optional<Backend> candidate;
         bool swapped = false;
         try {
@@ -817,7 +954,7 @@ int run_runtime(Settings& settings) {
             validate_source_gpu_images(render_scene, game->ui().frame(),
                 candidate->maximum_texture_dimension, candidate->mip_storage_witness);
             require_sdl(SDL_ShowWindow(candidate->window.get()), "SDL_ShowWindow for graphics Apply");
-            require_sdl(SDL_SyncWindow(candidate->window.get()), "SDL_SyncWindow for graphics Apply");
+            SDL_SyncWindow(candidate->window.get()); // Observed size/mode are verified below.
             require_sdl(SDL_RaiseWindow(candidate->window.get()), "SDL_RaiseWindow for graphics Apply");
             candidate->initialize_scene(next, render_scene, true);
             if (candidate->overlay) candidate->overlay->prepare(game->ui().frame());
@@ -835,7 +972,10 @@ int run_runtime(Settings& settings) {
             require_sdl(SDL_GetWindowSize(candidate->window.get(), &width, &height), "Read applied window resolution");
             require_sdl(SDL_GetWindowSizeInPixels(candidate->window.get(), &pixel_width, &pixel_height),
                         "Read applied drawable resolution");
-            if (width != next.width || height != next.height)
+            const bool borderless = next.fullscreen && next.fullscreen_mode == FullscreenMode::Borderless;
+            if (next.fullscreen != ((SDL_GetWindowFlags(candidate->window.get()) & SDL_WINDOW_FULLSCREEN) != 0))
+                throw std::runtime_error("Requested window mode was not applied");
+            if (!borderless && (width != next.width || height != next.height))
                 throw std::runtime_error("Requested resolution was not applied; actual window is " +
                                          std::to_string(width) + " x " + std::to_string(height));
             if (pixel_width <= 0 || pixel_height <= 0)
@@ -849,7 +989,9 @@ int run_runtime(Settings& settings) {
             candidate->make_current();
             backend.swap(*candidate);
             swapped = true;
-            save_settings(config_path(), next);
+            auto saved = next;
+            if (next_unconfirmed) copy_display_settings(saved, *next_unconfirmed);
+            save_settings(config_path(), saved);
         } catch (const std::exception& failure) {
             const std::string error = failure.what();
             if (swapped) backend.swap(*candidate);
@@ -857,13 +999,14 @@ int run_runtime(Settings& settings) {
             backend.make_current();
             require_sdl(SDL_SetWindowFullscreen(window.get(), settings.fullscreen), "Restore fullscreen after graphics Apply failure");
             require_sdl(SDL_ShowWindow(window.get()), "Restore window after graphics Apply failure");
-            require_sdl(SDL_SyncWindow(window.get()), "Synchronize restored graphics window");
+            SDL_SyncWindow(window.get());
             require_sdl(SDL_RaiseWindow(window.get()), "Restore focus after graphics Apply failure");
             viewport_dirty = true;
             configure_graphics(error);
             return;
         }
         settings = std::move(next);
+        unconfirmed_display = std::move(next_unconfirmed);
         candidate.reset(); // Retire the old GPU resources before destroying their old GL context.
         backend.make_current();
         retired_window_id = window_id;
@@ -913,6 +1056,7 @@ int run_runtime(Settings& settings) {
                 const bool help = source_input.held.key_f1_pressed;
                 source_input.held = {};
                 source_input.menu = {};
+                source_input.release_all();
                 source_mouse.delta_x = 0;
                 source_input.held.key_esc_pressed = escape;
                 source_input.held.key_f1_pressed = help;
@@ -982,6 +1126,8 @@ int run_runtime(Settings& settings) {
                     SDL_GetKeyName(event.key.key), static_cast<int>(event.key.scancode));
             if (game) source_input.key(event.key.scancode, event.key.down);
             if (!event.key.down) break;
+            // The settings panel owns the keyboard while open (key capture included).
+            if (game && game->ui().captures_game_input() && event.key.scancode != SDL_SCANCODE_ESCAPE) break;
             switch (event.key.scancode) {
             case SDL_SCANCODE_ESCAPE:
                 if (!game) quit = true;
@@ -992,13 +1138,17 @@ int run_runtime(Settings& settings) {
                 else SDL_Log("Inspection restart ignored during finite presented-frame run");
                 break;
             case SDL_SCANCODE_F11:
-                require_sdl(SDL_SetWindowFullscreen(window.get(), !settings.fullscreen),
-                            "SDL_SetWindowFullscreen");
+                if (settings.fullscreen) require_sdl(SDL_SetWindowFullscreen(window.get(), false), "SDL_SetWindowFullscreen");
+                else enter_fullscreen(window.get(), settings);
                 settings.fullscreen = !settings.fullscreen;
                 viewport_dirty = true;
                 configure_graphics();
                 break;
             case SDL_SCANCODE_V:
+                // A rebound V drives the car instead of toggling vsync.
+                if (game && std::find(settings.key_bindings.begin(), settings.key_bindings.end(),
+                                      static_cast<std::uint16_t>(SDL_SCANCODE_V)) != settings.key_bindings.end())
+                    break;
                 if (
 #if C4_ENABLE_VULKAN
                     use_vulkan ? vulkan->set_vsync(!settings.vsync) :
@@ -1026,18 +1176,56 @@ int run_runtime(Settings& settings) {
             SDL_Log("Gamepad added: %u %s", static_cast<unsigned>(id),
                     printable(SDL_GetGamepadName(gamepad.get())));
             gamepads.emplace(id, std::move(gamepad));
+            update_gamepad_status();
             break;
         }
         case SDL_EVENT_GAMEPAD_REMOVED:
             SDL_Log("Gamepad removed: %u", static_cast<unsigned>(event.gdevice.which));
             gamepads.erase(event.gdevice.which);
+            update_gamepad_status();
             break;
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-        case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        case SDL_EVENT_GAMEPAD_BUTTON_UP: {
             SDL_Log("Gamepad %u button %s: %s", static_cast<unsigned>(event.gbutton.which),
                     event.gbutton.down ? "down" : "up",
                     printable(SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(event.gbutton.button))));
+            if (!game || !settings.gamepad || !gamepads.contains(event.gbutton.which)) break;
+            const bool down = event.gbutton.down;
+            auto& menu = source_input.menu;
+            switch (event.gbutton.button) {
+            case SDL_GAMEPAD_BUTTON_START: source_input.key(SDL_SCANCODE_ESCAPE, down); break;
+            case SDL_GAMEPAD_BUTTON_BACK: source_input.key(SDL_SCANCODE_F1, down); break;
+            case SDL_GAMEPAD_BUTTON_EAST: // B is Escape in menus (hand brake in races).
+                if (down ? game->ui().menu_navigation() : pad_back_escape) {
+                    pad_back_escape = down;
+                    source_input.key(SDL_SCANCODE_ESCAPE, down);
+                }
+                break;
+            default: break;
+            }
+            if (!down || !game->ui().menu_navigation()) break;
+            // Menus: A select, B back, D-pad move/change, LB/RB switch settings tabs.
+            const bool panel = game->ui().captures_game_input();
+            switch (event.gbutton.button) {
+            case SDL_GAMEPAD_BUTTON_SOUTH: menu.enter = true; break;
+            case SDL_GAMEPAD_BUTTON_DPAD_LEFT: menu.left = true; break;
+            case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: menu.right = true; break;
+            case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: menu.page_left = true; break;
+            case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: menu.page_right = true; break;
+            case SDL_GAMEPAD_BUTTON_DPAD_UP:
+            case SDL_GAMEPAD_BUTTON_DPAD_DOWN: {
+                const bool up = event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_UP;
+                if (panel) (up ? menu.up : menu.down) = true;
+                else { // Original menus move focus with Tab / Shift+Tab.
+                    menu.tab = true;
+                    if (up) { menu.shift = true; source_input.pad_shift = true; }
+                }
+                break;
+            }
+            default: break;
+            }
             break;
+        }
         default:
             break;
         }
@@ -1049,22 +1237,29 @@ int run_runtime(Settings& settings) {
         require_sdl(SDL_GetWindowSizeInPixels(window.get(), &width, &height), "SDL_GetWindowSizeInPixels for source camera");
         if (width > 0 && height > 0)
             game->set_viewport(width, height, (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_FULLSCREEN) != 0);
-        while (!quit && next_source_tick <= now) {
+        while (!quit && source_clock.due(now)) {
             SDL_Event source_event;
             while (SDL_PollEvent(&source_event)) handle_event(source_event);
             if (quit) break;
             configure_source_mouse();
             source_input.held.mouse_force_x = source_mouse.sample();
             source_input.sample_pointer(SDL_GetMouseState(nullptr, nullptr), source_mouse.focused);
-            game->update(source_input.published(), source_input.menu,
-                         static_cast<double>(next_source_tick - source_epoch) / 1'000'000'000.0);
+            source_input.pad = gamepad_actions();
+            source_input.update_actions();
+            const auto published = source_input.published();
+            game->update(published, source_input.menu, source_clock.next_tick_seconds());
+            frame_interpolator.record(game->frame(std::max(width, 1), std::max(height, 1)));
+            rumble_impacts();
+            if (recording)
+                recording->tick(game->source_frames() - 1, published, game->ui_commands(),
+                                source_input.menu, game->cursor_visible());
             source_target_reached = requested_source_frames != 0 &&
                                     game->source_frames() == requested_source_frames;
             // Original input poll precedes timing publication; render FPS never enters K.
             source_mouse.previous_time_raw = game::FrameTiming{}.originaltime_step_ticks.raw;
             source_input.clear_edges();
             if (source_target_reached) break;
-            next_source_tick += source_interval;
+            source_clock.advance();
             apply_graphics();
             configure_source_mouse();
             if (game->finished()) { source_quit = true; quit = true; }
@@ -1089,8 +1284,8 @@ int run_runtime(Settings& settings) {
         const auto state = SDL_GetWindowFlags(window.get());
         if (state & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) {
             const auto now = SDL_GetTicksNS();
-            const auto timeout = game && next_source_tick > now
-                ? static_cast<Sint32>((next_source_tick - now + 999'999) / 1'000'000) : 100;
+            const auto timeout = game && source_clock.next_tick_ns() > now
+                ? static_cast<Sint32>((source_clock.next_tick_ns() - now + 999'999) / 1'000'000) : 100;
             if (SDL_WaitEventTimeout(&event, std::max<Sint32>(1, timeout))) handle_event(event);
             continue;
         }
@@ -1129,7 +1324,11 @@ int run_runtime(Settings& settings) {
         }
         const Uint64 start = SDL_GetTicksNS();
         if (game && !source_frame_frozen) {
-            const auto source_frame = game->frame(pixel_width, pixel_height);
+            // Presentation-only blend toward the latest tick; a finite stop draws that tick exactly.
+            const bool interpolate = frame_interpolation_enabled(settings) && !source_target_reached;
+            const auto source_frame = frame_interpolator.present(game->frame(pixel_width, pixel_height),
+                rendering::interpolation_alpha(source_clock.next_tick_ns(), SourceClock::interval_ns, SDL_GetTicksNS()),
+                interpolate);
             snapshot.instances = source_frame.instances;
             snapshot.camera = source_frame.camera;
             snapshot.overlay = source_frame.overlay;
@@ -1220,7 +1419,8 @@ int run_runtime(Settings& settings) {
                 const auto now = SDL_GetTicksNS();
                 advance_game(now);
                 if (quit || source_target_reached) break;
-                wait_ns = std::min(wait_ns, next_source_tick > now ? next_source_tick - now : 0);
+                wait_ns = std::min(wait_ns, source_clock.next_tick_ns() > now
+                                                ? source_clock.next_tick_ns() - now : 0);
             }
             const Sint32 timeout_ms = static_cast<Sint32>((wait_ns + 999'999) / 1'000'000);
             if (SDL_WaitEventTimeout(&event, std::max<Sint32>(1, timeout_ms))) {
@@ -1248,6 +1448,17 @@ int run_runtime(Settings& settings) {
             static_cast<unsigned long long>(completed_source_frames));
     }
     SDL_Log("Rendered frames: %llu", static_cast<unsigned long long>(rendered_frames));
+    // Quitting during the keep prompt reverts: the caller persists only kept display settings.
+    if (unconfirmed_display) copy_display_settings(settings, *unconfirmed_display);
+    if (game && (recording || !settings.replay.empty())) {
+        const auto final_game = game->diagnostics();
+        if (recording) recording->finish(completed_source_frames, final_game, std::cerr);
+        if (!settings.replay.empty()) {
+            const int verdict = finish_replay(settings, completed_source_frames, source_target_presented,
+                                              final_game, std::cout);
+            if (result == 0) result = verdict;
+        }
+    }
     if (!settings.diagnostics_json.empty()) {
         RuntimeDiagnostics diagnostics;
         diagnostics.requested_source_frames = requested_source_frames;

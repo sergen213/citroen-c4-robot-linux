@@ -56,15 +56,23 @@ struct Environment {
 };
 void check_graphics_requests(c4::ui::GraphicsPanel& panel, c4::ui::Resources& resources) {
     namespace quality = c4::rendering::quality;
+    using Panel = c4::ui::GraphicsPanel;
     c4::Settings active;
     active.game_dir = resources.root;
     active.frames = 73;
     active.diagnostics = true;
     active.vsync = true;
+    active.width = 1280;
+    active.height = 720;
     const quality::GraphicsCapabilities caps{};
-    const auto configure = [&](const c4::Settings& settings) {
+    c4::ui::DisplayInfo display;
+    display.desktop_width = 1920;
+    display.desktop_height = 1080;
+    display.modes = {{1280, 720, 60}, {1920, 1080, 60}, {1920, 1080, 144}};
+    const auto configure = [&](const c4::Settings& settings, std::string_view error = {}) {
         panel.configure(settings, caps, quality::resolve_graphics(settings.graphics, caps),
-                        0, 0, settings.renderer, "UI behavior fixture; not a GPU capability observation.", "", std::nullopt);
+                        0, 0, settings.renderer, "UI behavior fixture; not a GPU capability observation.", error,
+                        std::nullopt, display);
     };
     const auto click = [&](float x, float y) {
         c4::ui::MenuInput input;
@@ -75,66 +83,180 @@ void check_graphics_requests(c4::ui::GraphicsPanel& panel, c4::ui::Resources& re
         input.pointer_pressed = false; input.pointer_released = true;
         panel.input(input);
     };
+    // Authored 640x480 layout: tabs at y 50, rows from y 90 every 20, Apply/Revert at y 420.
+    const auto tab = [&](Panel::Tab value) { click(64 + 84 * static_cast<float>(value), 50); };
+    const auto row = [&](int index, int direction) { click(direction < 0 ? 300.f : 400.f, 90 + 20 * static_cast<float>(index)); };
+    const auto apply = [&] { click(100, 420); };
     const auto preserved = [&](const c4::Settings& request) {
         assert(request.game_dir == active.game_dir);
         assert(request.frames == active.frames && request.diagnostics == active.diagnostics);
         assert(request.vsync == active.vsync);
     };
 
+    // Presets set the base; Apply emits one renderer transaction without a display prompt.
     configure(active);
     panel.open();
-    click(350, 68); // Display tab: requested VSync is on, actual state is unknown.
-    std::vector<c4::ui::Quad> drawn, expected;
-    c4::ui::Painter painter(resources, drawn), expected_painter(resources, expected);
+    assert(panel.tab() == Panel::Tab::Display);
+    std::vector<c4::ui::Quad> drawn;
+    c4::ui::Painter painter(resources, drawn);
     panel.draw(painter);
-    constexpr std::array<int,4> widths{5,7,9,11}, heights{10,14,19,23};
-    expected_painter.bitmap_text(resources.find("time_beyazfont_" + std::to_string(resources.tier()) + ".tga"),
-                                 widths[resources.tier()],heights[resources.tier()],
-                                 "unknown",425*resources.scale_x()/.625f,150*resources.scale_y()/.625f);
-    std::size_t glyph = 0;
-    for (const auto& quad : drawn) {
-        if (quad.image_index != expected.front().image_index ||
-            quad.rect[1] != 150*resources.scale_y()/.625f ||
-            quad.rect[0] < 425*resources.scale_x()/.625f) continue;
-        assert(glyph < expected.size());
-        assert(quad.image_index == expected[glyph].image_index);
-        assert(quad.rect == expected[glyph].rect && quad.uv == expected[glyph].uv);
-        ++glyph;
-    }
-    assert(glyph == expected.size() && !expected.empty());
-    click(100, 68); // Quality changes must retain requested VSync.
-    click(400, 110); // Original -> Enhanced.
-    click(400, 110); // Enhanced -> Ultra, despite current OpenGL RT support being zero.
-    click(100, 428);
+    assert(!drawn.empty());
+    tab(Panel::Tab::Graphics);
+    assert(panel.tab() == Panel::Tab::Graphics);
+    row(0, 1); // Original -> Enhanced.
+    row(0, 1); // Enhanced -> Ultra, despite current OpenGL RT support being zero.
+    apply();
     const auto ultra = panel.take_request();
-    assert(ultra && ultra->renderer == "vulkan" && ultra->rt_effects == 7);
-    assert(ultra->graphics.preset == quality::Preset::Ultra);
-    assert(quality::requested_profile(ultra->graphics) == quality::Preset::Ultra);
-    preserved(*ultra);
+    assert(ultra && !ultra->confirm_display);
+    assert(ultra->settings.renderer == "vulkan" && ultra->settings.rt_effects == 7);
+    assert(ultra->settings.graphics.preset == quality::Preset::Ultra);
+    assert(quality::requested_profile(ultra->settings.graphics) == quality::Preset::Ultra);
+    preserved(ultra->settings);
     assert(!panel.take_request());
-    click(100, 428); // Consuming the request does not clear the pending transaction.
+    apply(); // Consuming the request does not clear the pending transaction.
     assert(!panel.take_request());
 
     configure(active);
     panel.open();
-    click(400, 110);
-    click(400, 110);
-    click(200, 68); // Ray effects tab.
-    click(400, 110); // Disable reflections, retaining the Ultra quality base.
-    click(100, 428);
+    tab(Panel::Tab::Graphics);
+    row(0, 1);
+    row(0, 1);
+    tab(Panel::Tab::Effects);
+    row(0, 1); // Disable reflections, retaining the Ultra quality base.
+    apply();
     const auto custom = panel.take_request();
-    assert(custom && custom->renderer == "vulkan" && custom->rt_effects == 6);
-    assert(custom->graphics.preset == quality::Preset::Ultra);
-    assert(quality::requested_profile(custom->graphics) == quality::Preset::Custom);
-    preserved(*custom);
+    assert(custom && custom->settings.renderer == "vulkan" && custom->settings.rt_effects == 6);
+    assert(custom->settings.graphics.preset == quality::Preset::Ultra);
+    assert(quality::requested_profile(custom->settings.graphics) == quality::Preset::Custom);
+    preserved(custom->settings);
     assert(!panel.take_request());
 
-    configure(*custom); // Same-backend fixture now authoritatively reports no supported RT.
+    configure(custom->settings); // Same-backend fixture now authoritatively reports no supported RT.
     panel.open();
-    click(100, 428);
+    apply();
     assert(!panel.take_request() && panel.is_open());
     panel.input({.escape_pressed = true});
     assert(!panel.is_open() && !panel.take_request());
+
+    // Motion smoothing is a live display-only setting: Auto -> Off -> On without Apply.
+    configure(active);
+    panel.open();
+    row(5, 1);
+    const auto smoothing_off = panel.take_live_request();
+    assert(smoothing_off && smoothing_off->frame_interpolation == c4::FrameInterpolation::Off);
+    row(5, 1);
+    const auto smoothing_on = panel.take_live_request();
+    assert(smoothing_on && smoothing_on->frame_interpolation == c4::FrameInterpolation::On);
+    assert(!panel.take_request());
+    panel.input({.escape_pressed = true});
+    assert(!panel.is_open());
+
+    // Display change: Apply asks to keep; no answer within 15 s restores the previous display.
+    const auto start = Panel::Clock::now();
+    panel.tick(start);
+    configure(active);
+    panel.open();
+    row(1, 1); // 1280x720 -> next windowed size.
+    apply();
+    auto changed = panel.take_request();
+    assert(changed && changed->confirm_display);
+    assert(changed->settings.width != active.width || changed->settings.height != active.height);
+    configure(changed->settings); // Runtime reports success.
+    assert(panel.keep_prompt_open());
+    panel.tick(start + std::chrono::seconds(14));
+    assert(panel.keep_prompt_open() && !panel.take_request());
+    panel.tick(start + Panel::keep_timeout + std::chrono::seconds(1));
+    assert(!panel.keep_prompt_open() && !panel.take_display_kept());
+    const auto reverted = panel.take_request();
+    assert(reverted && !reverted->confirm_display);
+    assert(reverted->settings.width == active.width && reverted->settings.height == active.height);
+    configure(reverted->settings);
+    assert(!panel.keep_prompt_open());
+
+    // Keep: the prompt defaults to REVERT, LEFT selects KEEP, ENTER confirms.
+    row(1, 1);
+    apply();
+    changed = panel.take_request();
+    assert(changed && changed->confirm_display);
+    configure(changed->settings);
+    assert(panel.keep_prompt_open());
+    panel.input({.enter = false, .left = true});
+    panel.input({.enter = true});
+    assert(!panel.keep_prompt_open() && panel.take_display_kept() && !panel.take_request());
+    // ESC during the prompt reverts, and exclusive fullscreen offers the display's real modes.
+    c4::Settings kept = changed->settings;
+    configure(kept);
+    row(0, 1); // Windowed -> borderless.
+    row(0, 1); // Borderless -> exclusive (snaps to a real display mode).
+    apply();
+    changed = panel.take_request();
+    assert(changed && changed->confirm_display && changed->settings.fullscreen &&
+           changed->settings.fullscreen_mode == c4::FullscreenMode::Exclusive);
+    assert(std::any_of(display.modes.begin(), display.modes.end(), [&](const c4::ui::DisplayMode& mode) {
+        return mode.width == changed->settings.width && mode.height == changed->settings.height; }));
+    configure(changed->settings);
+    panel.input({.escape_pressed = true});
+    const auto escaped = panel.take_request();
+    assert(escaped && !escaped->settings.fullscreen && escaped->settings.width == kept.width);
+    configure(escaped->settings);
+    // Revert discards an unapplied draft.
+    row(1, 1);
+    click(300, 420);
+    apply();
+    const auto unchanged = panel.take_request();
+    assert(unchanged && !unchanged->confirm_display && unchanged->settings.width == kept.width);
+    configure(unchanged->settings);
+
+    // Audio applies immediately; master volume is the original menu value.
+    panel.set_master_volume(100);
+    tab(Panel::Tab::Audio);
+    row(0, -1);
+    assert(panel.take_master_volume() == 90);
+    row(1, -1);
+    auto live = panel.take_live_request();
+    assert(live && live->music_volume == 90 && live->effects_volume == 100);
+    assert(!panel.take_request());
+
+    // Controls: capture a key, swap conflicts, refuse reserved keys, presets and reset.
+    using c4::InputAction;
+    const auto bind = [](InputAction action) { return 1 + static_cast<int>(action); };
+    tab(Panel::Tab::Controls);
+    row(bind(InputAction::Jump), 1);
+    assert(panel.capturing_key());
+    panel.input({.key_pressed = 8}); // E
+    live = panel.take_live_request();
+    assert(live && live->key_bindings[static_cast<std::size_t>(InputAction::Jump)] == 8);
+    row(bind(InputAction::Camera), 1);
+    panel.input({.key_pressed = 8}); // E again: swapped with Jump's previous key.
+    live = panel.take_live_request();
+    assert(live && live->key_bindings[static_cast<std::size_t>(InputAction::Camera)] == 8 &&
+           live->key_bindings[static_cast<std::size_t>(InputAction::Jump)] == 6);
+    row(bind(InputAction::Camera), 1);
+    panel.input({.escape_pressed = true}); // Esc cancels capture, not the panel.
+    assert(!panel.capturing_key() && panel.is_open() && !panel.take_live_request());
+    row(bind(InputAction::Camera), 1);
+    panel.input({.key_pressed = 82}); // Up arrow belongs to Accelerate: refused.
+    assert(!panel.capturing_key() && !panel.take_live_request());
+    row(0, 1); // Layout: custom -> original.
+    row(0, 1); // Original -> WASD.
+    live = panel.take_live_request();
+    assert(live && live->key_bindings == c4::wasd_key_bindings);
+    row(1 + static_cast<int>(c4::input_action_count), 1); // Restore original keys.
+    live = panel.take_live_request();
+    assert(live && live->key_bindings == c4::original_key_bindings);
+
+    // Interface: language switches immediately; the panel then draws Turkish text.
+    tab(Panel::Tab::Interface);
+    row(0, 1);
+    live = panel.take_live_request();
+    assert(live && live->language == "tr" && live->music_volume == 90);
+    drawn.clear();
+    panel.draw(painter);
+    assert(!drawn.empty());
+    row(0, 1);
+    assert(panel.take_live_request()->language == "en");
+    click(490, 420); // Back.
+    assert(!panel.is_open());
 }
 void check_source_view_sprite() {
     const auto vertices = c4::ui::original_view_sprite_vertices(156, 25);

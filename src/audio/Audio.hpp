@@ -30,6 +30,8 @@ void validate_clip(const Clip& clip);
 
 using Handle = std::uint64_t;
 enum class Mode { Device, Offline };
+// Native settings mixer groups; the original engine had only master_vol.
+enum class Category : std::uint8_t { Effects, Music };
 struct State {
     bool playing = false;
     bool loop = false;
@@ -50,7 +52,8 @@ public:
     int output_rate() const;
 
     // Acknex snd_play/snd_loop: independent positive handle per voice; zero on 32-voice exhaustion.
-    Handle play(std::shared_ptr<const Clip> clip, float volume = 100, float balance = 0, bool loop = false);
+    Handle play(std::shared_ptr<const Clip> clip, float volume = 100, float balance = 0, bool loop = false,
+                Category category = Category::Effects);
     // Acknex snd_tune: each zero parameter leaves that property unchanged.
     void tune(Handle handle, float volume, float frequency, float balance);
     bool playing(Handle handle) const;
@@ -62,6 +65,9 @@ public:
     // Global 0..100 output gain; zero mutes without pausing voices.
     void set_master_volume(float volume);
     float master_volume() const;
+    // Per-group 0..100 gain applied to that group's voices; 100 leaves samples bit-identical.
+    void set_category_volume(Category category, float volume);
+    float category_volume(Category category) const;
 
     // Offline mode only: deterministic interleaved stereo output, same mixer as the SDL device.
     void render(std::span<float> stereo);

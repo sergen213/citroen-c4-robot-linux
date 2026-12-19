@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <fstream>
 #include <iterator>
+#include <limits>
+#include <string>
 #include <string_view>
 
 namespace c4::assets {
@@ -372,8 +374,10 @@ Appearance action_appearance(std::string_view action) {
 }
 }
 
-WorldScene parse_world(std::span<const std::uint8_t> bytes) {
-    Reader file{bytes};
+namespace {
+// Shared by the entity-only and block dialects; unchanged parse_world checks.
+std::array<Section, 19> read_sections(const Reader& file) {
+    const auto bytes = file.bytes;
     file.need(0, 156);
     if (std::string_view(reinterpret_cast<const char*>(bytes.data()), 4) != "WMB7")
         fail("unsupported signature");
@@ -396,6 +400,33 @@ WorldScene parse_world(std::span<const std::uint8_t> bytes) {
     if (std::none_of(sections.begin(), sections.end(), [](const Section& section) {
             return section.length && section.offset == 156;
         })) fail("unsupported WMB7 header dialect or padding");
+    return sections;
+}
+void read_palette(const Reader& file, const Section& section, std::array<std::uint8_t, 768>& palette,
+                  bool& has_palette) {
+    if (!section.length) return;
+    if (section.length != 784) fail("invalid palette boundary");
+    std::copy_n(file.bytes.begin() + section.offset + 16, 768, palette.begin());
+    has_palette = true;
+}
+// Level INFO object (type 5, 60 bytes), decoded identically for both dialects.
+template <class Level> void read_level_info(const Reader& record, Level& level) {
+    level.sun_azimuth = record.number(16);
+    level.sun_elevation = record.number(20);
+    level.info_flags = record.u32(24);
+    level.compiler_version = record.number(28);
+    level.gamma = record.bytes[32];
+    level.lightmap_size_code = record.bytes[33];
+    if (level.lightmap_size_code > 2) fail("invalid lightmap size code");
+    level.sun_color = record.u32(36);
+    level.ambient_color = record.u32(40);
+    for (std::size_t c = 0; c < 4; ++c) level.fog_colors[c] = record.u32(44 + c*4);
+}
+}
+
+WorldScene parse_world(std::span<const std::uint8_t> bytes) {
+    Reader file{bytes};
+    const auto sections = read_sections(file);
     // The actual race world has no block/BSP geometry, embedded textures or lightmaps.
     for (const auto i : {1U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 11U, 13U, 16U, 17U, 18U}) {
         if (sections[i].length) fail("unsupported nonempty geometry/material section");
@@ -403,11 +434,7 @@ WorldScene parse_world(std::span<const std::uint8_t> bytes) {
     if (sections[2].length && (sections[2].length != 4 || file.u32(sections[2].offset) != 0))
         fail("unsupported embedded textures");
     WorldScene scene;
-    if (sections[0].length) {
-        if (sections[0].length != 784) fail("invalid palette boundary");
-        std::copy_n(bytes.begin() + sections[0].offset + 16, 768, scene.palette.begin());
-        scene.has_palette = true;
-    }
+    read_palette(file, sections[0], scene.palette, scene.has_palette);
     const auto objects = sections[15];
     if (!objects.length) fail("missing objects section");
     Reader list{bytes.subspan(objects.offset, objects.length)};
@@ -431,16 +458,7 @@ WorldScene parse_world(std::span<const std::uint8_t> bytes) {
         if (type == 5) {
             if (info || record.bytes.size() != 60) fail("invalid or duplicate level info");
             info = true;
-            scene.sun_azimuth = record.number(16);
-            scene.sun_elevation = record.number(20);
-            scene.info_flags = record.u32(24);
-            scene.compiler_version = record.number(28);
-            scene.gamma = record.bytes[32];
-            scene.lightmap_size_code = record.bytes[33];
-            if (scene.lightmap_size_code > 2) fail("invalid lightmap size code");
-            scene.sun_color = record.u32(36);
-            scene.ambient_color = record.u32(40);
-            for (std::size_t c = 0; c < 4; ++c) scene.fog_colors[c] = record.u32(44 + c*4);
+            read_level_info(record, scene);
             continue;
         }
         if (type != 3 && type != 7) fail("unsupported object type");
@@ -487,11 +505,165 @@ WorldScene parse_world(std::span<const std::uint8_t> bytes) {
         scene.entities.push_back(std::move(entity));
     }
     if (!info) fail("missing level info");
-    // Source decoder: empty lists 5/11/17 leave worlddata counts +48/+70/+88 zero.
-    // 1003bda0 clears roots 106ef520/524; 1008db70 creates them only for +70/+88 > 0.
-    // This proves an empty world collision root, not absence of entity MDL collision.
+    // Scope: this entity-only dialect (bogazici.wmb) is accepted only with lists
+    // 5/11/17 empty, which leave worlddata counts +48/+70/+88 zero. 1003bda0 clears
+    // roots 106ef520/524; 1008db70 creates them only for +70/+88 > 0. So this proves
+    // an empty world collision root for worlds parsed here, not for block levels
+    // (bos.wmb has a nonempty list 11), nor absence of entity MDL collision.
     scene.source_empty_collision_root_known = true;
     return scene;
+}
+
+BlockLevel inspect_block_level(std::span<const std::uint8_t> bytes) {
+    Reader file{bytes};
+    const auto sections = read_sections(file);
+    BlockLevel level;
+    for (std::size_t i = 0; i < sections.size(); ++i)
+        level.sections[i] = {std::uint32_t(sections[i].offset), std::uint32_t(sections[i].length), 0};
+    // No evidence-backed disk layout: lightmaps (1005d780 needs global 106eee88),
+    // list 17 (10060360), and lists 8/18 that 0x10060440 never reads.
+    for (const auto i : {8U, 16U, 17U, 18U})
+        if (sections[i].length) fail("unsupported nonempty block-level list " + std::to_string(i));
+    // Version >= 3 record sizes from each loader's divisibility check (error 0x44d).
+    constexpr std::array<std::pair<unsigned, std::uint32_t>, 12> sizes{{
+        {1, 20},   // planes 1005e420
+        {3, 12},   // vertices 1005d130
+        {5, 40},   // nodes 1005dbb0
+        {6, 64},   // texinfo 1005d330
+        {7, 24},   // faces 1005d900
+        {9, 16},   // hull nodes 1005e0e0
+        {10, 36},  // leafs 1005de40
+        {11, 4},   // leaf face list 1005e290
+        {12, 8},   // edges 1005d690
+        {13, 4},   // face edge list 1005e3a0
+        {14, 160}, // models 1005d220
+        {4, 1},    // PVS bytes 1005d0e0 (raw copy)
+    }};
+    for (const auto& [index, size] : sizes) {
+        if (sections[index].length % size) fail("block-level list " + std::to_string(index) + " has a partial record");
+        level.sections[index].records = std::uint32_t(sections[index].length / size);
+    }
+    const auto count = [&](unsigned index) { return level.sections[index].records; };
+    for (const auto index : {1U, 3U, 6U, 7U, 12U, 13U})
+        if (!count(index)) fail("not a block level: list " + std::to_string(index) + " is empty");
+    const auto at = [&](unsigned index, std::size_t record, std::size_t size) {
+        return Reader{bytes.subspan(sections[index].offset + record * size, size)};
+    };
+    const auto i32 = [](const Reader& r, std::size_t offset) { return std::int32_t(r.u32(offset)); };
+    read_palette(file, sections[0], level.palette, level.has_palette);
+
+    // Textures 1005be20: count, offsets (-1 skips), 40-byte header before raw pixels.
+    std::uint32_t texture_count = 0;
+    if (sections[2].length) {
+        const Reader list{bytes.subspan(sections[2].offset, sections[2].length)};
+        texture_count = list.u32(0);
+        if (texture_count > (sections[2].length - 4) / 4) fail("invalid block-level texture count");
+        for (std::uint32_t t = 0; t < texture_count; ++t) {
+            const auto offset = list.u32(4 + std::size_t(t) * 4);
+            if (offset == 0xffffffffU) { level.textures.push_back({}); continue; }
+            if (offset < 4 + std::size_t(texture_count) * 4) fail("block-level texture overlaps its table");
+            list.need(offset, 40);
+            BlockLevelTexture texture;
+            const auto name = list.bytes.subspan(offset, 16);
+            const auto end = std::find(name.begin(), name.end(), std::uint8_t(0));
+            if (end == name.begin() || std::any_of(name.begin(), end, [](std::uint8_t c) { return c < 32 || c == 127; }))
+                fail("invalid block-level texture name");
+            texture.name.assign(name.begin(), end);
+            texture.width = list.u32(offset + 0x10);
+            texture.height = list.u32(offset + 0x14);
+            texture.type = list.u32(offset + 0x18);
+            level.textures.push_back(std::move(texture));
+        }
+    }
+    for (std::uint32_t p = 0; p < count(1); ++p) {
+        const auto plane = at(1, p, 20);
+        for (std::size_t c = 0; c < 4; ++c) (void)plane.number(c * 4); // normal xyz, distance
+    }
+    level.bounds_min.fill(std::numeric_limits<float>::max());
+    level.bounds_max.fill(std::numeric_limits<float>::lowest());
+    for (std::uint32_t v = 0; v < count(3); ++v) {
+        const auto vertex = at(3, v, 12);
+        for (std::size_t c = 0; c < 3; ++c) {
+            const auto value = vertex.number(c * 4);
+            level.bounds_min[c] = std::min(level.bounds_min[c], value);
+            level.bounds_max[c] = std::max(level.bounds_max[c], value);
+        }
+    }
+    // Edges 1005d690: two u32 vertex indices; face edge list entries are signed
+    // edge indices, negative selecting the second vertex (consumer 1005d4d0).
+    for (std::uint32_t e = 0; e < count(12); ++e) {
+        const auto edge = at(12, e, 8);
+        if (edge.u32(0) >= count(3) || edge.u32(4) >= count(3)) fail("block-level edge vertex out of range");
+    }
+    for (std::uint32_t s = 0; s < count(13); ++s) {
+        const auto edge = std::int64_t(i32(at(13, s, 4), 0));
+        if ((edge < 0 ? -edge : edge) >= std::int64_t(count(12))) fail("block-level face edge out of range");
+    }
+    // Texinfo 1005d330: s/t vectors +0x00..+0x1f, texture index +0x20, flags +0x24.
+    for (std::uint32_t t = 0; t < count(6); ++t) {
+        const auto info = at(6, t, 64);
+        for (std::size_t c = 0; c < 8; ++c) (void)info.number(c * 4);
+        if (info.u32(0x20) >= texture_count) fail("block-level texinfo texture out of range");
+    }
+    // Faces 1005d900 (version >= 3): first face-edge +0x04, edge count short +0x08,
+    // texinfo short +0x0a, plane +0x14; lightmap bytes +0x0c..+0x13 kept raw.
+    for (std::uint32_t f = 0; f < count(7); ++f) {
+        const auto face = at(7, f, 24);
+        const auto first = face.u32(4);
+        const auto edges = std::uint32_t(face.bytes[8] | (face.bytes[9] << 8));
+        const auto texinfo = std::uint32_t(face.bytes[10] | (face.bytes[11] << 8));
+        if (edges < 3 || first > count(13) || edges > count(13) - first) fail("block-level face edges out of range");
+        if (texinfo >= count(6)) fail("block-level face texinfo out of range");
+        if (face.u32(0x14) >= count(1)) fail("block-level face plane out of range");
+    }
+    // Nodes 1005dbb0: plane +0x00, children +0x18/+0x1c (negative = leaf -(c+1)).
+    for (std::uint32_t n = 0; n < count(5); ++n) {
+        const auto node = at(5, n, 40);
+        if (node.u32(0) >= count(1)) fail("block-level node plane out of range");
+        for (const std::size_t offset : {0x18U, 0x1cU}) {
+            const auto child = std::int64_t(i32(node, offset));
+            if (child >= 0 ? child >= std::int64_t(count(5)) : -child - 1 >= std::int64_t(count(10)))
+                fail("block-level node child out of range");
+        }
+    }
+    // Leafs 1005de40: contents +0x00 (raw), PVS offset +0x04 (-1 none),
+    // face-list start +0x1c and count +0x20.
+    for (std::uint32_t l = 0; l < count(10); ++l) {
+        const auto leaf = at(10, l, 36);
+        const auto pvs = leaf.u32(4);
+        if (pvs != 0xffffffffU && pvs >= count(4)) fail("block-level leaf PVS offset out of range");
+        const auto first = leaf.u32(0x1c), faces = leaf.u32(0x20);
+        if (first > count(11) || faces > count(11) - first) fail("block-level leaf face list out of range");
+    }
+    // Leaf face list 1005e290 (no list 17): face indices.
+    for (std::uint32_t m = 0; m < count(11); ++m)
+        if (at(11, m, 4).u32(0) >= count(7)) fail("block-level leaf face out of range");
+    if (sections[14].length)
+        level.model_records.assign(bytes.begin() + sections[14].offset,
+                                   bytes.begin() + sections[14].offset + sections[14].length);
+
+    // Objects 1005c4d0: same table/INFO contract as parse_world; entity records
+    // are not decoded for block levels, so any entity fails as unsupported.
+    const auto objects = sections[15];
+    if (!objects.length) fail("missing objects section");
+    const Reader list{bytes.subspan(objects.offset, objects.length)};
+    level.object_count = list.u32(0);
+    if (!level.object_count || level.object_count > (objects.length - 4) / 4) fail("invalid object count");
+    const std::size_t table_end = 4 + std::size_t(level.object_count) * 4;
+    bool info = false;
+    for (std::uint32_t i = 0; i < level.object_count; ++i) {
+        const auto begin = list.u32(4 + std::size_t(i) * 4);
+        const auto end = i + 1 < level.object_count ? list.u32(8 + std::size_t(i) * 4) : objects.length;
+        if (begin < table_end || begin >= end || end > objects.length) fail("invalid object offset or boundary");
+        const Reader record{list.bytes.subspan(begin, end - begin)};
+        if (record.u32(0) != 5) fail("unsupported entity records in block level");
+        if (info || record.bytes.size() != 60) fail("invalid or duplicate level info");
+        info = true;
+        std::copy_n(record.bytes.begin(), 60, level.info_record.begin());
+        read_level_info(record, level);
+    }
+    if (!info) fail("missing level info");
+    return level;
 }
 
 std::vector<std::vector<std::filesystem::path>> resolve_model_skins(

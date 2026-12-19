@@ -246,6 +246,86 @@ void test_source_cgm_precedence(const std::filesystem::path& path) {
     c4::save_settings(path, {});
 }
 
+void test_native_settings_v2(const std::filesystem::path& path) {
+    // Defaults write no version 2 fields, so an untouched Original config stays minimal.
+    c4::save_settings(path, {});
+    {
+        std::ifstream saved(path);
+        const std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
+        assert(text.starts_with("version 2\n"));
+        for (const char* key : {"fullscreen_mode", "refresh_rate", "language", "music_volume", "effects_volume",
+                                "gamepad", "vibration", "ui_pack", "bind_", "frame_interpolation"})
+            assert(text.find(key) == std::string::npos);
+    }
+    c4::Settings requested;
+    requested.fullscreen = true;
+    requested.fullscreen_mode = c4::FullscreenMode::Exclusive;
+    requested.refresh_rate = 144;
+    requested.language = "tr";
+    requested.music_volume = 40;
+    requested.effects_volume = 0;
+    requested.key_bindings = c4::wasd_key_bindings;
+    requested.gamepad = false;
+    requested.gamepad_deadzone = 35;
+    requested.vibration = true;
+    requested.frame_interpolation = c4::FrameInterpolation::Off;
+    requested.ui_pack = "/packs/c4 ui";
+    requested.ui_pack_enabled = false;
+    c4::save_settings(path, requested);
+    const auto restored = c4::load_settings(path);
+    assert(restored.fullscreen && restored.fullscreen_mode == c4::FullscreenMode::Exclusive);
+    assert(restored.refresh_rate == 144 && restored.language == "tr");
+    assert(restored.music_volume == 40 && restored.effects_volume == 0);
+    assert(restored.key_bindings == c4::wasd_key_bindings);
+    assert(!restored.gamepad && restored.gamepad_deadzone == 35 && restored.vibration);
+    assert(restored.frame_interpolation == c4::FrameInterpolation::Off);
+    assert(restored.ui_pack == "/packs/c4 ui" && !restored.ui_pack_enabled);
+    {
+        Environment none("C4_UI_PACK", "");
+        assert(!c4::selected_ui_pack(restored));
+        auto enabled = restored;
+        enabled.ui_pack_enabled = true;
+        assert(c4::selected_ui_pack(enabled) == std::filesystem::path("/packs/c4 ui"));
+        Environment override_pack("C4_UI_PACK", "/override");
+        assert(c4::selected_ui_pack(restored) == std::filesystem::path("/override"));
+    }
+
+    // A version 1 file upgrades: new fields take defaults and the next save writes version 2.
+    {
+        std::ofstream old(path, std::ios::trunc);
+        old << "version 1\nwidth 1024\nheight 768\nfullscreen on\nframe_limit 75\n";
+    }
+    auto upgraded = c4::load_settings(path);
+    assert(upgraded.width == 1024 && upgraded.fullscreen && upgraded.frame_limit == 75);
+    assert(upgraded.fullscreen_mode == c4::FullscreenMode::Borderless && upgraded.language == "en");
+    assert(upgraded.key_bindings == c4::original_key_bindings && upgraded.music_volume == 100);
+    c4::save_settings(path, upgraded);
+    assert(c4::load_settings(path).width == 1024);
+
+    for (const char* text : {"version 1\nlanguage tr\n", "version 1\nbind_jump 8\n",
+                             "version 1\nframe_interpolation on\n", "version 2\nframe_interpolation yes\n",
+                             "version 2\nlanguage de\n", "version 2\nfullscreen_mode windowed\n",
+                             "version 2\nmusic_volume 101\n", "version 2\neffects_volume -1\n",
+                             "version 2\nrefresh_rate 1001\n", "version 2\ngamepad_deadzone 4\n",
+                             "version 2\nvibration yes\n", "version 2\nui_pack unquoted\n",
+                             "version 2\nbind_jump 7\n", "version 2\nbind_jump 41\n",
+                             "version 2\nbind_camera 82\n", "version 2\nbind_left 3\n",
+                             "version 2\nlanguage tr\nlanguage en\n"})
+        corrupt(path, text);
+    assert(c4::key_bindings_error(c4::original_key_bindings).empty());
+    assert(c4::key_bindings_error(c4::wasd_key_bindings).empty());
+    auto duplicate = c4::original_key_bindings;
+    duplicate[static_cast<std::size_t>(c4::InputAction::Camera)] = duplicate[static_cast<std::size_t>(c4::InputAction::Jump)];
+    assert(!c4::key_bindings_error(duplicate).empty());
+    auto invalid = requested;
+    invalid.key_bindings = duplicate;
+    rejects([&] { c4::save_settings(path, invalid); });
+    invalid = requested;
+    invalid.language = "de";
+    rejects([&] { c4::save_settings(path, invalid); });
+    c4::save_settings(path, {});
+}
+
 void test_material_overrides(const std::filesystem::path& path) {
     const auto requested = parse({"--material-override", " Body, \"paint\"\\layer =0,1",
                                   "--material-override", "body=1,0,0",
@@ -361,6 +441,7 @@ int main() {
     assert(defaults.source_profile == c4::assets::original_source_profile);
     test_material_overrides(path);
     test_source_cgm_precedence(path);
+    test_native_settings_v2(path);
     const SourceProfile maximum_source{2, 2, 3, 3, 2, 1, 1};
     for (const auto& control : source_controls) {
         for (unsigned value = 0; value <= control.maximum; ++value) {
@@ -651,7 +732,7 @@ int main() {
 
     const auto limits = parse({"--width", "320", "--height", "240", "--frame-limit", "0",
                                "--frames", "18446744073709551615", "--fullscreen",
-                               "--vsync", "off", "--game-dir", "game dir",
+                               "--vsync", "off", "--frame-interpolation", "on", "--game-dir", "game dir",
                                "--renderer", "opengl", "--capture", "frame.ppm",
                                "--mesh", "models/car.mesh", "--texture", "images/car.png",
                                "--world", "maps/main.wmb", "--animation", "donus",
@@ -659,6 +740,20 @@ int main() {
                                "--audio-loop", "--diagnostics-json", "inspection.json"}).settings;
     assert(limits.width == 320 && limits.height == 240 && limits.frame_limit == 0);
     assert(limits.frames == UINT64_MAX && limits.fullscreen && !limits.vsync);
+    assert(limits.frame_interpolation == c4::FrameInterpolation::On);
+    {
+        c4::Settings smoothing;
+        assert(!c4::frame_interpolation_enabled(smoothing));
+        smoothing.graphics.backend_override = true; // Picking a renderer keeps Original fidelity.
+        assert(!c4::frame_interpolation_enabled(smoothing));
+        smoothing.graphics.preset = c4::rendering::quality::Preset::Enhanced;
+        assert(c4::frame_interpolation_enabled(smoothing));
+        smoothing.frame_interpolation = c4::FrameInterpolation::Off;
+        assert(!c4::frame_interpolation_enabled(smoothing));
+        smoothing.graphics.preset = c4::rendering::quality::Preset::Original;
+        smoothing.frame_interpolation = c4::FrameInterpolation::On;
+        assert(c4::frame_interpolation_enabled(smoothing));
+    }
     assert(!limits.diagnostics && limits.capture == "frame.ppm");
     assert(parse({"--diagnostics"}).settings.diagnostics);
     assert(limits.mesh == "models/car.mesh" && limits.texture == "images/car.png");
@@ -1033,7 +1128,7 @@ int main() {
     rejects([] { parse({}); });
     assert(parse({"--renderer", "vulkan"}).settings.rt_effects == 1);
 
-    for (const char* text : {"", "version 2\n", "version 1\nunknown 3\n",
+    for (const char* text : {"", "version 3\n", "version 0\n", "version 1\nunknown 3\n",
                              "version 1\nwidth 320\nwidth 640\n", "width 640\n",
                              "version 1\nwidth 319\n", "version 1\nheight 4321\n",
                              "version 1\nframe_limit 1001\n", "version 1\nwidth +640\n",
@@ -1102,6 +1197,54 @@ int main() {
     assert(parse({"--input-script", "drive.json", "--diagnostics", "--help"}).help);
     assert(parse({"--source-atq", "nan", "--source-ano", "2", "--help"}).help);
     assert(parse({"--source-frames", "0", "--inspect", "--help"}).help);
+    {
+        // Validation/developer modes: combinations and persistence boundary.
+        c4::save_settings(path, {});
+        assert(!defaults.headless && defaults.self_test.empty() && defaults.record.empty());
+        assert(defaults.replay.empty() && defaults.asset_tool.empty() && defaults.asset_tool_path.empty());
+        const auto headless = parse({"--game-dir", "/g", "--headless", "--source-frames", "64"}).settings;
+        assert(headless.headless && headless.source_frames == 64);
+        rejects([] { parse({"--game-dir", "/g", "--headless"}); });
+        rejects([] { parse({"--headless", "--source-frames", "8", "--frames", "8"}); });
+        rejects([] { parse({"--headless", "--source-frames", "8", "--capture", "x.ppm"}); });
+        rejects([] { parse({"--headless", "--inspect", "--source-frames", "8"}); });
+        rejects([] { parse({"--headless", "--record", "r.input", "--source-frames", "8"}); });
+        const auto self_test = parse({"--self-test", "report.json"}).settings;
+        assert(self_test.headless && self_test.self_test == "report.json");
+        rejects([] { parse({"--self-test", "r.json", "--source-frames", "8"}); });
+        rejects([] { parse({"--self-test", "r.json", "--input-script", "a.input"}); });
+        rejects([] { parse({"--self-test"}); });
+        const auto soak = parse({"--soak", "soak.json", "--soak-restarts", "3", "--soak-menu-cycles", "0"}).settings;
+        assert(soak.headless && soak.soak == "soak.json" && soak.soak_restarts == 3 && soak.soak_menu_cycles == 0);
+        const auto soak_defaults = parse({"--soak", "soak.json"}).settings;
+        assert(soak_defaults.soak_restarts == 50 && soak_defaults.soak_menu_cycles == 20);
+        rejects([] { parse({"--soak-restarts", "3"}); });
+        rejects([] { parse({"--soak", "s.json", "--soak-restarts", "-1"}); });
+        rejects([] { parse({"--soak", "s.json", "--self-test", "r.json"}); });
+        rejects([] { parse({"--soak", "s.json", "--source-frames", "8"}); });
+        rejects([] { parse({"--soak", "s.json", "--input-script", "a.input"}); });
+        assert(parse({"--headless", "--replay", "a.input"}).settings.replay == "a.input");
+        rejects([] { parse({"--replay", "a.input", "--input-script", "b.input"}); });
+        rejects([] { parse({"--record", "a.input", "--replay", "b.input"}); });
+        rejects([] { parse({"--record", "a.input", "--inspect"}); });
+        assert(parse({"--record", "a.input"}).settings.record == "a.input");
+        const auto listing = parse({"--game-dir", "/g", "--list-assets"}).settings;
+        assert(listing.asset_tool == "list-assets" && listing.asset_tool_path.empty());
+        const auto skeleton = parse({"--game-dir", "/g", "--dump-skeleton", "a.rc4::b.mdl"}).settings;
+        assert(skeleton.asset_tool == "dump-skeleton" && skeleton.asset_tool_path == "a.rc4::b.mdl");
+        rejects([] { parse({"--game-dir", "/g", "--list-assets", "--validate-assets"}); });
+        rejects([] { parse({"--game-dir", "/g", "--inspect-asset"}); });
+        rejects([] { parse({"--game-dir", "/g", "--validate-assets", "--headless"}); });
+        rejects([] { parse({"--game-dir", "/g", "--dump-scene", "--source-frames", "4"}); });
+        rejects([] { parse({"--validate-assets"}); });
+        assert(c4::help_text().find("--self-test FILE.json") != std::string_view::npos);
+        assert(c4::help_text().find("--validate-assets") != std::string_view::npos);
+        Directory persisted;
+        const auto saved = persisted.path / "runtime.conf";
+        c4::save_settings(saved, parse({"--game-dir", "/g", "--headless", "--source-frames", "8"}).settings);
+        const auto loaded = c4::load_settings(saved);
+        assert(!loaded.headless && loaded.self_test.empty() && loaded.asset_tool.empty());
+    }
     {
         Environment invalid("XDG_CONFIG_HOME", "relative");
         rejects([] { c4::config_path(); });

@@ -14,6 +14,13 @@ layout(constant_id = 3) const bool effectPass = false;
 layout(constant_id = 4) const bool shadowPass = false;
 layout(constant_id = 5) const bool hudMesh = false;
 layout(constant_id = 6) const bool skyPass = false;
+// False when the pipeline's passes never select an alpha cutoff: no reachable discard,
+// so the depth test can run before shading. Pipelines that do not set it keep the cutoff.
+layout(constant_id = 7) const bool alphaTestPass = true;
+// False only when the CPU guarantees PBR off, zero shadow cascades and no ray tracing, i.e.
+// quality.effects.z, quality.sampling.w and frame.renderOptions.z are all zero, so pbr and
+// collectSunless below are false anyway. Dropping that code keeps register use low.
+layout(constant_id = 8) const bool modernLighting = true;
 
 layout(set = 0, binding = 0) uniform sampler2D entSkin1;
 layout(set = 0, binding = 2) uniform sampler2D entSkin2;
@@ -332,12 +339,12 @@ void main() {
     vec3 sunlessRgb = vec3(0.0);
     bool fixedFunction = material.config.x == FixedFunction ||
         (material.config.x >= EnvCubeMix && material.config.x <= Water);
-    bool pbr = !overlayPass && !effectPass && !hudMesh && !shadowPass && !skyPass &&
+    bool pbr = modernLighting && !overlayPass && !effectPass && !hudMesh && !shadowPass && !skyPass &&
         quality.effects.z > 0.0 && material.extra.z > 0.0 &&
         material.config.z != 0 && sourceLighting.state.status.x != 0 &&
         frame.fogParams.w > 0.0 && c4_source_sun_known(sourceLighting.state) &&
         (!fixedFunction || sourceLighting.state.controls.x != 0);
-    bool collectSunless = !overlayPass && !effectPass && !hudMesh && !shadowPass && !skyPass &&
+    bool collectSunless = modernLighting && !overlayPass && !effectPass && !hudMesh && !shadowPass && !skyPass &&
         material.config.z != 0 && sourceLighting.state.status.x != 0 &&
         c4_source_sun_known(sourceLighting.state) &&
         (!fixedFunction || sourceLighting.state.controls.x != 0) &&
@@ -374,7 +381,7 @@ void main() {
     }
 
     // Color-key roles carry engine-converted alpha before filtering/mipmap generation.
-    if ((draw.config.y == 1 || draw.config.y == 2) && baseColor.a < draw.params.w) discard;
+    if (alphaTestPass && (draw.config.y == 1 || draw.config.y == 2) && baseColor.a < draw.params.w) discard;
 
     // Known source stage alpha is applied before cutoff, independently of RGB lighting.
     // Only UI and explicitly unknown fixed alpha retain separate entity alpha.

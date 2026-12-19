@@ -26,7 +26,10 @@ struct VulkanBackendDiagnostics {
     bool rt_high_quality{};
     quality::Denoising rt_denoising{quality::Denoising::Off};
     std::uint32_t rt_denoise_passes{};
-    bool rt_supported{}, validation_enabled{};
+    // validation_requested: C4_VULKAN_VALIDATION asked for the Khronos layer. A request either
+    // yields validation_enabled (layer + counting messenger active) or initialization throws.
+    bool rt_supported{}, validation_requested{}, validation_enabled{}, validation_counts_exact{};
+    std::uint64_t validation_warnings{};
     std::uint64_t world_draw_calls{}, mesh_draw_calls{}, image_draw_calls{};
     // Last recorded frame: all raster draws, including shadows, composition and UI.
     std::uint64_t draw_calls{}, rt_triangles{}, rt_instances{}, rt_queries{}, validation_errors{}, frames{};

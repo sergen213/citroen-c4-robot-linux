@@ -1,6 +1,7 @@
 #pragma once
 
 #include "NativeUi.hpp"
+#include "UiPack.hpp"
 #include "assets/Animation.hpp"
 #include "assets/GpuImage.hpp"
 
@@ -15,9 +16,13 @@ namespace c4::ui {
 class Resources {
 public:
     // Native runtime supplies explicit caps; absent context keeps authored views.
+    // An optional Enhanced UI pack (default: C4_UI_PACK) replaces only the GPU
+    // texture of images whose original bytes match its manifest; CPU images,
+    // logical sizes and layout stay original. No pack = original behavior.
     explicit Resources(std::filesystem::path root,
                        std::optional<assets::GpuImageRuntimeContext> file_context = std::nullopt,
-                       int launch_width = 640, int launch_height = 480);
+                       int launch_width = 640, int launch_height = 480,
+                       std::optional<std::filesystem::path> ui_pack = UiPack::environment_directory());
     // Native mapping to an authored original RES tier, fixed at launch.
     int tier() const noexcept { return tier_; }
     int canvas_width() const noexcept { return std::array{640, 800, 1024, 1280}[tier_]; }
@@ -37,6 +42,9 @@ public:
                                                     std::uint32_t bitmap_flags = 0) const;
     const assets::Image& image(std::uint32_t index) const { return images.at(index); }
     std::uint32_t find(std::string_view name) const;
+    // Registered original name; empty for generated images.
+    const std::string& name(std::uint32_t index) const { return names_.at(index); }
+    std::size_t ui_pack_substitutions() const noexcept { return pack_substitutions_; }
     std::filesystem::path root;
     std::vector<assets::Image> images;
     std::vector<std::uint64_t> revisions;
@@ -46,8 +54,12 @@ public:
     std::vector<const assets::GpuImage*> gpu_images;
     std::vector<assets::Model> models;
 private:
+    void substitute_from_pack(std::size_t index, const std::filesystem::path& source);
     const int tier_;
+    const int launch_width_, launch_height_;
     std::optional<assets::GpuImageRuntimeContext> file_context_;
+    std::optional<UiPack> pack_;
+    std::size_t pack_substitutions_{};
     std::map<std::string, std::uint32_t, std::less<>> indices_;
     std::vector<std::string> names_;
     std::vector<bool> black_keys_;

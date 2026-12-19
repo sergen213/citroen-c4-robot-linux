@@ -160,4 +160,72 @@ InputSnapshot InputScenario::frame(std::uint64_t index) {
     frame_index_ = index;
     return input_;
 }
+
+namespace {
+void line(std::string& out, std::uint64_t frame, std::string_view key, std::string_view value) {
+    out += std::to_string(frame);
+    out += ' ';
+    out += key;
+    out += ' ';
+    out += value;
+    out += '\n';
+}
+// Shortest float text whose scenario parse (double -> float -> Q10 truncation)
+// yields raw; false (nearest text written) when no float truncates to it.
+bool mouse_force_text(std::int32_t raw, std::string& text) {
+    const auto exact = static_cast<float>(static_cast<double>(raw) / 1024);
+    bool found = false;
+    float chosen = exact;
+    for (const float candidate : {exact, std::nextafter(exact, -std::numeric_limits<float>::infinity()),
+                                  std::nextafter(exact, std::numeric_limits<float>::infinity())}) {
+        try {
+            if (Var::from_float(candidate).raw == raw) { chosen = candidate; found = true; break; }
+        } catch (const std::out_of_range&) {}
+    }
+    std::array<char, 64> buffer{};
+    const auto result = std::to_chars(buffer.data(), buffer.data() + buffer.size(), chosen);
+    text.assign(buffer.data(), result.ptr);
+    return found;
+}
+} // namespace
+
+void InputRecorder::record(std::uint64_t frame, const InputSnapshot& published, std::string& out) {
+    if (frame < next_frame_ || frame > InputScenario::max_frame)
+        throw std::invalid_argument("input recorder frames must be strictly increasing and bounded");
+    for (std::size_t i = 0; i < std::size(held_keys); ++i) {
+        const auto mask = 1u << i;
+        const bool level = published.*(held_keys[i].member);
+        const bool* pulse = held_keys[i].member == &InputSnapshot::key_esc ? &published.key_esc_pressed
+            : held_keys[i].member == &InputSnapshot::key_f1 ? &published.key_f1_pressed : nullptr;
+        const bool tracked = (levels_ & mask) != 0;
+        if (pulse && *pulse) {
+            if (!level) throw std::invalid_argument("input recorder press pulse without its published key");
+            // Release then press so playback raises the pulse on an already-held key.
+            if (tracked) line(out, frame, held_keys[i].name, "0");
+            line(out, frame, held_keys[i].name, "1");
+        } else if (level != tracked) {
+            if (pulse && level)
+                throw std::invalid_argument("input recorder rising Esc/F1 without its press pulse");
+            line(out, frame, held_keys[i].name, level ? "1" : "0");
+        }
+        if (level) levels_ |= mask;
+        else levels_ &= ~mask;
+    }
+    if (published.mouse_force_x.raw != 0) {
+        std::string text;
+        if (!mouse_force_text(published.mouse_force_x.raw, text)) ++inexact_mouse_force_frames_;
+        line(out, frame, "mouse_force_x", text);
+    }
+    if (published.ui_command != UiCommand::none) {
+        for (const auto& key : command_keys)
+            if (key.command == published.ui_command) { line(out, frame, key.name, "1"); break; }
+    }
+    next_frame_ = frame + 1;
+}
+
+void InputRecorder::finish(std::uint64_t final_frame, std::string& out) const {
+    if ((next_frame_ && final_frame + 1 < next_frame_) || final_frame > InputScenario::max_frame)
+        throw std::invalid_argument("input recorder final frame precedes the recording");
+    line(out, final_frame, held_keys[0].name, (levels_ & 1u) ? "1" : "0");
+}
 } // namespace c4::game

@@ -1094,6 +1094,13 @@ game::UiCommand MenuPanel::input(const MenuInput& input) {
     return UiCommand::none;
 }
 
+void MenuPanel::set_volume(int volume) {
+    const int next = std::clamp(volume / 10 * 10, 0, 100);
+    if (next == settings_.volume) return;
+    settings_.volume = next;
+    persist_settings();
+}
+
 void MenuPanel::persist_settings() {
     const auto path = settings_path();
     if (path.empty()) { persistence_error_ = "Ayarlar kaydedilemedi: kullanıcı dizini yok."; return; }
@@ -1149,7 +1156,7 @@ void MenuPanel::draw_screen(Painter& painter, Screen screen, Var x, bool active)
         painter.solid(white_,button.x+border,button.y+border,button.native_width-2*border,
                       button.native_height-2*border,{1,1,1,1});
         const auto begin = painter.quads.size();
-        text(painter,"GRAFİK / Graphics",button.x+button.native_width*.5f,
+        text(painter,"AYARLAR / Settings",button.x+button.native_width*.5f,
              button.y+(button.native_height-font_height[resources_.tier()])*.5f,true);
         for (std::size_t quad = begin; quad < painter.quads.size(); ++quad)
             painter.quads[quad].color = {0,0,0,1};

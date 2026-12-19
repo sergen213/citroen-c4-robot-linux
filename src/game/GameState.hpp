@@ -7,6 +7,7 @@
 #include "WorldLeaves.hpp"
 #include <array>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string_view>
 #include <unordered_map>
@@ -170,6 +171,11 @@ struct GameContext {
     const std::filesystem::path& asset_root;
     SoundCache& sounds;
     SourceEffects* source_effects{};
+    // False: a finished race updates the in-memory local ghost exactly as a
+    // successful save would, but nothing is written to the user's data dir.
+    bool persist_ghosts{true};
+    // Validation hook: receives each source SOUND name that sound() starts.
+    std::function<void(std::string_view)> sound_started;
     const assets::ModelGroup& group(EntityId entity, std::uint32_t index=0) const;
     void animate(EntityId entity, std::string_view clip, Var percentage, bool cycle=false);
     void transition(EntityId entity, std::string_view clip, Var percentage, Var blend);

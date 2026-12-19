@@ -1,0 +1,2964 @@
+{
+ "elements": {
+  "GO_sonuc_evet0.tga": {
+   "method": "gpt",
+   "prompt": "Small slanted orange tab button with a dark italic stencil label; label stays exactly.",
+   "label_siblings": [
+    "GO_sonuc_hayir0.tga",
+    "GO_sonuc_mmenu0.tga",
+    "GO_sonuc_restart0.tga",
+    "GS_yukle_ok0.tga"
+   ]
+  },
+  "GO_sonuc_evet1.tga": {
+   "method": "gpt",
+   "prompt": "Small slanted orange tab button with a dark italic stencil label; label stays exactly.",
+   "label_siblings": [
+    "GO_sonuc_hayir1.tga",
+    "GO_sonuc_mmenu1.tga",
+    "GO_sonuc_restart1.tga",
+    "GS_yukle_ok1.tga"
+   ]
+  },
+  "GO_sonuc_fon0.tga": {
+   "method": "conventional",
+   "class": "flat-gradient"
+  },
+  "GO_sonuc_fon1.tga": {
+   "method": "conventional",
+   "class": "flat-gradient"
+  },
+  "GO_sonuc_hayir0.tga": {
+   "method": "gpt",
+   "gpt_from": "GO_sonuc_evet0.tga",
+   "label_siblings": [
+    "GO_sonuc_evet0.tga",
+    "GO_sonuc_mmenu0.tga",
+    "GO_sonuc_restart0.tga",
+    "GS_yukle_ok0.tga"
+   ]
+  },
+  "GO_sonuc_hayir1.tga": {
+   "method": "gpt",
+   "gpt_from": "GO_sonuc_evet1.tga",
+   "label_siblings": [
+    "GO_sonuc_evet1.tga",
+    "GO_sonuc_mmenu1.tga",
+    "GO_sonuc_restart1.tga",
+    "GS_yukle_ok1.tga"
+   ]
+  },
+  "GO_sonuc_mmenu0.tga": {
+   "method": "gpt",
+   "gpt_from": "GO_sonuc_evet0.tga",
+   "label_siblings": [
+    "GO_sonuc_evet0.tga",
+    "GO_sonuc_hayir0.tga",
+    "GO_sonuc_restart0.tga",
+    "GS_yukle_ok0.tga"
+   ]
+  },
+  "GO_sonuc_mmenu1.tga": {
+   "method": "gpt",
+   "gpt_from": "GO_sonuc_evet1.tga",
+   "label_siblings": [
+    "GO_sonuc_evet1.tga",
+    "GO_sonuc_hayir1.tga",
+    "GO_sonuc_restart1.tga",
+    "GS_yukle_ok1.tga"
+   ]
+  },
+  "GO_sonuc_restart0.tga": {
+   "method": "gpt",
+   "gpt_from": "GO_sonuc_evet0.tga",
+   "label_siblings": [
+    "GO_sonuc_evet0.tga",
+    "GO_sonuc_hayir0.tga",
+    "GO_sonuc_mmenu0.tga",
+    "GS_yukle_ok0.tga"
+   ]
+  },
+  "GO_sonuc_restart1.tga": {
+   "method": "gpt",
+   "gpt_from": "GO_sonuc_evet1.tga",
+   "label_siblings": [
+    "GO_sonuc_evet1.tga",
+    "GO_sonuc_hayir1.tga",
+    "GO_sonuc_mmenu1.tga",
+    "GS_yukle_ok1.tga"
+   ]
+  },
+  "GO_sonuc_taban.tga": {
+   "method": "gpt",
+   "prompt": "Wide semi-transparent dark panel with an orange-brown header strip and soft dark faded side wings; the header lettering stays exactly as is.",
+   "protect": [
+    [
+     184,
+     16,
+     370,
+     36
+    ]
+   ]
+  },
+  "GS_yukle_ok0.tga": {
+   "method": "gpt",
+   "gpt_from": "GO_sonuc_evet0.tga",
+   "label_siblings": [
+    "GO_sonuc_evet0.tga",
+    "GO_sonuc_hayir0.tga",
+    "GO_sonuc_mmenu0.tga",
+    "GO_sonuc_restart0.tga"
+   ]
+  },
+  "GS_yukle_ok1.tga": {
+   "method": "gpt",
+   "gpt_from": "GO_sonuc_evet1.tga",
+   "label_siblings": [
+    "GO_sonuc_evet1.tga",
+    "GO_sonuc_hayir1.tga",
+    "GO_sonuc_mmenu1.tga",
+    "GO_sonuc_restart1.tga"
+   ]
+  },
+  "LY_Fade.bmp": {
+   "method": "keep",
+   "class": "flat"
+  },
+  "SM_taban.tga": {
+   "method": "gpt",
+   "prompt": "Wide semi-transparent dark panel with an orange-brown header strip and soft dark faded side wings; the header lettering stays exactly as is.",
+   "protect": [
+    [
+     184,
+     16,
+     370,
+     36
+    ]
+   ]
+  },
+  "arrow_1024.tga": {
+   "method": "gpt",
+   "gpt_from": "arrow_1280.tga"
+  },
+  "arrow_1280.tga": {
+   "method": "gpt",
+   "prompt": "White angular corner-shaped mouse cursor (two nested white chevron strokes pointing to the upper left) with its soft dark blurred glow exactly as in the source; do not add outlines."
+  },
+  "arrow_640.tga": {
+   "method": "gpt",
+   "gpt_from": "arrow_1280.tga"
+  },
+  "arrow_800.tga": {
+   "method": "gpt",
+   "gpt_from": "arrow_1280.tga"
+  },
+  "checkpoint_green.tga": {
+   "method": "gpt",
+   "prompt": "Long glossy green rounded bar with darker edges and a soft highlight."
+  },
+  "checkpoint_red.tga": {
+   "method": "gpt",
+   "prompt": "Long glossy red rounded bar with darker edges and a soft highlight."
+  },
+  "font_digital8_0.bmp": {
+   "method": "keep",
+   "class": "glyph"
+  },
+  "font_digital8_1.bmp": {
+   "method": "keep",
+   "class": "glyph"
+  },
+  "font_digital8_2.bmp": {
+   "method": "keep",
+   "class": "glyph"
+  },
+  "font_digital8_3.bmp": {
+   "method": "keep",
+   "class": "glyph"
+  },
+  "hizpanel_bakla.tga": {
+   "method": "gpt",
+   "prompt": "Semi-transparent ring of small rectangular link segments forming an open circle, like a chain-link speedometer rim."
+  },
+  "hizpanel_ibre2.tga": {
+   "method": "gpt",
+   "prompt": "Thin red speedometer needle with a dark round hub at one end."
+  },
+  "hizpanel_taban.tga": {
+   "method": "gpt",
+   "prompt": "Circular dark speedometer bezel with a segmented outer ring, tick marks, a red arc, two flat olive rectangles and a long chevron-patterned bar on top; the dial is shown rotated 180 degrees.",
+   "protect": [
+    [
+     64,
+     80,
+     28,
+     14
+    ],
+    [
+     142,
+     80,
+     11,
+     14
+    ],
+    [
+     94,
+     104,
+     28,
+     14
+    ],
+    [
+     44,
+     112,
+     27,
+     14
+    ],
+    [
+     153,
+     112,
+     21,
+     14
+    ],
+    [
+     52,
+     155,
+     27,
+     14
+    ],
+    [
+     146,
+     155,
+     18,
+     14
+    ],
+    [
+     75,
+     178,
+     28,
+     14
+    ],
+    [
+     114,
+     178,
+     28,
+     14
+    ]
+   ]
+  },
+  "hizpanel_turbo.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal orange-red glowing turbo gauge bar with a darker border."
+  },
+  "ingame_help.tga": {
+   "method": "gpt",
+   "prompt": "Gray help screen with a silver robot and car render and labeled key-cap diagrams; every label and key letter stays exactly.",
+   "tiles": [
+    2,
+    2
+   ],
+   "protect": [
+    [
+     0,
+     0,
+     1024,
+     62
+    ],
+    [
+     64,
+     288,
+     286,
+     70
+    ],
+    [
+     226,
+     364,
+     286,
+     74
+    ],
+    [
+     20,
+     416,
+     200,
+     52
+    ],
+    [
+     18,
+     546,
+     124,
+     56
+    ],
+    [
+     98,
+     616,
+     184,
+     62
+    ],
+    [
+     454,
+     690,
+     108,
+     48
+    ],
+    [
+     768,
+     674,
+     70,
+     44
+    ],
+    [
+     802,
+     722,
+     68,
+     44
+    ],
+    [
+     874,
+     714,
+     122,
+     44
+    ],
+    [
+     942,
+     674,
+     66,
+     44
+    ],
+    [
+     768,
+     560,
+     76,
+     46
+    ],
+    [
+     928,
+     518,
+     64,
+     40
+    ],
+    [
+     932,
+     558,
+     76,
+     46
+    ],
+    [
+     854,
+     502,
+     68,
+     40
+    ],
+    [
+     0,
+     710,
+     362,
+     58
+    ],
+    [
+     98,
+     474,
+     70,
+     64
+    ],
+    [
+     164,
+     474,
+     70,
+     64
+    ],
+    [
+     220,
+     544,
+     70,
+     66
+    ],
+    [
+     784,
+     610,
+     72,
+     64
+    ],
+    [
+     854,
+     608,
+     68,
+     66
+    ],
+    [
+     920,
+     610,
+     70,
+     64
+    ],
+    [
+     854,
+     544,
+     68,
+     66
+    ],
+    [
+     606,
+     556,
+     62,
+     32
+    ]
+   ]
+  },
+  "load_duman_0.tga": {
+   "method": "gpt",
+   "prompt": "Wide soft dusty smoke cloud strip with golden haze, fading to transparency.",
+   "tiles": [
+    2,
+    1
+   ]
+  },
+  "load_duman_1.tga": {
+   "method": "gpt",
+   "prompt": "Wide soft dusty smoke cloud strip with golden haze, fading to transparency.",
+   "tiles": [
+    2,
+    1
+   ]
+  },
+  "loading_ekran1.tga": {
+   "method": "gpt",
+   "prompt": "Loading screen artwork: transforming robot made of a silver car, blimp, helicopter, sunny hazy desert road, silver hatchback; keep every logo, sign and the controls text exactly.",
+   "tiles": [
+    2,
+    2
+   ],
+   "protect": [
+    [
+     400,
+     10,
+     224,
+     34
+    ],
+    [
+     0,
+     54,
+     194,
+     48
+    ],
+    [
+     694,
+     58,
+     330,
+     144
+    ],
+    [
+     698,
+     216,
+     306,
+     174
+    ],
+    [
+     86,
+     136,
+     70,
+     48
+    ],
+    [
+     0,
+     186,
+     172,
+     214
+    ],
+    [
+     952,
+     392,
+     72,
+     64
+    ],
+    [
+     452,
+     552,
+     96,
+     66
+    ]
+   ]
+  },
+  "menu_arac_LAZER.tga": {
+   "method": "gpt",
+   "prompt": "Glowing orange-red holographic laser-scan wireframe of half a car, fading into transparency."
+  },
+  "menu_arac_beyaz.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real top-down front view of a Citro\u00ebn C4 car, cut out on transparency.",
+   "protect": [
+    [
+     110,
+     24,
+     100,
+     30
+    ]
+   ]
+  },
+  "menu_arac_deve.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real top-down front view of a Citro\u00ebn C4 car, cut out on transparency.",
+   "protect": [
+    [
+     110,
+     24,
+     100,
+     30
+    ]
+   ]
+  },
+  "menu_arac_gri.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real top-down front view of a Citro\u00ebn C4 car, cut out on transparency.",
+   "protect": [
+    [
+     110,
+     24,
+     100,
+     30
+    ]
+   ]
+  },
+  "menu_arac_kirmizi.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real top-down front view of a Citro\u00ebn C4 car, cut out on transparency.",
+   "protect": [
+    [
+     110,
+     24,
+     100,
+     30
+    ]
+   ]
+  },
+  "menu_arac_kul.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real top-down front view of a Citro\u00ebn C4 car, cut out on transparency.",
+   "protect": [
+    [
+     110,
+     24,
+     100,
+     30
+    ]
+   ]
+  },
+  "menu_arac_mavi.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real top-down front view of a Citro\u00ebn C4 car, cut out on transparency.",
+   "protect": [
+    [
+     110,
+     24,
+     100,
+     30
+    ]
+   ]
+  },
+  "menu_arac_sari.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real top-down front view of a Citro\u00ebn C4 car, cut out on transparency.",
+   "protect": [
+    [
+     110,
+     24,
+     100,
+     30
+    ]
+   ]
+  },
+  "menu_arac_siyah.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real top-down front view of a Citro\u00ebn C4 car, cut out on transparency.",
+   "protect": [
+    [
+     110,
+     24,
+     100,
+     30
+    ]
+   ]
+  },
+  "menu_arac_turuncu.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real top-down front view of a Citro\u00ebn C4 car, cut out on transparency.",
+   "protect": [
+    [
+     110,
+     24,
+     100,
+     30
+    ]
+   ]
+  },
+  "menu_arac_yesil.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real top-down front view of a Citro\u00ebn C4 car, cut out on transparency.",
+   "protect": [
+    [
+     110,
+     24,
+     100,
+     30
+    ]
+   ]
+  },
+  "menu_arka_tile1.tga": {
+   "method": "gpt",
+   "prompt": "Vertical background strip: red and dark gray glow with a fine hexagon grid pattern."
+  },
+  "menu_arka_tile2.tga": {
+   "method": "gpt",
+   "prompt": "Vertical background strip: red and dark gray glow with a fine hexagon grid pattern."
+  },
+  "menu_c4_oklar.tga": {
+   "method": "gpt",
+   "prompt": "Vertical column of red tiles each with white double chevron arrows pointing up."
+  },
+  "menu_kepeng.tga": {
+   "method": "gpt",
+   "prompt": "Metal roller shutter with horizontal ribbed slats carrying sponsor logos; logo lettering stays exactly as is.",
+   "protect": [
+    [
+     40,
+     56,
+     270,
+     60
+    ],
+    [
+     60,
+     186,
+     230,
+     60
+    ],
+    [
+     50,
+     300,
+     260,
+     66
+    ],
+    [
+     56,
+     416,
+     260,
+     70
+    ],
+    [
+     16,
+     560,
+     320,
+     30
+    ]
+   ]
+  },
+  "menu_on_panel.tga": {
+   "method": "gpt",
+   "prompt": "Tall metal menu frame: brushed steel header with the CITRO\u00cbN and C4 ROBOT logo, dark ribbed side rails, transparent center, orange gauge display with chrome bezel and screws at the bottom.",
+   "protect": [
+    [
+     10,
+     0,
+     365,
+     112
+    ],
+    [
+     40,
+     656,
+     300,
+     64
+    ],
+    [
+     140,
+     734,
+     110,
+     26
+    ]
+   ]
+  },
+  "menu_robot_beyaz1.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real render of a car-transformer robot standing, painted car body panels as armor, chrome and dark mechanical joints, cut out on transparency.",
+   "protect": [
+    [
+     264,
+     232,
+     64,
+     34
+    ],
+    [
+     244,
+     618,
+     40,
+     30
+    ]
+   ]
+  },
+  "menu_robot_beyaz2.tga": {
+   "method": "gpt",
+   "prompt": "Narrow cut-out sliver of a robot render: a dark mechanical arm part at the bottom edge."
+  },
+  "menu_robot_deve1.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real render of a car-transformer robot standing, painted car body panels as armor, chrome and dark mechanical joints, cut out on transparency.",
+   "protect": [
+    [
+     264,
+     232,
+     64,
+     34
+    ],
+    [
+     244,
+     618,
+     40,
+     30
+    ]
+   ]
+  },
+  "menu_robot_deve2.tga": {
+   "method": "gpt",
+   "prompt": "Narrow cut-out sliver of a robot render: a dark mechanical arm part at the bottom edge."
+  },
+  "menu_robot_gri1.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real render of a car-transformer robot standing, painted car body panels as armor, chrome and dark mechanical joints, cut out on transparency.",
+   "protect": [
+    [
+     264,
+     232,
+     64,
+     34
+    ],
+    [
+     244,
+     618,
+     40,
+     30
+    ]
+   ]
+  },
+  "menu_robot_gri2.tga": {
+   "method": "gpt",
+   "prompt": "Narrow cut-out sliver of a robot render: a dark mechanical arm part at the bottom edge."
+  },
+  "menu_robot_kirmizi1.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real render of a car-transformer robot standing, painted car body panels as armor, chrome and dark mechanical joints, cut out on transparency.",
+   "protect": [
+    [
+     264,
+     232,
+     64,
+     34
+    ],
+    [
+     244,
+     618,
+     40,
+     30
+    ]
+   ]
+  },
+  "menu_robot_kirmizi2.tga": {
+   "method": "gpt",
+   "prompt": "Narrow cut-out sliver of a robot render: a dark mechanical arm part at the bottom edge."
+  },
+  "menu_robot_kul1.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real render of a car-transformer robot standing, painted car body panels as armor, chrome and dark mechanical joints, cut out on transparency.",
+   "protect": [
+    [
+     264,
+     232,
+     64,
+     34
+    ],
+    [
+     244,
+     618,
+     40,
+     30
+    ]
+   ]
+  },
+  "menu_robot_kul2.tga": {
+   "method": "gpt",
+   "prompt": "Narrow cut-out sliver of a robot render: a dark mechanical arm part at the bottom edge."
+  },
+  "menu_robot_mavi1.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real render of a car-transformer robot standing, painted car body panels as armor, chrome and dark mechanical joints, cut out on transparency.",
+   "protect": [
+    [
+     264,
+     232,
+     64,
+     34
+    ],
+    [
+     244,
+     618,
+     40,
+     30
+    ]
+   ]
+  },
+  "menu_robot_mavi2.tga": {
+   "method": "gpt",
+   "prompt": "Narrow cut-out sliver of a robot render: a dark mechanical arm part at the bottom edge."
+  },
+  "menu_robot_sari1.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real render of a car-transformer robot standing, painted car body panels as armor, chrome and dark mechanical joints, cut out on transparency.",
+   "protect": [
+    [
+     264,
+     232,
+     64,
+     34
+    ],
+    [
+     244,
+     618,
+     40,
+     30
+    ]
+   ]
+  },
+  "menu_robot_sari2.tga": {
+   "method": "gpt",
+   "prompt": "Narrow cut-out sliver of a robot render: a dark mechanical arm part at the bottom edge."
+  },
+  "menu_robot_siyah1.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real render of a car-transformer robot standing, painted car body panels as armor, chrome and dark mechanical joints, cut out on transparency.",
+   "protect": [
+    [
+     264,
+     232,
+     64,
+     34
+    ],
+    [
+     244,
+     618,
+     40,
+     30
+    ]
+   ]
+  },
+  "menu_robot_siyah2.tga": {
+   "method": "gpt",
+   "prompt": "Narrow cut-out sliver of a robot render: a dark mechanical arm part at the bottom edge."
+  },
+  "menu_robot_turuncu1.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real render of a car-transformer robot standing, painted car body panels as armor, chrome and dark mechanical joints, cut out on transparency.",
+   "protect": [
+    [
+     264,
+     232,
+     64,
+     34
+    ],
+    [
+     244,
+     618,
+     40,
+     30
+    ]
+   ]
+  },
+  "menu_robot_turuncu2.tga": {
+   "method": "gpt",
+   "prompt": "Narrow cut-out sliver of a robot render: a dark mechanical arm part at the bottom edge."
+  },
+  "menu_robot_yesil1.tga": {
+   "method": "gpt",
+   "prompt": "Photo-real render of a car-transformer robot standing, painted car body panels as armor, chrome and dark mechanical joints, cut out on transparency.",
+   "protect": [
+    [
+     264,
+     232,
+     64,
+     34
+    ],
+    [
+     244,
+     618,
+     40,
+     30
+    ]
+   ]
+  },
+  "menu_robot_yesil2.tga": {
+   "method": "gpt",
+   "prompt": "Narrow cut-out sliver of a robot render: a dark mechanical arm part at the bottom edge."
+  },
+  "menu_tabanalt.tga": {
+   "method": "gpt",
+   "prompt": "Main menu backdrop: steel-blue gradient wall with faint hexagon texture, a dark metal frame with screws, black cables with red stripes, bent metal pipes on the right, and an orange gauge display at the bottom; keep the CITRO\u00cbN / C4 ROBOT logo lettering identical.",
+   "tiles": [
+    2,
+    2
+   ],
+   "protect": [
+    [
+     330,
+     0,
+     372,
+     112
+    ],
+    [
+     366,
+     656,
+     300,
+     64
+    ],
+    [
+     466,
+     734,
+     110,
+     26
+    ]
+   ]
+  },
+  "menu_tabansag.tga": {
+   "method": "gpt",
+   "prompt": "Right side panel of the menu backdrop: blue-gray gradient, dark metal rail, cables and bent chrome pipes with black sleeves and small clamps."
+  },
+  "menu_tvekran.tga": {
+   "method": "gpt",
+   "prompt": "Silver flat-screen television bezel with a black screen and a tiny brand mark at the bottom.",
+   "protect": [
+    [
+     120,
+     220,
+     60,
+     14
+    ]
+   ]
+  },
+  "menu_ust_cita.tga": {
+   "method": "gpt",
+   "prompt": "Thin dark metal frame border around a fully transparent rectangle."
+  },
+  "menu_videoekran.tga": {
+   "method": "keep",
+   "class": "flat"
+  },
+  "mmbtn_ayar_yazi.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Bright white glossy plate with dark bold label.",
+   "label_siblings": [
+    "mmbtn_exit_yazi.tga",
+    "mmbtn_renk.tga",
+    "mmbtn_ghost_yazi.tga"
+   ]
+  },
+  "mmbtn_ayarlar0.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Gray brushed metal plate, bold white-on-gray label.",
+   "label_siblings": [
+    "mmbtn_basla0.tga",
+    "mmbtn_cikis0.tga",
+    "mmbtn_geri0.tga",
+    "mmbtn_ileri0.tga",
+    "mmbtn_yeni_oyun0.tga",
+    "mmbtn_ekip0.tga",
+    "mmbtn_skor_liste0.tga"
+   ]
+  },
+  "mmbtn_ayarlar1.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Glossy red plate with fine dark hexagon pattern, bold white label.",
+   "label_siblings": [
+    "mmbtn_basla1.tga",
+    "mmbtn_cikis1.tga",
+    "mmbtn_geri1.tga",
+    "mmbtn_ileri1.tga",
+    "mmbtn_yeni_oyun1.tga",
+    "mmbtn_ekip1.tga",
+    "mmbtn_skor_liste1.tga"
+   ]
+  },
+  "mmbtn_basla0.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Gray brushed metal plate, bold white-on-gray label.",
+   "label_siblings": [
+    "mmbtn_ayarlar0.tga",
+    "mmbtn_cikis0.tga",
+    "mmbtn_geri0.tga",
+    "mmbtn_ileri0.tga",
+    "mmbtn_yeni_oyun0.tga",
+    "mmbtn_ekip0.tga",
+    "mmbtn_skor_liste0.tga"
+   ]
+  },
+  "mmbtn_basla1.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Glossy red plate with fine dark hexagon pattern, bold white label.",
+   "label_siblings": [
+    "mmbtn_ayarlar1.tga",
+    "mmbtn_cikis1.tga",
+    "mmbtn_geri1.tga",
+    "mmbtn_ileri1.tga",
+    "mmbtn_yeni_oyun1.tga",
+    "mmbtn_ekip1.tga",
+    "mmbtn_skor_liste1.tga"
+   ]
+  },
+  "mmbtn_bos_buton.tga": {
+   "method": "keep",
+   "class": "flat"
+  },
+  "mmbtn_cikis0.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Gray brushed metal plate, bold white-on-gray label.",
+   "label_siblings": [
+    "mmbtn_basla0.tga",
+    "mmbtn_ayarlar0.tga",
+    "mmbtn_geri0.tga",
+    "mmbtn_ileri0.tga",
+    "mmbtn_yeni_oyun0.tga",
+    "mmbtn_ekip0.tga",
+    "mmbtn_skor_liste0.tga"
+   ]
+  },
+  "mmbtn_cikis1.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Glossy red plate with fine dark hexagon pattern, bold white label.",
+   "label_siblings": [
+    "mmbtn_basla1.tga",
+    "mmbtn_ayarlar1.tga",
+    "mmbtn_geri1.tga",
+    "mmbtn_ileri1.tga",
+    "mmbtn_yeni_oyun1.tga",
+    "mmbtn_ekip1.tga",
+    "mmbtn_skor_liste1.tga"
+   ]
+  },
+  "mmbtn_ekip0.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Gray brushed metal plate, bold white-on-gray label.",
+   "label_siblings": [
+    "mmbtn_basla0.tga",
+    "mmbtn_ayarlar0.tga",
+    "mmbtn_cikis0.tga",
+    "mmbtn_geri0.tga",
+    "mmbtn_ileri0.tga",
+    "mmbtn_yeni_oyun0.tga",
+    "mmbtn_skor_liste0.tga"
+   ]
+  },
+  "mmbtn_ekip1.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Glossy red plate with fine dark hexagon pattern, bold white label.",
+   "label_siblings": [
+    "mmbtn_basla1.tga",
+    "mmbtn_ayarlar1.tga",
+    "mmbtn_cikis1.tga",
+    "mmbtn_geri1.tga",
+    "mmbtn_ileri1.tga",
+    "mmbtn_yeni_oyun1.tga",
+    "mmbtn_skor_liste1.tga"
+   ]
+  },
+  "mmbtn_ekip_yazi.tga": {
+   "method": "gpt",
+   "prompt": "Tall dark teal semi-transparent list panel with a chrome title bar on top; title lettering stays exactly.",
+   "protect": [
+    [
+     0,
+     0,
+     330,
+     46
+    ]
+   ]
+  },
+  "mmbtn_emin_yazi.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor0.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor0.tga",
+    "mmbtn_local0.tga",
+    "mmbtn_sunucu0.tga",
+    "mmbtn_par_yazi.tga",
+    "mmbtn_ses_yazi.tga",
+    "mmbtn_yazi_beyaz.tga",
+    "mmbtn_yazi_deve.tga",
+    "mmbtn_yazi_gri.tga",
+    "mmbtn_yazi_kirmizi.tga",
+    "mmbtn_yazi_kul.tga",
+    "mmbtn_yazi_mavi.tga",
+    "mmbtn_yazi_sari.tga",
+    "mmbtn_yazi_siyah.tga",
+    "mmbtn_yazi_turuncu.tga",
+    "mmbtn_yazi_yesil.tga"
+   ]
+  },
+  "mmbtn_evet0.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Short button with bold label.",
+   "protect": [
+    [
+     18,
+     4,
+     102,
+     36
+    ]
+   ]
+  },
+  "mmbtn_evet1.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Short button with bold label.",
+   "protect": [
+    [
+     18,
+     4,
+     102,
+     36
+    ]
+   ]
+  },
+  "mmbtn_exit_yazi.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_ayar_yazi.tga",
+   "label_siblings": [
+    "mmbtn_ayar_yazi.tga",
+    "mmbtn_renk.tga",
+    "mmbtn_ghost_yazi.tga"
+   ]
+  },
+  "mmbtn_geri0.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Gray brushed metal plate, bold white-on-gray label.",
+   "label_siblings": [
+    "mmbtn_basla0.tga",
+    "mmbtn_ayarlar0.tga",
+    "mmbtn_cikis0.tga",
+    "mmbtn_ileri0.tga",
+    "mmbtn_yeni_oyun0.tga",
+    "mmbtn_ekip0.tga",
+    "mmbtn_skor_liste0.tga"
+   ]
+  },
+  "mmbtn_geri1.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Glossy red plate with fine dark hexagon pattern, bold white label.",
+   "label_siblings": [
+    "mmbtn_basla1.tga",
+    "mmbtn_ayarlar1.tga",
+    "mmbtn_cikis1.tga",
+    "mmbtn_ileri1.tga",
+    "mmbtn_yeni_oyun1.tga",
+    "mmbtn_ekip1.tga",
+    "mmbtn_skor_liste1.tga"
+   ]
+  },
+  "mmbtn_ghost_yazi.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_ayar_yazi.tga",
+   "label_siblings": [
+    "mmbtn_ayar_yazi.tga",
+    "mmbtn_exit_yazi.tga",
+    "mmbtn_renk.tga"
+   ]
+  },
+  "mmbtn_hayalet0.tga": {
+   "method": "gpt",
+   "prompt": "Mustard-yellow textured panel with a thin dark border and dark stencil text or a thin car outline drawing; text stays exactly.",
+   "label_siblings": [
+    "mmbtn_hayalet1.tga",
+    "mmbtn_hayalet2.tga",
+    "mmbtn_hayalet3.tga"
+   ]
+  },
+  "mmbtn_hayalet1.tga": {
+   "method": "gpt",
+   "label_siblings": [
+    "mmbtn_hayalet0.tga",
+    "mmbtn_hayalet2.tga",
+    "mmbtn_hayalet3.tga"
+   ],
+   "prompt": "Mustard-yellow textured panel with a thin dark border and dark stencil text or a thin car outline drawing; text stays exactly."
+  },
+  "mmbtn_hayalet2.tga": {
+   "method": "gpt",
+   "label_siblings": [
+    "mmbtn_hayalet0.tga",
+    "mmbtn_hayalet1.tga",
+    "mmbtn_hayalet3.tga"
+   ],
+   "prompt": "Mustard-yellow textured panel with a thin dark border and dark stencil text or a thin car outline drawing; text stays exactly."
+  },
+  "mmbtn_hayalet3.tga": {
+   "method": "gpt",
+   "label_siblings": [
+    "mmbtn_hayalet0.tga",
+    "mmbtn_hayalet1.tga",
+    "mmbtn_hayalet2.tga"
+   ],
+   "prompt": "Mustard-yellow textured panel with a thin dark border and dark stencil text or a thin car outline drawing; text stays exactly."
+  },
+  "mmbtn_hayir0.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Short button with bold label.",
+   "protect": [
+    [
+     18,
+     4,
+     116,
+     36
+    ]
+   ]
+  },
+  "mmbtn_hayir1.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Short button with bold label.",
+   "protect": [
+    [
+     18,
+     4,
+     116,
+     36
+    ]
+   ]
+  },
+  "mmbtn_ikon_beyaz.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled button holding a glossy flat car-paint color swatch in a gray metal bracket."
+  },
+  "mmbtn_ikon_deve.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled button holding a glossy flat car-paint color swatch in a gray metal bracket."
+  },
+  "mmbtn_ikon_gri.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled button holding a glossy flat car-paint color swatch in a gray metal bracket."
+  },
+  "mmbtn_ikon_kirmizi.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled button holding a glossy flat car-paint color swatch in a gray metal bracket."
+  },
+  "mmbtn_ikon_kul.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled button holding a glossy flat car-paint color swatch in a gray metal bracket."
+  },
+  "mmbtn_ikon_mavi.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled button holding a glossy flat car-paint color swatch in a gray metal bracket."
+  },
+  "mmbtn_ikon_sari.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled button holding a glossy flat car-paint color swatch in a gray metal bracket."
+  },
+  "mmbtn_ikon_siyah.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled button holding a glossy flat car-paint color swatch in a gray metal bracket."
+  },
+  "mmbtn_ikon_turuncu.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled button holding a glossy flat car-paint color swatch in a gray metal bracket."
+  },
+  "mmbtn_ikon_yesil.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled button holding a glossy flat car-paint color swatch in a gray metal bracket."
+  },
+  "mmbtn_ileri0.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Gray brushed metal plate, bold white-on-gray label.",
+   "label_siblings": [
+    "mmbtn_basla0.tga",
+    "mmbtn_ayarlar0.tga",
+    "mmbtn_cikis0.tga",
+    "mmbtn_geri0.tga",
+    "mmbtn_yeni_oyun0.tga",
+    "mmbtn_ekip0.tga",
+    "mmbtn_skor_liste0.tga"
+   ]
+  },
+  "mmbtn_ileri1.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Glossy red plate with fine dark hexagon pattern, bold white label.",
+   "label_siblings": [
+    "mmbtn_basla1.tga",
+    "mmbtn_ayarlar1.tga",
+    "mmbtn_cikis1.tga",
+    "mmbtn_geri1.tga",
+    "mmbtn_yeni_oyun1.tga",
+    "mmbtn_ekip1.tga",
+    "mmbtn_skor_liste1.tga"
+   ]
+  },
+  "mmbtn_istemiyor0.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Dark plate with a fine hexagonal mesh, light serif label.",
+   "label_siblings": [
+    "mmbtn_local0.tga",
+    "mmbtn_sunucu0.tga",
+    "mmbtn_par_yazi.tga",
+    "mmbtn_ses_yazi.tga",
+    "mmbtn_emin_yazi.tga",
+    "mmbtn_yazi_beyaz.tga",
+    "mmbtn_yazi_deve.tga",
+    "mmbtn_yazi_gri.tga",
+    "mmbtn_yazi_kirmizi.tga",
+    "mmbtn_yazi_kul.tga",
+    "mmbtn_yazi_mavi.tga",
+    "mmbtn_yazi_sari.tga",
+    "mmbtn_yazi_siyah.tga",
+    "mmbtn_yazi_turuncu.tga",
+    "mmbtn_yazi_yesil.tga"
+   ]
+  },
+  "mmbtn_istemiyor1.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Gray metallic plate with a fine mesh, light serif label.",
+   "label_siblings": [
+    "mmbtn_local1.tga",
+    "mmbtn_sunucu1.tga"
+   ]
+  },
+  "mmbtn_istemiyor2.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Orange glowing plate with a fine mesh, light serif label.",
+   "label_siblings": [
+    "mmbtn_local2.tga",
+    "mmbtn_sunucu2.tga"
+   ]
+  },
+  "mmbtn_local0.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor0.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor0.tga",
+    "mmbtn_sunucu0.tga",
+    "mmbtn_par_yazi.tga",
+    "mmbtn_ses_yazi.tga",
+    "mmbtn_emin_yazi.tga",
+    "mmbtn_yazi_beyaz.tga",
+    "mmbtn_yazi_deve.tga",
+    "mmbtn_yazi_gri.tga",
+    "mmbtn_yazi_kirmizi.tga",
+    "mmbtn_yazi_kul.tga",
+    "mmbtn_yazi_mavi.tga",
+    "mmbtn_yazi_sari.tga",
+    "mmbtn_yazi_siyah.tga",
+    "mmbtn_yazi_turuncu.tga",
+    "mmbtn_yazi_yesil.tga"
+   ]
+  },
+  "mmbtn_local1.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor1.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor1.tga",
+    "mmbtn_sunucu1.tga"
+   ]
+  },
+  "mmbtn_local2.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor2.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor2.tga",
+    "mmbtn_sunucu2.tga"
+   ]
+  },
+  "mmbtn_par_no0.tga": {
+   "method": "gpt",
+   "prompt": "Small cyan LCD readout panel with a dark icon and dark digits, set in a gray metal bracket with small side tabs; icon and digits stay exactly.",
+   "label_siblings": [
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_no1.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_no10.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_no2.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_no3.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_no4.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_no5.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_no6.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_no7.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_no8.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_no9.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_nod1.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_nod10.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_nod2.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_nod3.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_nod4.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_nod5.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_nod6.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_nod7.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_nod8.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_nod9.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_par_yazi.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor0.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor0.tga",
+    "mmbtn_local0.tga",
+    "mmbtn_sunucu0.tga",
+    "mmbtn_ses_yazi.tga",
+    "mmbtn_emin_yazi.tga",
+    "mmbtn_yazi_beyaz.tga",
+    "mmbtn_yazi_deve.tga",
+    "mmbtn_yazi_gri.tga",
+    "mmbtn_yazi_kirmizi.tga",
+    "mmbtn_yazi_kul.tga",
+    "mmbtn_yazi_mavi.tga",
+    "mmbtn_yazi_sari.tga",
+    "mmbtn_yazi_siyah.tga",
+    "mmbtn_yazi_turuncu.tga",
+    "mmbtn_yazi_yesil.tga"
+   ]
+  },
+  "mmbtn_renk.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_ayar_yazi.tga",
+   "label_siblings": [
+    "mmbtn_ayar_yazi.tga",
+    "mmbtn_exit_yazi.tga",
+    "mmbtn_ghost_yazi.tga"
+   ]
+  },
+  "mmbtn_sag_ok0.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled arrow button with four bold chevrons on a metal plate and side tabs."
+  },
+  "mmbtn_sag_ok1.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled arrow button with four bold chevrons on a metal plate and side tabs."
+  },
+  "mmbtn_sag_ok2.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled arrow button with four bold chevrons on a metal plate and side tabs."
+  },
+  "mmbtn_ses_no0.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_ses_no1.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_ses_no10.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_ses_no2.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_ses_no3.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_ses_no4.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_ses_no5.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_ses_no6.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_ses_no7.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no8.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_ses_no8.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no9.tga"
+   ]
+  },
+  "mmbtn_ses_no9.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_par_no0.tga",
+   "label_siblings": [
+    "mmbtn_par_no0.tga",
+    "mmbtn_par_no1.tga",
+    "mmbtn_par_no10.tga",
+    "mmbtn_par_no2.tga",
+    "mmbtn_par_no3.tga",
+    "mmbtn_par_no4.tga",
+    "mmbtn_par_no5.tga",
+    "mmbtn_par_no6.tga",
+    "mmbtn_par_no7.tga",
+    "mmbtn_par_no8.tga",
+    "mmbtn_par_no9.tga",
+    "mmbtn_par_nod1.tga",
+    "mmbtn_par_nod10.tga",
+    "mmbtn_par_nod2.tga",
+    "mmbtn_par_nod3.tga",
+    "mmbtn_par_nod4.tga",
+    "mmbtn_par_nod5.tga",
+    "mmbtn_par_nod6.tga",
+    "mmbtn_par_nod7.tga",
+    "mmbtn_par_nod8.tga",
+    "mmbtn_par_nod9.tga",
+    "mmbtn_ses_no0.tga",
+    "mmbtn_ses_no1.tga",
+    "mmbtn_ses_no10.tga",
+    "mmbtn_ses_no2.tga",
+    "mmbtn_ses_no3.tga",
+    "mmbtn_ses_no4.tga",
+    "mmbtn_ses_no5.tga",
+    "mmbtn_ses_no6.tga",
+    "mmbtn_ses_no7.tga",
+    "mmbtn_ses_no8.tga"
+   ]
+  },
+  "mmbtn_ses_yazi.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor0.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor0.tga",
+    "mmbtn_local0.tga",
+    "mmbtn_sunucu0.tga",
+    "mmbtn_par_yazi.tga",
+    "mmbtn_emin_yazi.tga",
+    "mmbtn_yazi_beyaz.tga",
+    "mmbtn_yazi_deve.tga",
+    "mmbtn_yazi_gri.tga",
+    "mmbtn_yazi_kirmizi.tga",
+    "mmbtn_yazi_kul.tga",
+    "mmbtn_yazi_mavi.tga",
+    "mmbtn_yazi_sari.tga",
+    "mmbtn_yazi_siyah.tga",
+    "mmbtn_yazi_turuncu.tga",
+    "mmbtn_yazi_yesil.tga"
+   ]
+  },
+  "mmbtn_skor_liste0.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Gray brushed metal plate, bold white-on-gray label.",
+   "label_siblings": [
+    "mmbtn_basla0.tga",
+    "mmbtn_ayarlar0.tga",
+    "mmbtn_cikis0.tga",
+    "mmbtn_geri0.tga",
+    "mmbtn_ileri0.tga",
+    "mmbtn_yeni_oyun0.tga",
+    "mmbtn_ekip0.tga"
+   ]
+  },
+  "mmbtn_skor_liste1.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Glossy red plate with fine dark hexagon pattern, bold white label.",
+   "label_siblings": [
+    "mmbtn_basla1.tga",
+    "mmbtn_ayarlar1.tga",
+    "mmbtn_cikis1.tga",
+    "mmbtn_geri1.tga",
+    "mmbtn_ileri1.tga",
+    "mmbtn_yeni_oyun1.tga",
+    "mmbtn_ekip1.tga"
+   ]
+  },
+  "mmbtn_skor_yazi.tga": {
+   "method": "gpt",
+   "prompt": "Tall dark teal semi-transparent list panel with a chrome title bar on top; title lettering stays exactly.",
+   "protect": [
+    [
+     0,
+     0,
+     330,
+     46
+    ]
+   ]
+  },
+  "mmbtn_sol_ok0.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled arrow button with four bold chevrons on a metal plate and side tabs."
+  },
+  "mmbtn_sol_ok1.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled arrow button with four bold chevrons on a metal plate and side tabs."
+  },
+  "mmbtn_sol_ok2.tga": {
+   "method": "gpt",
+   "prompt": "Small beveled arrow button with four bold chevrons on a metal plate and side tabs."
+  },
+  "mmbtn_sunucu0.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor0.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor0.tga",
+    "mmbtn_local0.tga",
+    "mmbtn_par_yazi.tga",
+    "mmbtn_ses_yazi.tga",
+    "mmbtn_emin_yazi.tga",
+    "mmbtn_yazi_beyaz.tga",
+    "mmbtn_yazi_deve.tga",
+    "mmbtn_yazi_gri.tga",
+    "mmbtn_yazi_kirmizi.tga",
+    "mmbtn_yazi_kul.tga",
+    "mmbtn_yazi_mavi.tga",
+    "mmbtn_yazi_sari.tga",
+    "mmbtn_yazi_siyah.tga",
+    "mmbtn_yazi_turuncu.tga",
+    "mmbtn_yazi_yesil.tga"
+   ]
+  },
+  "mmbtn_sunucu1.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor1.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor1.tga",
+    "mmbtn_local1.tga"
+   ]
+  },
+  "mmbtn_sunucu2.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor2.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor2.tga",
+    "mmbtn_local2.tga"
+   ]
+  },
+  "mmbtn_yazi_beyaz.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor0.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor0.tga",
+    "mmbtn_local0.tga",
+    "mmbtn_sunucu0.tga",
+    "mmbtn_par_yazi.tga",
+    "mmbtn_ses_yazi.tga",
+    "mmbtn_emin_yazi.tga",
+    "mmbtn_yazi_deve.tga",
+    "mmbtn_yazi_gri.tga",
+    "mmbtn_yazi_kirmizi.tga",
+    "mmbtn_yazi_kul.tga",
+    "mmbtn_yazi_mavi.tga",
+    "mmbtn_yazi_sari.tga",
+    "mmbtn_yazi_siyah.tga",
+    "mmbtn_yazi_turuncu.tga",
+    "mmbtn_yazi_yesil.tga"
+   ]
+  },
+  "mmbtn_yazi_deve.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor0.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor0.tga",
+    "mmbtn_local0.tga",
+    "mmbtn_sunucu0.tga",
+    "mmbtn_par_yazi.tga",
+    "mmbtn_ses_yazi.tga",
+    "mmbtn_emin_yazi.tga",
+    "mmbtn_yazi_beyaz.tga",
+    "mmbtn_yazi_gri.tga",
+    "mmbtn_yazi_kirmizi.tga",
+    "mmbtn_yazi_kul.tga",
+    "mmbtn_yazi_mavi.tga",
+    "mmbtn_yazi_sari.tga",
+    "mmbtn_yazi_siyah.tga",
+    "mmbtn_yazi_turuncu.tga",
+    "mmbtn_yazi_yesil.tga"
+   ]
+  },
+  "mmbtn_yazi_gri.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor0.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor0.tga",
+    "mmbtn_local0.tga",
+    "mmbtn_sunucu0.tga",
+    "mmbtn_par_yazi.tga",
+    "mmbtn_ses_yazi.tga",
+    "mmbtn_emin_yazi.tga",
+    "mmbtn_yazi_beyaz.tga",
+    "mmbtn_yazi_deve.tga",
+    "mmbtn_yazi_kirmizi.tga",
+    "mmbtn_yazi_kul.tga",
+    "mmbtn_yazi_mavi.tga",
+    "mmbtn_yazi_sari.tga",
+    "mmbtn_yazi_siyah.tga",
+    "mmbtn_yazi_turuncu.tga",
+    "mmbtn_yazi_yesil.tga"
+   ]
+  },
+  "mmbtn_yazi_kirmizi.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor0.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor0.tga",
+    "mmbtn_local0.tga",
+    "mmbtn_sunucu0.tga",
+    "mmbtn_par_yazi.tga",
+    "mmbtn_ses_yazi.tga",
+    "mmbtn_emin_yazi.tga",
+    "mmbtn_yazi_beyaz.tga",
+    "mmbtn_yazi_deve.tga",
+    "mmbtn_yazi_gri.tga",
+    "mmbtn_yazi_kul.tga",
+    "mmbtn_yazi_mavi.tga",
+    "mmbtn_yazi_sari.tga",
+    "mmbtn_yazi_siyah.tga",
+    "mmbtn_yazi_turuncu.tga",
+    "mmbtn_yazi_yesil.tga"
+   ]
+  },
+  "mmbtn_yazi_kul.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor0.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor0.tga",
+    "mmbtn_local0.tga",
+    "mmbtn_sunucu0.tga",
+    "mmbtn_par_yazi.tga",
+    "mmbtn_ses_yazi.tga",
+    "mmbtn_emin_yazi.tga",
+    "mmbtn_yazi_beyaz.tga",
+    "mmbtn_yazi_deve.tga",
+    "mmbtn_yazi_gri.tga",
+    "mmbtn_yazi_kirmizi.tga",
+    "mmbtn_yazi_mavi.tga",
+    "mmbtn_yazi_sari.tga",
+    "mmbtn_yazi_siyah.tga",
+    "mmbtn_yazi_turuncu.tga",
+    "mmbtn_yazi_yesil.tga"
+   ]
+  },
+  "mmbtn_yazi_mavi.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor0.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor0.tga",
+    "mmbtn_local0.tga",
+    "mmbtn_sunucu0.tga",
+    "mmbtn_par_yazi.tga",
+    "mmbtn_ses_yazi.tga",
+    "mmbtn_emin_yazi.tga",
+    "mmbtn_yazi_beyaz.tga",
+    "mmbtn_yazi_deve.tga",
+    "mmbtn_yazi_gri.tga",
+    "mmbtn_yazi_kirmizi.tga",
+    "mmbtn_yazi_kul.tga",
+    "mmbtn_yazi_sari.tga",
+    "mmbtn_yazi_siyah.tga",
+    "mmbtn_yazi_turuncu.tga",
+    "mmbtn_yazi_yesil.tga"
+   ]
+  },
+  "mmbtn_yazi_sari.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor0.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor0.tga",
+    "mmbtn_local0.tga",
+    "mmbtn_sunucu0.tga",
+    "mmbtn_par_yazi.tga",
+    "mmbtn_ses_yazi.tga",
+    "mmbtn_emin_yazi.tga",
+    "mmbtn_yazi_beyaz.tga",
+    "mmbtn_yazi_deve.tga",
+    "mmbtn_yazi_gri.tga",
+    "mmbtn_yazi_kirmizi.tga",
+    "mmbtn_yazi_kul.tga",
+    "mmbtn_yazi_mavi.tga",
+    "mmbtn_yazi_siyah.tga",
+    "mmbtn_yazi_turuncu.tga",
+    "mmbtn_yazi_yesil.tga"
+   ]
+  },
+  "mmbtn_yazi_siyah.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor0.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor0.tga",
+    "mmbtn_local0.tga",
+    "mmbtn_sunucu0.tga",
+    "mmbtn_par_yazi.tga",
+    "mmbtn_ses_yazi.tga",
+    "mmbtn_emin_yazi.tga",
+    "mmbtn_yazi_beyaz.tga",
+    "mmbtn_yazi_deve.tga",
+    "mmbtn_yazi_gri.tga",
+    "mmbtn_yazi_kirmizi.tga",
+    "mmbtn_yazi_kul.tga",
+    "mmbtn_yazi_mavi.tga",
+    "mmbtn_yazi_sari.tga",
+    "mmbtn_yazi_turuncu.tga",
+    "mmbtn_yazi_yesil.tga"
+   ]
+  },
+  "mmbtn_yazi_turuncu.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor0.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor0.tga",
+    "mmbtn_local0.tga",
+    "mmbtn_sunucu0.tga",
+    "mmbtn_par_yazi.tga",
+    "mmbtn_ses_yazi.tga",
+    "mmbtn_emin_yazi.tga",
+    "mmbtn_yazi_beyaz.tga",
+    "mmbtn_yazi_deve.tga",
+    "mmbtn_yazi_gri.tga",
+    "mmbtn_yazi_kirmizi.tga",
+    "mmbtn_yazi_kul.tga",
+    "mmbtn_yazi_mavi.tga",
+    "mmbtn_yazi_sari.tga",
+    "mmbtn_yazi_siyah.tga",
+    "mmbtn_yazi_yesil.tga"
+   ]
+  },
+  "mmbtn_yazi_yesil.tga": {
+   "method": "gpt",
+   "gpt_from": "mmbtn_istemiyor0.tga",
+   "label_siblings": [
+    "mmbtn_istemiyor0.tga",
+    "mmbtn_local0.tga",
+    "mmbtn_sunucu0.tga",
+    "mmbtn_par_yazi.tga",
+    "mmbtn_ses_yazi.tga",
+    "mmbtn_emin_yazi.tga",
+    "mmbtn_yazi_beyaz.tga",
+    "mmbtn_yazi_deve.tga",
+    "mmbtn_yazi_gri.tga",
+    "mmbtn_yazi_kirmizi.tga",
+    "mmbtn_yazi_kul.tga",
+    "mmbtn_yazi_mavi.tga",
+    "mmbtn_yazi_sari.tga",
+    "mmbtn_yazi_siyah.tga",
+    "mmbtn_yazi_turuncu.tga"
+   ]
+  },
+  "mmbtn_yeni_oyun0.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Gray brushed metal plate, bold white-on-gray label.",
+   "label_siblings": [
+    "mmbtn_basla0.tga",
+    "mmbtn_ayarlar0.tga",
+    "mmbtn_cikis0.tga",
+    "mmbtn_geri0.tga",
+    "mmbtn_ileri0.tga",
+    "mmbtn_ekip0.tga",
+    "mmbtn_skor_liste0.tga"
+   ]
+  },
+  "mmbtn_yeni_oyun1.tga": {
+   "method": "gpt",
+   "prompt": "Horizontal UI button: beveled plate with a fine hexagonal honeycomb or brushed metal texture and a narrow light top bevel and dark bottom bevel; the baked label lettering stays exactly as is. Glossy red plate with fine dark hexagon pattern, bold white label.",
+   "label_siblings": [
+    "mmbtn_basla1.tga",
+    "mmbtn_ayarlar1.tga",
+    "mmbtn_cikis1.tga",
+    "mmbtn_geri1.tga",
+    "mmbtn_ileri1.tga",
+    "mmbtn_ekip1.tga",
+    "mmbtn_skor_liste1.tga"
+   ]
+  },
+  "mmbtn_yesno_orta.tga": {
+   "method": "gpt",
+   "prompt": "Small dark metal connector piece with ribbed edges between two buttons."
+  },
+  "time_beyazfont_0.tga": {
+   "method": "keep",
+   "class": "glyph"
+  },
+  "time_beyazfont_1.tga": {
+   "method": "keep",
+   "class": "glyph"
+  },
+  "time_beyazfont_2.tga": {
+   "method": "keep",
+   "class": "glyph"
+  },
+  "time_beyazfont_3.tga": {
+   "method": "keep",
+   "class": "glyph"
+  },
+  "time_panel_sag.tga": {
+   "method": "gpt",
+   "prompt": "Three stacked semi-transparent dark gray slanted HUD panels with thin light edges."
+  },
+  "time_panel_sol.tga": {
+   "method": "gpt",
+   "prompt": "Two stacked semi-transparent orange-red slanted HUD panels with thin light edges."
+  }
+ }
+}

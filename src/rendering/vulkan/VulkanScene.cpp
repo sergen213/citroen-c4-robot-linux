@@ -27,6 +27,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -71,6 +72,11 @@ struct VulkanScene::Impl {
         bool shadow{},blend{},depth_test{},depth_write{}; BlendFactor source{},destination{};
         unsigned cull_mode{1};
         bool sky{};
+        // False only for passes whose push config never selects an alpha cutoff: the fragment
+        // shader then has no reachable discard, so the GPU can depth-test before shading.
+        bool alpha_test{true};
+        // False only when modern_lighting() is false (see raster.frag modernLighting).
+        bool modern{true};
         auto operator<=>(const PipelineKey&) const = default;
     };
     SDL_Window* window{};
@@ -79,7 +85,11 @@ struct VulkanScene::Impl {
     const RenderScene* scene{};
     VulkanBackendDiagnostics diag;
     std::string texture_fallback_reason,filtering_precision_reason;
-    std::atomic<std::uint64_t> validation_errors{};
+    std::atomic<std::uint64_t> validation_errors{},validation_warnings{};
+    // Per message-id aggregation; first_frame is the presented-frame count when first seen.
+    struct ValidationRecord { bool error{}; std::uint64_t count{}, first_frame{}; std::string first_message; };
+    std::mutex validation_mutex;
+    std::map<std::string,ValidationRecord,std::less<>> validation_records;
     VkInstance instance{}; VkDebugUtilsMessengerEXT messenger{}; VkSurfaceKHR surface{};
     VkPhysicalDevice physical{}; VkDevice device{}; VkQueue graphics{},present{};
     std::uint32_t graphics_family{},present_family{};
@@ -114,6 +124,9 @@ struct VulkanScene::Impl {
     std::map<PipelineKey,VkPipeline> pipelines;
     Buffer globals_buffer,sky_globals_buffer,material_buffer,quality_buffer,lighting_buffer,neutral_shadow_buffer,capture_buffer,zero_attribute;
     VkDeviceSize material_stride{},lighting_stride{}; VulkanGlobals globals{};
+    // Byte copy of everything written to lighting_buffer.mapped: comparing against the
+    // mapped pointer reads back host-visible (often write-combined VRAM) memory every frame.
+    std::vector<std::byte> lighting_written;
     SourceLightingState lighting{};
     std::unique_ptr<VulkanRasterTarget> target;
     std::unique_ptr<QualityPasses> quality_passes;
@@ -143,8 +156,20 @@ struct VulkanScene::Impl {
     ~Impl() { cleanup(); }
     static VKAPI_ATTR VkBool32 VKAPI_CALL validation(VkDebugUtilsMessageSeverityFlagBitsEXT severity,VkDebugUtilsMessageTypeFlagsEXT,const VkDebugUtilsMessengerCallbackDataEXT* data,void* user) {
         auto& self=*static_cast<Impl*>(user);
-        if(severity&VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) ++self.validation_errors;
-        SDL_Log("Vulkan validation: %s", data->pMessage); return VK_FALSE;
+        const bool error=severity&VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+        ++(error?self.validation_errors:self.validation_warnings);
+        const std::string_view id=data->pMessageIdName?data->pMessageIdName:"(unnamed)";
+        const std::string_view message=data->pMessage?data->pMessage:"";
+        std::uint64_t count{};
+        {
+            std::lock_guard lock(self.validation_mutex);
+            auto found=self.validation_records.find(id);
+            if(found==self.validation_records.end())found=self.validation_records.emplace(std::string(id),ValidationRecord{error,0,self.diag.frames,std::string(message.substr(0,1024))}).first;
+            found->second.error|=error;count=++found->second.count;
+        }
+        // The layer message limit is disabled for exact counts; log only the first occurrences per id.
+        if(count<=3)SDL_Log("Vulkan validation [frame %llu]: %.*s",static_cast<unsigned long long>(self.diag.frames),int(message.size()),message.data());
+        return VK_FALSE;
     }
     void destroy(Buffer& b) noexcept { if(!device)return; if(b.mapped)vkUnmapMemory(device,b.memory); if(b.handle)vkDestroyBuffer(device,b.handle,nullptr); if(b.memory)vkFreeMemory(device,b.memory,nullptr); b={}; }
     void destroy(Image& image) noexcept { if(!device)return; if(image.flat_view&&image.flat_view!=image.view)vkDestroyImageView(device,image.flat_view,nullptr);if(image.view)vkDestroyImageView(device,image.view,nullptr); if(image.handle)vkDestroyImage(device,image.handle,nullptr); if(image.memory)vkFreeMemory(device,image.memory,nullptr); image={}; }
@@ -302,6 +327,11 @@ struct VulkanScene::Impl {
         }
     }
     void ensure_composite();
+    // Mirrors the push config[1] cutoff selection (color key 2, GreaterEqual 1, none 0).
+    static bool raster_alpha_test(const RasterState& raster) noexcept {return raster.color_key||raster.alpha_comparison==AlphaComparison::GreaterEqual;}
+    // PBR, shadow cascades and RT are the only sources of nonzero quality.effects.z,
+    // quality.sampling.w and frame.renderOptions.z; frame fallbacks only lower them.
+    bool modern_lighting() const noexcept {return resolved.pbr||resolved.shadow_cascades!=0||rays!=nullptr;}
     static RasterState effective_raster(const Instance& entity,const MaterialPass& pass) noexcept {
         auto raster=pass.raster;
         if(entity.original_alpha)raster=apply_original_model_alpha(raster,*entity.original_alpha);
@@ -369,11 +399,17 @@ void VulkanScene::Impl::initialize(SDL_Window* win,bool synchronize,std::uint32_
     if(const char* enabled=SDL_getenv("C4_VULKAN_VALIDATION"); enabled&&std::string_view(enabled)!="0") {
         std::uint32_t count=0; check(vkEnumerateInstanceLayerProperties(&count,nullptr),"enumerate validation layers"); std::vector<VkLayerProperties> available(count); check(vkEnumerateInstanceLayerProperties(&count,available.data()),"read validation layers");
         if(std::none_of(available.begin(),available.end(),[](const auto& layer){return std::strcmp(layer.layerName,"VK_LAYER_KHRONOS_validation")==0;}))throw std::runtime_error("C4_VULKAN_VALIDATION requested but VK_LAYER_KHRONOS_validation unavailable");
-        layers.push_back("VK_LAYER_KHRONOS_validation"); extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME); diag.validation_enabled=true;
+        layers.push_back("VK_LAYER_KHRONOS_validation"); extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME); diag.validation_requested=diag.validation_enabled=true;
+        check(vkEnumerateInstanceExtensionProperties("VK_LAYER_KHRONOS_validation",&count,nullptr),"enumerate validation layer extensions"); std::vector<VkExtensionProperties> layer_extensions(count); check(vkEnumerateInstanceExtensionProperties("VK_LAYER_KHRONOS_validation",&count,layer_extensions.data()),"read validation layer extensions");
+        diag.validation_counts_exact=std::any_of(layer_extensions.begin(),layer_extensions.end(),[](const auto& extension){return std::strcmp(extension.extensionName,VK_EXT_LAYER_SETTINGS_EXTENSION_NAME)==0;});
+        if(diag.validation_counts_exact)extensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
     }
+    const VkBool32 message_limit=VK_FALSE;
+    const VkLayerSettingEXT unlimited_messages{"VK_LAYER_KHRONOS_validation","enable_message_limit",VK_LAYER_SETTING_TYPE_BOOL32_EXT,1,&message_limit};
+    VkLayerSettingsCreateInfoEXT layer_settings{VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT}; layer_settings.settingCount=1; layer_settings.pSettings=&unlimited_messages;
     VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO}; application.pApplicationName="Citroen C4 Robot Native"; application.apiVersion=VK_API_VERSION_1_3;
-    VkDebugUtilsMessengerCreateInfoEXT debug{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT}; debug.messageSeverity=VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT; debug.messageType=VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT; debug.pfnUserCallback=validation; debug.pUserData=this;
-    VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; info.pApplicationInfo=&application; info.enabledExtensionCount=std::uint32_t(extensions.size()); info.ppEnabledExtensionNames=extensions.data(); info.enabledLayerCount=std::uint32_t(layers.size()); info.ppEnabledLayerNames=layers.data(); if(diag.validation_enabled)info.pNext=&debug;
+    VkDebugUtilsMessengerCreateInfoEXT debug{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT}; debug.messageSeverity=VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT; debug.messageType=VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT; debug.pfnUserCallback=validation; debug.pUserData=this; layer_settings.pNext=&debug;
+    VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; info.pApplicationInfo=&application; info.enabledExtensionCount=std::uint32_t(extensions.size()); info.ppEnabledExtensionNames=extensions.data(); info.enabledLayerCount=std::uint32_t(layers.size()); info.ppEnabledLayerNames=layers.data(); if(diag.validation_counts_exact)info.pNext=&layer_settings; else if(diag.validation_enabled)info.pNext=&debug;
     const auto instance_result=vkCreateInstance(&info,nullptr,&instance);
     if(diag.validation_enabled)check(instance_result,"create Vulkan instance");
     else check_availability(instance_result,"create Vulkan instance");
@@ -617,6 +653,7 @@ void VulkanScene::Impl::ensure_materials(std::size_t count) {
     material_buffer=buffer(material_stride*(count+1),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     lighting_buffer=buffer(lighting_stride*(count+1),VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     std::memset(lighting_buffer.mapped,0,std::size_t(lighting_buffer.size));
+    lighting_written.assign(std::size_t(lighting_buffer.size),std::byte{});
     VulkanMaterial neutral_material{};neutral_material.diffuse={1,1,1,1};neutral_material.config[2]=1;
     std::memcpy(material_buffer.mapped,&neutral_material,sizeof(neutral_material));
     material_bindings.assign(count,{});
@@ -648,8 +685,8 @@ VkPipeline VulkanScene::Impl::pipeline(const PipelineKey& key) {
     VkShaderModule vertex{},fragment{};VkPipeline result{};
     try {
         vertex=shader("raster.vert.spv");fragment=shader("raster.frag.spv");
-        const std::array<VkBool32,2> specialization{key.shadow,key.sky};
-        const std::array<VkSpecializationMapEntry,2> entries{{{4,0,sizeof(VkBool32)},{6,sizeof(VkBool32),sizeof(VkBool32)}}};
+        const std::array<VkBool32,4> specialization{key.shadow,key.sky,key.alpha_test,key.modern};
+        const std::array<VkSpecializationMapEntry,4> entries{{{4,0,sizeof(VkBool32)},{6,sizeof(VkBool32),sizeof(VkBool32)},{7,2*sizeof(VkBool32),sizeof(VkBool32)},{8,3*sizeof(VkBool32),sizeof(VkBool32)}}};
         VkSpecializationInfo constants{std::uint32_t(entries.size()),entries.data(),sizeof(specialization),specialization.data()};
         std::array<VkPipelineShaderStageCreateInfo,2> stages{};stages[0].sType=stages[1].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;stages[0].module=vertex;stages[1].module=fragment;stages[0].pName=stages[1].pName="main";stages[0].pSpecializationInfo=stages[1].pSpecializationInfo=&constants;
         const std::array<VkVertexInputBindingDescription,4> bindings{{{0,sizeof(assets::Vertex),VK_VERTEX_INPUT_RATE_VERTEX},{1,8,VK_VERTEX_INPUT_RATE_VERTEX},{2,16,VK_VERTEX_INPUT_RATE_VERTEX},{3,0,VK_VERTEX_INPUT_RATE_VERTEX}}};
@@ -764,7 +801,7 @@ void VulkanScene::Impl::create_swapchain() {
     if(scene)for(const auto& entity:scene->instances){
         for(const bool effects_enabled:{false,true}){
             const auto draw=original_material_draw_state(entity.material_state,effects_enabled);
-            for(const auto& pass:draw.passes){const auto raster=effective_raster(entity,pass);pipeline({false,raster.blend,raster.depth_test,raster.depth_write,raster.source_blend,raster.destination_blend,entity.source_cull_mode});if(supplemental_shadows_allowed()&&effective.shadow_cascades&&this->capabilities.max_shadow_cascades)pipeline({true,false,true,true,raster.source_blend,raster.destination_blend,entity.source_cull_mode});}
+            for(const auto& pass:draw.passes){const auto raster=effective_raster(entity,pass);const bool alpha_test=raster_alpha_test(raster);pipeline({false,raster.blend,raster.depth_test,raster.depth_write,raster.source_blend,raster.destination_blend,entity.source_cull_mode,false,alpha_test,modern_lighting()});if(supplemental_shadows_allowed()&&effective.shadow_cascades&&this->capabilities.max_shadow_cascades)pipeline({true,false,true,true,raster.source_blend,raster.destination_blend,entity.source_cull_mode,false,alpha_test,modern_lighting()});}
         }
     }
     if(scene&&scene->sky)for(const auto& face:scene->sky->faces){
@@ -907,7 +944,7 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
     const auto result=vkQueuePresentKHR(present,&presentation);
     if(result==VK_ERROR_OUT_OF_DATE_KHR){recreate=true;return false;}
     if(result==VK_SUBOPTIMAL_KHR)recreate=true;else check(result,"present frame");
-    ++diag.frames;diag.validation_errors=validation_errors.load();
+    ++diag.frames;diag.validation_errors=validation_errors.load();diag.validation_warnings=validation_warnings.load();
     if(!capture.empty()){check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX),"wait capture");completed();save_capture(capture);}
     return true;
 }
@@ -1106,8 +1143,11 @@ void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
         if(!complete)diag.source_material_fallback_reason="Original material requires unproven source lighting, constants, textures or vertex channels";
         auto* mapped=static_cast<std::byte*>(material_buffer.mapped)+material_stride*(i+1);
         if(!binding.initialized||std::memcmp(&binding.value,&material,sizeof(material))!=0)std::memcpy(mapped,&material,sizeof(material));
-        auto* light_mapped=static_cast<std::byte*>(lighting_buffer.mapped)+lighting_stride*(i+1);
-        if(std::memcmp(light_mapped,&source_light,sizeof(source_light))!=0)std::memcpy(light_mapped,&source_light,sizeof(source_light));
+        auto* light_written=lighting_written.data()+lighting_stride*(i+1);
+        if(std::memcmp(light_written,&source_light,sizeof(source_light))!=0){
+            std::memcpy(light_written,&source_light,sizeof(source_light));
+            std::memcpy(static_cast<std::byte*>(lighting_buffer.mapped)+lighting_stride*(i+1),&source_light,sizeof(source_light));
+        }
         const auto frame_buffer=sky?sky_globals_buffer.handle:globals_buffer.handle;
         const std::array<VkDescriptorBufferInfo,6> buffers{{{frame_buffer,0,sizeof(VulkanGlobals)},{material_buffer.handle,material_stride*(i+1),sizeof(VulkanMaterial)},{quality_buffer.handle,0,sizeof(quality::QualityUniforms)},shadow_buffer_info(),{globals_buffer.handle,0,128},{lighting_buffer.handle,lighting_stride*(i+1),sizeof(SourceLightingUniforms)}}};
         const std::string_view material_name=sky?std::string_view{}:std::string_view(entity->material);
@@ -1175,7 +1215,7 @@ void VulkanScene::Impl::record_geometry(VkCommandBuffer cmd,bool shadow,unsigned
         const auto draw=original_material_draw_state(source,active_frame->source_effects_enabled);
         for(unsigned p=0;p<draw.passes.size();++p){
             const auto& pass=draw.passes[p];const auto& raster=material.raster[p];
-            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline({shadow,shadow?false:raster.blend,shadow?true:raster.depth_test,shadow?true:raster.depth_write,raster.source_blend,raster.destination_blend,entity.source_cull_mode}));
+            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline({shadow,shadow?false:raster.blend,shadow?true:raster.depth_test,shadow?true:raster.depth_write,raster.source_blend,raster.destination_blend,entity.source_cull_mode,false,raster_alpha_test(raster),modern_lighting()}));
             VulkanDraw push{};push.model=entity.model_to_world;push.diffuse=entity.diffuse;push.config[0]=p;push.config[3]=cascade;
             push.config[1]=raster.color_key?2u:raster.alpha_comparison==AlphaComparison::GreaterEqual?1u:0u;
             push.params={pass.uv_scale[0],pass.uv_scale[1],raster.blend?source.entity_alpha:1,raster.alpha_reference};
@@ -1367,7 +1407,7 @@ void VulkanScene::configure_graphics(const quality::GraphicSettings& settings){
 const quality::GraphicsCapabilities& VulkanScene::graphics_capabilities() const noexcept{return impl_->capabilities;}
 const quality::ResolvedGraphics& VulkanScene::resolved_quality() const noexcept{return impl_->reported_resolved;}
 std::uint32_t VulkanScene::ray_tracing_capabilities() const noexcept{return impl_->diag.rt_supported_effects;}
-const VulkanBackendDiagnostics& VulkanScene::diagnostics() const noexcept{impl_->diag.validation_errors=impl_->validation_errors.load();return impl_->diag;}
+const VulkanBackendDiagnostics& VulkanScene::diagnostics() const noexcept{impl_->diag.validation_errors=impl_->validation_errors.load();impl_->diag.validation_warnings=impl_->validation_warnings.load();return impl_->diag;}
 std::uint64_t VulkanScene::draw_calls() const noexcept{return impl_->diag.draw_calls;}
 std::string VulkanScene::diagnostics_json() const {
     VulkanDispatchScope scope(impl_->dispatch);
@@ -1404,7 +1444,20 @@ std::string VulkanScene::diagnostics_json() const {
        <<",\"msaa_resolves\":"<<d.msaa_resolves<<",\"color_attachment_format\":"<<d.color_attachment_format
        <<",\"generated_mip_images\":"<<d.generated_mip_images<<",\"generated_mip_levels\":"<<d.generated_mip_levels
        <<",\"depth_resolve_mode\":"<<d.depth_resolve_mode<<",\"frames\":"<<d.frames
-       <<",\"validation_enabled\":"<<(d.validation_enabled?"true":"false")<<",\"validation_errors\":"<<d.validation_errors
+       <<",\"validation_requested\":"<<(d.validation_requested?"true":"false")<<",\"validation_enabled\":"<<(d.validation_enabled?"true":"false");
+    // Without an active messenger nothing was observed: report null, never a clean zero.
+    if(d.validation_enabled){
+        out<<",\"validation_errors\":"<<d.validation_errors<<",\"validation_warnings\":"<<d.validation_warnings
+           <<",\"validation_counts_exact\":"<<(d.validation_counts_exact?"true":"false")<<",\"validation_messages\":[";
+        std::lock_guard lock(impl_->validation_mutex);bool first=true;
+        for(const auto& [id,record]:impl_->validation_records){
+            // string_view: a std::string argument would pick std::quoted via ADL, which leaves control characters raw.
+            out<<(first?"":",")<<"{\"id\":"<<quoted(std::string_view(id))<<",\"severity\":"<<quoted(record.error?"error":"warning")<<",\"count\":"<<record.count
+               <<",\"first_frame\":"<<record.first_frame<<",\"first_message\":"<<quoted(std::string_view(record.first_message))<<'}';first=false;
+        }
+        out<<']';
+    }else out<<",\"validation_errors\":null,\"validation_warnings\":null,\"validation_counts_exact\":false,\"validation_messages\":null";
+    out
        <<",\"gpu_timing_available\":"<<(d.gpu_timing_available?"true":"false")<<",\"gpu_frame_ns\":"<<d.gpu_frame_ns
        <<",\"gpu_total_ns\":"<<d.gpu_total_ns<<",\"gpu_timed_frames\":"<<d.gpu_timed_frames
        <<",\"gpu_median_ns\":"<<d.gpu_median_ns<<",\"gpu_p95_ns\":"<<d.gpu_p95_ns<<",\"gpu_distribution_samples\":"<<d.gpu_distribution_samples

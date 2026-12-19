@@ -328,7 +328,15 @@ struct RaceCamera::Impl {
             s.hud_visible=false;s.hud_speed_visible=false;s.black_visible=true;s.black_alpha=Var{};
             recording.name=s.oyuncu_ismi;
             const bool best=!local||recording.record_ticks<local->record_ticks;
-            if(recording.records.size()>ghost_import_capacity||capacity_exceeded||best) {
+            if(!c.persist_ghosts) {
+                if(recording.records.size()>ghost_import_capacity||capacity_exceeded) {
+                    s.record_error="Record not saved: ghost saving is disabled for this run";
+                } else if(best) {
+                    local=recording;
+                    s.local_ghost_available=true;s.local_ghost_ticks=local->record_ticks;
+                    s.local_ghost_name=local->name;s.record_error.clear();
+                }
+            } else if(recording.records.size()>ghost_import_capacity||capacity_exceeded||best) {
                 try {
                     if(recording.records.size()>ghost_import_capacity||capacity_exceeded) {
                         save_ghost_archive(recording);

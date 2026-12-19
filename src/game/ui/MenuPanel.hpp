@@ -52,6 +52,8 @@ public:
     bool take_menu_return_view_flags() noexcept;
     bool take_results_hud_restore() noexcept;
     void set_selected_ghost(int preference);
+    // Native settings panel: same master_vol the original volume arrows edit, saved to mat.rc4.
+    void set_volume(int volume);
 private:
     enum class Transition { startup_wait, fade, shutter_wait, shutter, entrance_wait,
                             outgoing_nudge, outgoing, gap, incoming, bounce1,

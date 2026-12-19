@@ -10,6 +10,10 @@ endif()
 add_executable(c4-physics-query QueryDiagnostic.cpp)
 target_link_libraries(c4-physics-query PRIVATE native_physics c4_warnings)
 
+# Istanbul course collision/progression audit (tools/world_audit); native_game is defined in src/game.
+add_executable(c4-world-audit ${PROJECT_SOURCE_DIR}/tools/world_audit/WorldAudit.cpp)
+target_link_libraries(c4-world-audit PRIVATE native_game native_physics c4_warnings)
+
 if(BUILD_TESTING)
     add_executable(c4-physics-behavior PhysicsBehaviorTest.cpp)
     target_link_libraries(c4-physics-behavior PRIVATE native_physics c4_warnings)

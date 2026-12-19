@@ -1,0 +1,94 @@
+{
+ "description": "Steering test from race GO: build speed, coasting slalom (heading rate vs steering ramp and speed), powered slalom, then a short handbrake (Space) steer.",
+ "actions": [
+  {
+   "at": 1.0,
+   "keys": [
+    "Up"
+   ],
+   "hold": 2.0,
+   "label": "accelerate"
+  },
+  {
+   "at": 3.0,
+   "keys": [
+    "Left"
+   ],
+   "hold": 0.35,
+   "label": "coast left 1"
+  },
+  {
+   "at": 3.35,
+   "keys": [
+    "Right"
+   ],
+   "hold": 0.7,
+   "label": "coast right 1"
+  },
+  {
+   "at": 4.05,
+   "keys": [
+    "Left"
+   ],
+   "hold": 0.7,
+   "label": "coast left 2"
+  },
+  {
+   "at": 4.75,
+   "keys": [
+    "Right"
+   ],
+   "hold": 0.35,
+   "label": "coast right 2"
+  },
+  {
+   "at": 6.0,
+   "keys": [
+    "Up"
+   ],
+   "hold": 3.0,
+   "label": "powered slalom gas"
+  },
+  {
+   "at": 6.6,
+   "keys": [
+    "Left"
+   ],
+   "hold": 0.4,
+   "label": "powered left"
+  },
+  {
+   "at": 7.0,
+   "keys": [
+    "Right"
+   ],
+   "hold": 0.7,
+   "label": "powered right"
+  },
+  {
+   "at": 7.7,
+   "keys": [
+    "Left"
+   ],
+   "hold": 0.4,
+   "label": "powered left 2"
+  },
+  {
+   "at": 9.3,
+   "keys": [
+    "space"
+   ],
+   "hold": 1.2,
+   "label": "handbrake"
+  },
+  {
+   "at": 9.3,
+   "keys": [
+    "Right"
+   ],
+   "hold": 0.4,
+   "label": "handbrake steer right"
+  }
+ ],
+ "end": 13.0
+}

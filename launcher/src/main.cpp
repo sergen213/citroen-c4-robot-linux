@@ -1,6 +1,15 @@
 #include <QApplication>
 #include "integration.hpp"
 #include "quality_controls.hpp"
+#include "launch_support.hpp"
+#include <QDesktopServices>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QGuiApplication>
+#include <QLocale>
+#include <QScreen>
+#include <QTextCursor>
+#include <QUrl>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -134,8 +143,10 @@ QJsonObject defaults() {
             {"vsync", true}, {"frame_limit", 60}, {"language", "en"}, {"repository", ""},
             {"trusted_key", ""}, {"install_root", data + "/native"}, {"channel", "stable"},
             {"startup_check", false}, {"background_check", false}, {"notify_updates", true},
-            {"background_downloads", false}, {"auto_install", false}, {"shortcut", false}, {"history", QJsonArray{}}};
+            {"background_downloads", false}, {"auto_install", false}, {"shortcut", false}, {"history", QJsonArray{}},
+            {"extra_arguments", ""}};
 }
+constexpr qint64 MaxValidationReport = 64LL * 1024 * 1024;
 }
 
 class Launcher final : public QMainWindow {
@@ -159,8 +170,17 @@ class Launcher final : public QMainWindow {
     QLabel *assetStatus_{}, *versionStatus_{}, *artwork_{};
     QPlainTextEdit *log_{}, *hardware_{}, *notes_{}, *history_{};
     QProgressBar *progress_{};
-    QProcess importProcess_, updateProcess_, nativeProcess_, restartProcess_, graphicsProcess_;
-    QFutureWatcher<QString> validation_;
+    QProcess importProcess_, updateProcess_, nativeProcess_, restartProcess_, graphicsProcess_, assetValidationProcess_;
+    QFutureWatcher<QString> validation_, assetHashCheck_;
+    QFutureWatcher<QStringList> detection_;
+    QByteArray assetValidationOutput_, assetValidationError_;
+    QString assetValidationDir_, assetHashResult_;
+    bool assetValidationManaged_ = false, assetValidationOverflow_ = false;
+    QLineEdit *extraArguments_{};
+    QComboBox *resolution_{}, *logFiles_{};
+    QPlainTextEdit *validationReport_{}, *logView_{};
+    QLabel *setupGuide_{}, *detectStatus_{}, *logDirectory_{};
+    QPushButton *validate_{}, *detect_{};
     QTimer backgroundTimer_, graphicsTimeout_;
     std::unique_ptr<QualityControls> qualityControls_;
     QLineEdit *installer_{}, *originalDirectory_{}, *managedRoot_{}, *game_{}, *updater_{}, *repository_{}, *key_{}, *updateRoot_{}, *offlineRelease_{};
@@ -172,7 +192,11 @@ class Launcher final : public QMainWindow {
     QString t(const char *english, const char *turkish) const {
         return QString::fromUtf8(turkish_ ? turkish : english);
     }
-    void append(const QString &text) { log_->appendPlainText(text.trimmed()); }
+    void append(const QString &text) {
+        const QString trimmed = text.trimmed();
+        log_->appendPlainText(trimmed);
+        appendLauncherLog(trimmed);
+    }
     void failure(const QString &text, bool silent = false) {
         append(text);
         setProperty("operationError", text);
@@ -274,6 +298,14 @@ class Launcher final : public QMainWindow {
         next["startup_check"] = startup_->isChecked(); next["background_check"] = background_->isChecked();
         next["background_downloads"] = downloads_->isChecked();
         next["notify_updates"] = notify_->isChecked(); next["auto_install"] = automatic_->isChecked();
+        next["extra_arguments"] = extraArguments_->text().trimmed();
+        QString argumentError;
+        splitLaunchArguments(next["extra_arguments"].toString(), argumentError);
+        if (!argumentError.isEmpty()) {
+            if (report) failure(t("Extra launch arguments may not contain --game-dir: the launcher always passes the validated active asset directory.",
+                                  "Ek başlatma bağımsız değişkenleri --game-dir içeremez: başlatıcı her zaman doğrulanmış etkin varlık dizinini verir."));
+            return false;
+        }
         const auto graphics = qualityControls_->save();
         for (auto it = graphics.begin(); it != graphics.end(); ++it) next[it.key()] = it.value();
         if (!QDir::isAbsolutePath(next["managed_root"].toString()) ||
@@ -296,7 +328,7 @@ class Launcher final : public QMainWindow {
         busy_ = busy;
         setProperty("busy", busy);
         setProperty("backgroundDownload", backgroundDownload_);
-        for (auto *control : {import_, repair_, check_, downloadUpdate_, installUpdate_, rollback_, restart_, save_, probeGraphics_}) control->setEnabled(!busy);
+        for (auto *control : {import_, repair_, check_, downloadUpdate_, installUpdate_, rollback_, restart_, save_, probeGraphics_, validate_, detect_}) control->setEnabled(!busy);
         launch_->setEnabled(!busy || (backgroundDownload_ && !property("nativeRunning").toBool()));
         tabs_->setEnabled(!busy || backgroundDownload_);
         // Keep sections navigable, but freeze inputs used by the in-flight updater and Home Play.
@@ -314,6 +346,7 @@ class Launcher final : public QMainWindow {
         const QString assets = config_.value("assets").toString();
         assetStatus_->setText(assets.isEmpty() ? t("No validated assets activated.", "Doğrulanmış varlık etkin değil.")
             : t("Active asset directory: ", "Etkin varlık dizini: ") + assets);
+        setupGuide_->setVisible(assets.isEmpty());
         const QString root = config_.value("install_root").toString();
         const QString current = QFileInfo(root + "/current").canonicalFilePath();
         versionStatus_->setText(t("Active native version: ", "Etkin yerel sürüm: ") +
@@ -519,6 +552,8 @@ class Launcher final : public QMainWindow {
         QStringList actual = arguments;
         actual.append(qualityControls_->arguments());
         actual << (fullscreen_->isChecked() ? "--fullscreen" : "--windowed");
+        QString argumentError;
+        actual.append(splitLaunchArguments(config_.value("extra_arguments").toString(), argumentError));
         const QString integrationRoot = property("integrationRoot").toString();
         if (!integrationRoot.isEmpty()) {
             bool capValid = false;
@@ -548,14 +583,176 @@ class Launcher final : public QMainWindow {
                 process.setProgram(executable); process.setArguments(actual);
                 process.setProcessEnvironment(nativeEnvironment(executable));
                 process.setWorkingDirectory(QFileInfo(executable).absolutePath());
+                // Detached children outlive the launcher; their stdout/stderr go to a rotated per-launch file.
+                QString logError;
+                const QString logPath = newGameLogPath(logError);
+                if (!logPath.isEmpty()) {
+                    QFile header(logPath);
+                    if (header.open(QIODevice::WriteOnly | QIODevice::Append))
+                        header.write(("# " + QDateTime::currentDateTimeUtc().toString(Qt::ISODate) + "  " + executable + " "
+                                      + actual.join(' ') + "\n").toUtf8());
+                    header.close();
+                    process.setStandardOutputFile(logPath, QIODevice::Append);
+                    process.setStandardErrorFile(logPath, QIODevice::Append);
+                } else append(logError + t(" — game output is not captured.", " — oyun çıktısı kaydedilmiyor."));
+                setProperty("nativeLogPath", logPath);
                 qint64 pid = 0;
                 const bool started = process.startDetached(&pid);
                 setProperty("nativeRunning", false);
                 setBusy(false);
                 if (!started) failure(process.errorString());
-                else append(t("Native game process started, PID ", "Yerel oyun süreci başlatıldı, PID ") + QString::number(pid));
+                else {
+                    append(t("Native game process started, PID ", "Yerel oyun süreci başlatıldı, PID ") + QString::number(pid));
+                    if (!logPath.isEmpty()) append(t("Game output log: ", "Oyun çıktı günlüğü: ") + logPath);
+                }
             }
         });
+    }
+    QString number(qint64 value) const { return value < 0 ? t("n/a", "yok") : QString::number(value); }
+    void validateAssetsAction() {
+        if (busy_ || !saveSettings()) return;
+        const QString executable = nativeGame();
+        if (!isNativeElf(executable)) {
+            failure(t("Select an executable native game ELF before validating assets.",
+                      "Varlıkları doğrulamadan önce çalıştırılabilir yerel oyun ELF seçin.")); return;
+        }
+        QString directory = config_.value("assets").toString();
+        assetValidationManaged_ = !directory.isEmpty();
+        if (!assetValidationManaged_) directory = originalDirectory_->text().trimmed();
+        if (directory.isEmpty() || !QFileInfo(directory).isDir()) {
+            failure(t("Import assets, or select an original installation directory on this page, before validating.",
+                      "Doğrulamadan önce varlıkları aktarın veya bu sayfada özgün kurulum dizini seçin.")); return;
+        }
+        assetValidationDir_ = QFileInfo(directory).absoluteFilePath();
+        assetValidationOutput_.clear(); assetValidationError_.clear(); assetHashResult_.clear();
+        assetValidationOverflow_ = false;
+        setBusy(true);
+        setProperty("assetValidationRunning", true);
+        setProperty("assetValidationPassed", false);
+        setProperty("assetValidationExitCode", QVariant());
+        const QString running = t("Validating assets in ", "Varlıklar doğrulanıyor: ") + assetValidationDir_ + " …";
+        progress_->setFormat(running); progress_->setTextVisible(true);
+        progress_->setAccessibleDescription(running);
+        validationReport_->setPlainText(running);
+        append(running);
+        assetValidationProcess_.setProgram(executable);
+        assetValidationProcess_.setArguments({"--game-dir", assetValidationDir_, "--validate-assets"});
+        assetValidationProcess_.setProcessEnvironment(nativeEnvironment(executable));
+        assetValidationProcess_.setWorkingDirectory(QFileInfo(executable).absolutePath());
+        if (!assetValidationManaged_) { assetValidationProcess_.start(); return; }
+        // Managed imports also carry the importer's size/SHA-256 manifest; check it first.
+        const QString root = assetValidationDir_;
+        assetHashCheck_.setFuture(QtConcurrent::run([root] { return validateAssets(root); }));
+    }
+    void assetValidationFinished(int code, QProcess::ExitStatus status, const QString &startError = {}) {
+        assetValidationOutput_ += assetValidationProcess_.readAllStandardOutput();
+        assetValidationError_ += assetValidationProcess_.readAllStandardError();
+        const auto summary = parseValidationReport(assetValidationOutput_);
+        const bool normal = startError.isEmpty() && status == QProcess::NormalExit && !cancelled_ && !assetValidationOverflow_;
+        const bool hashPassed = !assetValidationManaged_ || assetHashResult_.isEmpty();
+        const bool passed = normal && code == 0 && summary.parsed && summary.passed && hashPassed;
+        QStringList lines;
+        lines << (passed ? t("Asset validation PASSED", "Varlık doğrulaması BAŞARILI")
+                         : t("Asset validation FAILED", "Varlık doğrulaması BAŞARISIZ"));
+        if (!startError.isEmpty()) lines << t("Validator could not start: ", "Doğrulayıcı başlatılamadı: ") + startError;
+        else if (cancelled_) lines << t("Cancelled before completion.", "Tamamlanmadan iptal edildi.");
+        else if (status != QProcess::NormalExit) lines << t("Validator crashed (no exit status).", "Doğrulayıcı çöktü (çıkış durumu yok).");
+        else lines << t("Validator exit status: ", "Doğrulayıcı çıkış durumu: ") + QString::number(code);
+        if (assetValidationOverflow_) lines << t("Validator report exceeded 64 MiB and was stopped.", "Doğrulayıcı raporu 64 MiB sınırını aştı ve durduruldu.");
+        lines << t("Directory: ", "Dizin: ") + assetValidationDir_;
+        if (assetValidationManaged_)
+            lines << t("Import manifest size/SHA-256 check: ", "Aktarma bildirimi boyut/SHA-256 denetimi: ")
+                     + (assetHashResult_.isEmpty() ? t("passed", "başarılı") : assetHashResult_);
+        if (summary.parsed) {
+            lines << t("Decoded assets: ", "Çözülen varlıklar: ") + number(summary.assets)
+                     + t(" — loaded ", " — yüklenen ") + number(summary.loaded)
+                     + t(", unsupported ", ", desteklenmeyen ") + number(summary.unsupported)
+                     + t(", malformed ", ", bozuk ") + number(summary.malformed);
+            lines << t("Original file manifest: ", "Özgün dosya bildirimi: ")
+                     + (summary.manifestFound
+                        ? number(summary.verifiedFiles) + " / " + number(summary.expectedFiles) + t(" verified", " doğrulandı")
+                        : t("not found (hashes not checked)", "bulunamadı (özetler denetlenmedi)"))
+                     + t(", missing ", ", eksik ") + number(summary.missing)
+                     + t(", size mismatches ", ", boyut uyuşmazlığı ") + number(summary.sizeMismatches)
+                     + t(", hash mismatches ", ", özet uyuşmazlığı ") + number(summary.hashMismatches);
+            if (!summary.manifestReason.isEmpty()) lines << summary.manifestReason;
+            if (!summary.problems.isEmpty()) lines << t("First problems:", "İlk sorunlar:") << summary.problems;
+            if (code == 0 && !summary.passed) lines << t("Inconsistent: exit status 0 with a failing report.", "Tutarsız: başarısız rapor ile çıkış durumu 0.");
+            if (code != 0 && summary.passed) lines << t("Inconsistent: passing report with a non-zero exit status.", "Tutarsız: başarılı rapor ile sıfır olmayan çıkış durumu.");
+        } else if (startError.isEmpty()) {
+            lines << t("No valid --validate-assets JSON report on standard output.", "Standart çıktıda geçerli --validate-assets JSON raporu yok.");
+        }
+        if (!summary.parsed || code != 0) {
+            QStringList errors = QString::fromUtf8(assetValidationError_).split('\n', Qt::SkipEmptyParts);
+            if (!errors.isEmpty()) lines << t("Validator stderr (last lines):", "Doğrulayıcı stderr (son satırlar):") << errors.mid(std::max<qsizetype>(0, errors.size() - 12));
+        }
+        const QString report = lines.join('\n');
+        validationReport_->setPlainText(report);
+        append(lines.first() + " — " + lines.at(1));
+        setProperty("assetValidationRunning", false);
+        setProperty("assetValidationPassed", passed);
+        setProperty("assetValidationExitCode", startError.isEmpty() && status == QProcess::NormalExit ? QVariant(code) : QVariant());
+        setProperty("assetValidationReport", report);
+        setBusy(false);
+    }
+    QStringList previousImports() const {
+        QStringList result;
+        const QString base = config_.value("managed_root").toString() + "/assets";
+        for (const auto &info : QDir(base).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Name | QDir::Reversed))
+            if (QFileInfo(info.absoluteFilePath() + "/asset-manifest.json").isFile()) result << info.absoluteFilePath();
+        return result;
+    }
+    void detectInstallations(const QStringList &roots) {
+        if (busy_) return;
+        setBusy(true); setProperty("detectionRunning", true);
+        detectStatus_->setText(t("Searching for existing installations…", "Mevcut kurulumlar aranıyor…"));
+        detection_.setFuture(QtConcurrent::run([roots] { return detectOriginalInstallations(roots); }));
+    }
+    void detectionFinished() {
+        const QStringList found = detection_.result();
+        const QStringList imports = previousImports();
+        QStringList lines;
+        for (const auto &path : found) lines << t("Original installation: ", "Özgün kurulum: ") + path;
+        for (const auto &path : imports) lines << t("Previous managed import: ", "Önceki yönetilen aktarma: ") + path;
+        for (const auto &line : lines) append(line);
+        if (!found.isEmpty() && !QFileInfo(originalDirectory_->text().trimmed()).isDir()) {
+            sourceKind_->setCurrentIndex(sourceKind_->findData("directory"));
+            originalDirectory_->setText(found.first());
+        }
+        detectStatus_->setText(found.isEmpty() && imports.isEmpty()
+            ? t("No existing installation found in the usual locations. Choose the installer or directory manually.",
+                "Olağan konumlarda mevcut kurulum bulunamadı. Kurulum dosyasını veya dizini elle seçin.")
+            : t("Found %1 original installation(s) and %2 previous import(s); see the operation log.",
+                "%1 özgün kurulum ve %2 önceki aktarma bulundu; işlem günlüğüne bakın.")
+                .arg(found.size()).arg(imports.size()));
+        setProperty("detectedInstallations", found);
+        setProperty("detectionRunning", false);
+        setBusy(false);
+    }
+    void refreshLogs() {
+        const QString selected = logFiles_->currentData().toString();
+        logFiles_->blockSignals(true);
+        logFiles_->clear();
+        for (const auto &path : launcherLogFiles())
+            logFiles_->addItem(QFileInfo(path).fileName() + "  (" + QLocale().formattedDataSize(QFileInfo(path).size()) + ")", path);
+        const int index = logFiles_->findData(selected);
+        logFiles_->setCurrentIndex(index >= 0 ? index : 0);
+        logFiles_->blockSignals(false);
+        showSelectedLog();
+    }
+    void showSelectedLog() {
+        const QString path = logFiles_->currentData().toString();
+        logView_->setPlainText(path.isEmpty() ? t("No log files yet. Logs appear after the launcher runs an operation or launches the game.",
+                                                  "Henüz günlük dosyası yok. Günlükler başlatıcı bir işlem yaptığında veya oyunu başlattığında oluşur.")
+                                              : readLogTail(path));
+        logView_->moveCursor(QTextCursor::End);
+    }
+    void syncResolutionPreset() {
+        const QString current = QString::number(width_->value()) + "x" + QString::number(height_->value());
+        const int index = resolution_->findData(current);
+        resolution_->blockSignals(true);
+        resolution_->setCurrentIndex(index >= 0 ? index : 0);
+        resolution_->blockSignals(false);
     }
     bool writeUpdaterConfig(QString &path) {
         path = QFileInfo(configPath()).absolutePath() + "/updater.json";
@@ -789,6 +986,11 @@ class Launcher final : public QMainWindow {
         p->addWidget(label(t("Import your own installer or original installation directory locally and launch the native Linux game. Neither the original Windows executable, Windows DLLs nor Wine are used at runtime. Original assets are never packaged in native updates.",
                             "Kendi kurulum dosyanızı veya özgün kurulum dizininizi yerel olarak aktarın ve yerel Linux oyununu başlatın. Özgün Windows uygulaması, Windows DLL'leri ve Wine çalışma sırasında kullanılmaz. Özgün varlıklar yerel güncellemelere eklenmez.")));
         assetStatus_ = label(""); p->addWidget(assetStatus_);
+        setupGuide_ = label(t("First-time setup: 1) open Installation and choose your original installer or original installation directory (or press “Detect existing installation”); 2) press “Import and validate”; 3) optionally press “Validate assets” for a full native decode report; 4) check Graphics; 5) press Launch.",
+                              "İlk kurulum: 1) Kurulum sekmesini açın ve özgün kurulum dosyanızı veya özgün kurulum dizininizi seçin (ya da “Mevcut kurulumu algıla” düğmesine basın); 2) “Aktar ve doğrula” düğmesine basın; 3) tam yerel çözümleme raporu için isteğe bağlı olarak “Varlıkları doğrula” düğmesine basın; 4) Grafikler sekmesini denetleyin; 5) “Yerel oyunu başlat” düğmesine basın."));
+        setupGuide_->setAccessibleName(t("First-time setup steps", "İlk kurulum adımları"));
+        setupGuide_->setStyleSheet("border:1px solid #866627; padding:8px;");
+        p->addWidget(setupGuide_);
         versionStatus_ = label(""); p->addWidget(versionStatus_);
         launch_ = button(t("Launch native game", "Yerel oyunu başlat"), p, [this] { launchGame(); });
         launch_->setMinimumHeight(48);
@@ -822,6 +1024,19 @@ class Launcher final : public QMainWindow {
         auto *imports = new QHBoxLayout; p->addLayout(imports);
         import_ = button(t("Import and validate", "Aktar ve doğrula"), imports, [this] { importAssets(); });
         repair_ = button(t("Repair via fresh import", "Yeni aktarma ile onar"), imports, [this] { importAssets(); });
+        auto *checks = new QHBoxLayout; p->addLayout(checks);
+        validate_ = button(t("Validate assets", "Varlıkları doğrula"), checks, [this] { validateAssetsAction(); });
+        validate_->setToolTip(t("Runs the native game's --validate-assets on the active asset directory (or the selected original directory when nothing is imported yet) and shows its real report.",
+                                "Yerel oyunun --validate-assets denetimini etkin varlık dizininde (henüz aktarma yoksa seçili özgün dizinde) çalıştırır ve gerçek raporunu gösterir."));
+        detect_ = button(t("Detect existing installation", "Mevcut kurulumu algıla"), checks, [this] { detectInstallations(defaultDetectionRoots()); });
+        detect_->setToolTip(t("Searches ~/.wine/drive_c, ~/Games, Bottles, ~/Downloads and ~/Desktop for C4_Robot.exe with C4.wrs, and lists previous managed imports.",
+                              "~/.wine/drive_c, ~/Games, Bottles, ~/Downloads ve ~/Desktop içinde C4.wrs ile birlikte C4_Robot.exe arar ve önceki yönetilen aktarmaları listeler."));
+        detectStatus_ = label(""); p->addWidget(detectStatus_);
+        validationReport_ = new QPlainTextEdit; validationReport_->setReadOnly(true);
+        validationReport_->setAccessibleName(t("Asset validation report", "Varlık doğrulama raporu"));
+        validationReport_->setPlaceholderText(t("No validation run yet. Results come only from the native validator's real report and exit status.",
+                                                "Henüz doğrulama yapılmadı. Sonuçlar yalnızca yerel doğrulayıcının gerçek raporu ve çıkış durumundan gelir."));
+        p->addWidget(validationReport_, 1);
         p->addWidget(label(t("Release packages include the native extractor, Python runtime and original-file checksum catalog. Only installer input needs innoextract. Directory input validates the supported original catalog without claiming installer provenance. Hash progress is indeterminate, not an invented percentage. Original assets remain local.",
                             "Yayın paketleri yerel çıkarıcı, Python ve özgün dosya özet kataloğunu içerir. Yalnızca kurulum dosyası innoextract gerektirir. Dizin kaynağı kurulum dosyası kökeni iddia etmeden desteklenen özgün kataloğu doğrular. Özet ilerlemesi belirsizdir; uydurma yüzde gösterilmez. Özgün varlıklar yerel kalır.")));
         p->addStretch();
@@ -837,8 +1052,31 @@ class Launcher final : public QMainWindow {
         qualityControls_ = std::make_unique<QualityControls>(*form, config_, turkish_, [this] {
             if (qualityControls_ && game_ && probeGraphics_) probeGraphics();
         });
+        resolution_ = new QComboBox;
+        resolution_->setObjectName("resolutionPreset");
+        resolution_->setAccessibleName(t("Resolution preset", "Çözünürlük ön ayarı"));
+        resolution_->addItem(t("Custom", "Özel"), QString());
+        {
+            QStringList modes;
+            for (const auto *screen : QGuiApplication::screens()) {
+                const QSize size = screen->size() * screen->devicePixelRatio();
+                const QString mode = QString::number(size.width()) + "x" + QString::number(size.height());
+                if (!modes.contains(mode)) { modes << mode; resolution_->addItem(mode + t(" (display)", " (ekran)"), mode); }
+            }
+            for (const auto *mode : {"800x600", "1024x768", "1280x720", "1366x768", "1600x900", "1920x1080", "2560x1440", "3840x2160"})
+                if (!modes.contains(mode)) { modes << mode; resolution_->addItem(mode, QString::fromLatin1(mode)); }
+        }
+        form->addRow(t("Resolution preset", "Çözünürlük ön ayarı"), resolution_);
         width_ = number(form, t("Window width", "Pencere genişliği"), "width", 320, 7680);
         height_ = number(form, t("Window height", "Pencere yüksekliği"), "height", 240, 4320);
+        connect(resolution_, &QComboBox::currentIndexChanged, this, [this] {
+            const auto parts = resolution_->currentData().toString().split('x');
+            if (parts.size() != 2) return;
+            width_->setValue(parts[0].toInt()); height_->setValue(parts[1].toInt());
+        });
+        connect(width_, &QSpinBox::valueChanged, this, [this] { syncResolutionPreset(); });
+        connect(height_, &QSpinBox::valueChanged, this, [this] { syncResolutionPreset(); });
+        syncResolutionPreset();
         fullscreen_ = checkbox(form, t("Fullscreen (display desktop size)", "Tam ekran (masaüstü ekran boyutu)"), "fullscreen");
         vsync_ = checkbox(form, t("VSync (driver/context permitting)", "VSync (sürücü/bağlam izin verirse)"), "vsync");
         limit_ = number(form, t("Frame limit (0 = unlimited)", "Kare sınırı (0 = sınırsız)"), "frame_limit", 0, 1000);
@@ -887,9 +1125,38 @@ class Launcher final : public QMainWindow {
         downloads_ = checkbox(form, t("Download available signed updates in background without installing", "Mevcut imzalı güncellemeleri yüklemeden arka planda indir"), "background_downloads");
         notify_ = checkbox(form, t("Notify when signed update is available", "İmzalı güncelleme mevcutken bildir"), "notify_updates");
         automatic_ = checkbox(form, t("Automatically install verified native updates", "Doğrulanmış yerel güncellemeleri otomatik yükle"), "auto_install");
+        extraArguments_ = new QLineEdit(config_.value("extra_arguments").toString());
+        extraArguments_->setObjectName("extraArguments");
+        extraArguments_->setAccessibleName(t("Extra game launch arguments", "Ek oyun başlatma bağımsız değişkenleri"));
+        extraArguments_->setPlaceholderText(t("e.g. --audio off   (quoted like a shell; appended after launcher options)",
+                                              "örn. --audio off   (kabuk gibi tırnaklanır; başlatıcı seçeneklerinden sonra eklenir)"));
+        form->addRow(t("Extra game launch arguments", "Ek oyun başlatma bağımsız değişkenleri"), extraArguments_);
         p->addWidget(label(t("English/Turkish launcher translations. Original Turkish help is confirmed; original English game content is not verified. Settings are separate atomic XDG JSON. No setting enables unimplemented gameplay or rendering.",
                             "İngilizce/Türkçe başlatıcı çevirileri. Özgün Türkçe yardım doğrulandı; özgün İngilizce oyun içeriği doğrulanmadı. Ayarlar ayrı atomik XDG JSON'dur. Hiçbir ayar uygulanmamış oynanış veya çizimi etkinleştirmez.")));
         p->addStretch();
+        page(t("Logs", "Günlükler"), p);
+        logDirectory_ = label(t("Log directory: ", "Günlük dizini: ") + launcherLogDirectory()
+            + t("\ngame-*.log: output of each game launch (newest 20 kept). launcher.log: this launcher's operation log.",
+                "\ngame-*.log: her oyun başlatmasının çıktısı (en yeni 20 tanesi saklanır). launcher.log: bu başlatıcının işlem günlüğü."));
+        p->addWidget(logDirectory_);
+        auto *logRow = new QHBoxLayout; p->addLayout(logRow);
+        logFiles_ = new QComboBox; logFiles_->setObjectName("logFiles");
+        logFiles_->setAccessibleName(t("Log file", "Günlük dosyası"));
+        logRow->addWidget(logFiles_, 1);
+        connect(logFiles_, &QComboBox::currentIndexChanged, this, [this] { showSelectedLog(); });
+        button(t("Refresh logs", "Günlükleri yenile"), logRow, [this] { refreshLogs(); });
+        button(t("Open log folder", "Günlük klasörünü aç"), logRow, [this] {
+            QDir().mkpath(launcherLogDirectory());
+            if (!QDesktopServices::openUrl(QUrl::fromLocalFile(launcherLogDirectory())))
+                failure(t("No file manager could open the log folder.", "Günlük klasörünü açabilecek dosya yöneticisi yok."));
+        });
+        logView_ = new QPlainTextEdit; logView_->setReadOnly(true);
+        logView_->setLineWrapMode(QPlainTextEdit::NoWrap);
+        logView_->setAccessibleName(t("Log contents", "Günlük içeriği"));
+        p->addWidget(logView_, 1);
+        connect(tabs_, &QTabWidget::currentChanged, this, [this, logs = tabs_->widget(tabs_->count() - 1)](int index) {
+            if (tabs_->widget(index) == logs) refreshLogs();
+        });
         auto *controls = new QHBoxLayout;
         layout->addLayout(controls);
         save_ = button(t("Save settings", "Ayarları kaydet"), controls, [this] {
@@ -902,6 +1169,7 @@ class Launcher final : public QMainWindow {
             if (nativeProcess_.state() != QProcess::NotRunning) nativeProcess_.terminate();
             if (restartProcess_.state() != QProcess::NotRunning) restartProcess_.terminate();
             if (graphicsProcess_.state() != QProcess::NotRunning) graphicsProcess_.terminate();
+            if (assetValidationProcess_.state() != QProcess::NotRunning) assetValidationProcess_.terminate();
             append(t("Cancellation requested. Validation may finish reading, but activation is suppressed.",
                      "İptal istendi. Doğrulama okumayı tamamlayabilir, ancak etkinleştirme engellenir."));
         });
@@ -933,8 +1201,14 @@ public:
     ~Launcher() override {
         graphicsTimeout_.stop(); backgroundTimer_.stop();
         disconnect(&validation_, nullptr, this, nullptr);
-        for (auto *process : {&importProcess_, &updateProcess_, &nativeProcess_, &restartProcess_, &graphicsProcess_})
+        disconnect(&assetHashCheck_, nullptr, this, nullptr);
+        disconnect(&detection_, nullptr, this, nullptr);
+        for (auto *process : {&importProcess_, &updateProcess_, &nativeProcess_, &restartProcess_, &graphicsProcess_, &assetValidationProcess_})
             disconnect(process, nullptr, this, nullptr);
+        if (assetValidationProcess_.state() != QProcess::NotRunning) {
+            assetValidationProcess_.kill(); assetValidationProcess_.waitForFinished(3000);
+        }
+        assetHashCheck_.waitForFinished(); detection_.waitForFinished();
     }
     explicit Launcher(bool smoke = false) {
         readConfig(); turkish_ = config_.value("language").toString() == "tr";
@@ -1030,7 +1304,29 @@ public:
         });
         connect(&graphicsProcess_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, &Launcher::graphicsProbeFinished);
         connect(&backgroundTimer_, &QTimer::timeout, this, [this] { if (!busy_) runUpdate("--check", true); });
+        connect(&assetHashCheck_, &QFutureWatcher<QString>::finished, this, [this] {
+            assetHashResult_ = assetHashCheck_.result();
+            if (cancelled_) { assetValidationFinished(-1, QProcess::NormalExit); return; }
+            assetValidationProcess_.start();
+        });
+        connect(&assetValidationProcess_, &QProcess::readyReadStandardOutput, this, [this] {
+            const QByteArray bytes = assetValidationProcess_.readAllStandardOutput();
+            if (assetValidationOutput_.size() + bytes.size() > MaxValidationReport) {
+                assetValidationOverflow_ = true; assetValidationProcess_.terminate();
+            } else assetValidationOutput_ += bytes;
+        });
+        connect(&assetValidationProcess_, &QProcess::readyReadStandardError, this, [this] {
+            assetValidationError_ += assetValidationProcess_.readAllStandardError();
+            if (assetValidationError_.size() > 256 * 1024) assetValidationError_ = assetValidationError_.right(128 * 1024);
+        });
+        connect(&assetValidationProcess_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) assetValidationFinished(-1, QProcess::CrashExit, assetValidationProcess_.errorString());
+        });
+        connect(&assetValidationProcess_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+                [this](int code, QProcess::ExitStatus status) { assetValidationFinished(code, status); });
+        connect(&detection_, &QFutureWatcher<QStringList>::finished, this, [this] { detectionFinished(); });
         if (!smoke) {
+            if (config_.value("assets").toString().isEmpty()) tabs_->setCurrentIndex(1);
             QTimer::singleShot(0, this, [this] { hardware_->setPlainText(QString::fromUtf8(QJsonDocument(probeHardware()).toJson())); });
             if (config_.value("background_check").toBool()) backgroundTimer_.start(60 * 60 * 1000);
             if (config_.value("startup_check").toBool()) QTimer::singleShot(100, this, [this] { runUpdate("--check", true); });
@@ -1129,12 +1425,136 @@ public:
         if (!payloadFile.open(QIODevice::Append) || payloadFile.write("x", 1) != 1) return false;
         payloadFile.close();
         if (validateAssets(fixture.path()).isEmpty()) return false;
+        if (!smokeAdditions()) return false;
         hardware_->setPlainText(QString::fromUtf8(QJsonDocument(probeHardware()).toJson()));
         language_->setCurrentIndex(1); if (!saveSettings(false)) return false;
         Launcher translated(true);
         if (translated.tabs_->tabText(0) != QString::fromUtf8("Ana Sayfa") || translated.width_->value() != 1366) return false;
         tabs_->setCurrentIndex(0); QApplication::processEvents();
         if (!screenshot.isEmpty() && !grab().save(screenshot, "PNG")) return false;
+        if (!screenshot.isEmpty()) {
+            // One capture per section holding the launcher's newer controls (validation report, logs, arguments).
+            QString base = screenshot;
+            if (base.endsWith(".png", Qt::CaseInsensitive)) base.chop(4);
+            for (int index = 1; index < tabs_->count(); ++index) {
+                tabs_->setCurrentIndex(index); QApplication::processEvents();
+                if (index == 4) extraArguments_->setFocus();
+                if (index == 2)
+                    for (QWidget *parent = resolution_; parent; parent = parent->parentWidget())
+                        if (auto *scroll = qobject_cast<QScrollArea *>(parent)) scroll->ensureWidgetVisible(height_, 50, 200);
+                QApplication::processEvents();
+                const QString name = base + "-" + QString::number(index) + ".png";
+                if (!grab().save(name, "PNG")) return false;
+            }
+            tabs_->setCurrentIndex(0);
+            if (!translated.grab().save(base + "-tr.png", "PNG")) return false;
+            translated.tabs_->setCurrentIndex(1); QApplication::processEvents();
+            if (!translated.grab().save(base + "-tr-1.png", "PNG")) return false;
+        }
+        return true;
+    }
+    bool waitUntil(const std::function<bool()> &done, int milliseconds) {
+        QElapsedTimer timer; timer.start();
+        while (!done()) {
+            if (timer.elapsed() > milliseconds) return false;
+            QEventLoop loop;
+            QTimer::singleShot(20, &loop, &QEventLoop::quit);
+            loop.exec();
+        }
+        return true;
+    }
+    bool smokeFail(const char *what) {
+        std::fprintf(stderr, "launcher smoke: %s\n", what);
+        return false;
+    }
+    bool smokeAdditions() {
+        // Extra arguments: persisted verbatim, shell-quoted split, --game-dir refused.
+        extraArguments_->setText("--audio off --material-override \"a b\"");
+        if (!saveSettings(false)) return smokeFail("extra arguments not saved");
+        QFile file(configPath());
+        if (!file.open(QIODevice::ReadOnly) ||
+            QJsonDocument::fromJson(file.readAll()).object().value("extra_arguments").toString() != extraArguments_->text())
+            return smokeFail("extra arguments not persisted");
+        QString error;
+        if (splitLaunchArguments(extraArguments_->text(), error) != QStringList{"--audio", "off", "--material-override", "a b"} || !error.isEmpty())
+            return smokeFail("extra argument split");
+        extraArguments_->setText("--game-dir=/tmp/elsewhere");
+        if (saveSettings(false)) return smokeFail("--game-dir extra argument accepted");
+        extraArguments_->clear();
+        if (!saveSettings(false)) return smokeFail("cleared extra arguments not saved");
+
+        // Resolution presets drive and follow the width/height fields.
+        const int preset = resolution_->findData("1600x900");
+        if (preset < 0) return smokeFail("resolution preset missing");
+        resolution_->setCurrentIndex(preset);
+        if (width_->value() != 1600 || height_->value() != 900) return smokeFail("resolution preset not applied");
+        width_->setValue(1601);
+        if (!resolution_->currentData().toString().isEmpty()) return smokeFail("custom resolution not detected");
+        width_->setValue(1366); height_->setValue(768);
+        if (resolution_->currentData().toString() != "1366x768") return smokeFail("resolution preset not synced");
+
+        // Per-launch game logs rotate to the newest 20; the launcher log records operations.
+        for (int index = 0; index < 25; ++index)
+            if (newGameLogPath(error).isEmpty()) return smokeFail("cannot create game log");
+        if (QDir(launcherLogDirectory()).entryList({"game-*.log"}, QDir::Files).size() != 20) return smokeFail("game log rotation");
+        append("smoke log line");
+        refreshLogs();
+        if (logFiles_->findData(launcherLogDirectory() + "/launcher.log") < 0) return smokeFail("launcher.log not listed");
+        logFiles_->setCurrentIndex(logFiles_->findData(launcherLogDirectory() + "/launcher.log"));
+        if (!logView_->toPlainText().contains("smoke log line")) return smokeFail("log viewer content");
+        if (!readLogTail(launcherLogDirectory() + "/launcher.log", 8).startsWith("[… first")) return smokeFail("log tail truncation");
+
+        // Detection finds a real-looking install (exe + C4.wrs) and ignores a lone exe.
+        QTemporaryDir search;
+        if (!search.isValid() || !QDir().mkpath(search.path() + "/prefix/drive_c/Program Files/C4/app")
+            || !QDir().mkpath(search.path() + "/decoy")) return smokeFail("detection fixture");
+        for (const auto &name : {"/prefix/drive_c/Program Files/C4/app/C4_Robot.exe", "/prefix/drive_c/Program Files/C4/app/C4.wrs", "/decoy/C4_Robot.exe"}) {
+            QFile touch(search.path() + name);
+            if (!touch.open(QIODevice::WriteOnly)) return smokeFail("detection fixture file");
+        }
+        const QString expected = QFileInfo(search.path() + "/prefix/drive_c/Program Files/C4/app").canonicalFilePath();
+        originalDirectory_->clear();
+        detectInstallations({search.path()});
+        if (!waitUntil([this] { return !property("detectionRunning").toBool(); }, 30000)) return smokeFail("detection timeout");
+        if (property("detectedInstallations").toStringList() != QStringList{expected} || originalDirectory_->text() != expected
+            || sourceKind_->currentData().toString() != "directory") return smokeFail("detection result");
+
+        // Report parsing: only the validator's own report counts; garbage is never a pass.
+        if (parseValidationReport("not json").parsed || parseValidationReport("{\"passed\":true}").parsed)
+            return smokeFail("invalid report accepted");
+        const auto failing = parseValidationReport(R"({"tool":"validate-assets","passed":false,"missing":1,"malformed":1,
+            "manifest":{"found":true,"expected_files":2,"verified_files":1,"missing":["a.wrs"],"size_mismatch":[],"hash_mismatch":[]},
+            "decode":{"totals":{"assets":3,"loaded":1,"unsupported":1,"malformed":1},
+                      "items":[{"path":"b.mdl","kind":"mdl","status":"malformed","error":"bad header"}]}})");
+        if (!failing.parsed || failing.passed || failing.assets != 3 || failing.loaded != 1 || failing.unsupported != 1
+            || failing.malformed != 1 || failing.missing != 1 || failing.verifiedFiles != 1
+            || failing.problems != QStringList{"malformed: b.mdl: bad header", "missing: a.wrs"}) return smokeFail("report parse");
+
+        // Real native validator through the button: an empty directory must be reported as a failure.
+        QTemporaryDir empty;
+        if (!empty.isValid()) return smokeFail("empty fixture");
+        originalDirectory_->setText(empty.path());
+        if (!runValidation()) return false;
+        if (property("assetValidationPassed").toBool() || property("assetValidationExitCode").toInt() == 0
+            || !validationReport_->toPlainText().startsWith("Asset validation FAILED")) return smokeFail("empty directory not reported as failure");
+        const QString realAssets = qEnvironmentVariable("C4_LAUNCHER_SMOKE_ASSETS");
+        if (!realAssets.isEmpty()) {
+            originalDirectory_->setText(realAssets);
+            if (!runValidation()) return false;
+            const QString report = property("assetValidationReport").toString();
+            const bool passed = property("assetValidationPassed").toBool();
+            const QVariant code = property("assetValidationExitCode");
+            std::fprintf(stderr, "%s\n", qPrintable(report));
+            if (!code.isValid() || passed != (code.toInt() == 0) || !report.contains("Decoded assets: ")
+                || report.contains("Decoded assets: 0 ")) return smokeFail("real asset validation report");
+        }
+        return true;
+    }
+    bool runValidation() {
+        // Uses the visible button so the same guards (busy state, ELF check, saved settings) apply.
+        validate_->click();
+        if (!property("assetValidationRunning").toBool()) return smokeFail("validation did not start");
+        if (!waitUntil([this] { return !property("assetValidationRunning").toBool(); }, 540000)) return smokeFail("validation timeout");
         return true;
     }
 };
@@ -1206,9 +1626,10 @@ int main(int argc, char **argv) {
                 std::fputs("Integration restart requires the originating isolated environment and marker.\n", stderr); return 2;
             }
         }
-        for (const auto &directory : {"home", "config", "data", "cache"})
+        for (const auto &directory : {"home", "config", "data", "cache", "state"})
             if (!QDir().mkpath(root + "/" + directory)) { std::fputs("Cannot create isolated XDG roots.\n", stderr); return 2; }
         qputenv("HOME", (root + "/home").toUtf8());
+        qputenv("XDG_STATE_HOME", (root + "/state").toUtf8());
         qputenv("XDG_CONFIG_HOME", (root + "/config").toUtf8());
         qputenv("XDG_DATA_HOME", (root + "/data").toUtf8());
         qputenv("XDG_CACHE_HOME", (root + "/cache").toUtf8());
@@ -1225,6 +1646,7 @@ int main(int argc, char **argv) {
         qputenv("QT_QPA_PLATFORM", "offscreen");
         qputenv("XDG_CONFIG_HOME", (temporary.path() + "/config").toUtf8());
         qputenv("XDG_DATA_HOME", (temporary.path() + "/data").toUtf8());
+        qputenv("XDG_STATE_HOME", (temporary.path() + "/state").toUtf8());
     }
     if (diagnostics && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") &&
         qEnvironmentVariableIsEmpty("DISPLAY") && qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY"))

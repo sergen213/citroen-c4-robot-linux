@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <string>
 #include <vector>
 
 namespace c4::game {
@@ -50,5 +51,28 @@ private:
     bool has_frame_{};
     std::uint32_t physical_keys_{};
     InputSnapshot input_{};
+};
+
+// Inverse of InputScenario::frame: turns the input published on consecutive
+// source frames into scenario lines, writing only changes. Loading the output
+// and calling frame(i) for every recorded i reproduces each snapshot's keys,
+// Esc/F1 press pulses, mouse_force_x and ui_command. Live input publishes a
+// rising Esc/F1 level only together with its press pulse; any other snapshot the
+// format cannot express throws std::invalid_argument. A mouse force with no float
+// that truncates back to its exact Q10 raw is written at the nearest value and
+// counted in inexact_mouse_force_frames().
+class InputRecorder {
+public:
+    // Frames must be strictly increasing and bounded by InputScenario::max_frame.
+    void record(std::uint64_t frame, const InputSnapshot& published, std::string& out);
+    // No-op line at the final frame so playback spans the whole recording and
+    // the file is never empty; frame must be at least the last recorded frame.
+    void finish(std::uint64_t final_frame, std::string& out) const;
+    std::uint64_t inexact_mouse_force_frames() const noexcept { return inexact_mouse_force_frames_; }
+
+private:
+    std::uint32_t levels_{};
+    std::uint64_t next_frame_{};
+    std::uint64_t inexact_mouse_force_frames_{};
 };
 } // namespace c4::game

@@ -1,7 +1,9 @@
 #include "UiResources.hpp"
+#include "assets/Resources.hpp"
 #include "assets/World.hpp"
 
 #include <algorithm>
+#include <iostream>
 #include <stdexcept>
 #include <utility>
 
@@ -24,14 +26,24 @@ char32_t next_character(std::string_view text, std::size_t& offset) noexcept {
         (result >= 0xd800 && result <= 0xdfff)) return U'?';
     return result;
 }
+// Original WDL TEXT literals are Windows-1254 bytes; the byte selects the font cell.
 unsigned windows1254(char32_t character) noexcept {
+    static constexpr std::array<char16_t, 32> high{ // 0x80..0x9F, 0 = undefined byte
+        0x20ac,0,0x201a,0x0192,0x201e,0x2026,0x2020,0x2021,0x02c6,0x2030,0x0160,0x2039,0x0152,0,0,0,
+        0,0x2018,0x2019,0x201c,0x201d,0x2022,0x2013,0x2014,0x02dc,0x2122,0x0161,0x203a,0x0153,0,0,0x0178};
+    if (character < 0x80) return static_cast<unsigned>(character);
     switch (character) {
     case U'Ğ': return 0xd0; case U'ğ': return 0xf0;
     case U'İ': return 0xdd; case U'ı': return 0xfd;
     case U'Ş': return 0xde; case U'ş': return 0xfe;
-    case U'€': return 0x80; case U'’': return 0x92;
-    default: return character <= 255 ? static_cast<unsigned>(character) : '?';
+    // Latin-1 letters whose bytes Windows-1254 assigns to the Turkish letters above.
+    case U'Ð': case U'ð': case U'Ý': case U'ý': case U'Þ': case U'þ': return '?';
+    default: break;
     }
+    if (character >= 0xa0 && character <= 0xff) return static_cast<unsigned>(character);
+    for (unsigned i = 0; i < high.size(); ++i)
+        if (high[i] && high[i] == character) return 0x80 + i;
+    return '?';
 }
 std::size_t character_count(std::string_view text) noexcept {
     std::size_t count = 0, offset = 0;
@@ -42,12 +54,21 @@ std::size_t character_count(std::string_view text) noexcept {
 
 Resources::Resources(std::filesystem::path asset_root,
                      std::optional<assets::GpuImageRuntimeContext> file_context,
-                     int launch_width, int launch_height)
+                     int launch_width, int launch_height,
+                     std::optional<std::filesystem::path> ui_pack)
     : root(std::move(asset_root)), tier_(
           launch_width >= 1280 && launch_height >= 1024 ? 3 :
           launch_width >= 1024 && launch_height >= 768 ? 2 :
           launch_width >= 800 && launch_height >= 600 ? 1 : 0),
+      launch_width_(launch_width), launch_height_(launch_height),
       file_context_(std::move(file_context)) {
+    if (ui_pack) {
+        try {
+            pack_.emplace(std::move(*ui_pack));
+        } catch (const std::exception& error) {
+            std::clog << "C4 UI pack disabled, original UI kept: " << error.what() << '\n';
+        }
+    }
     images.reserve(512);
     revisions.reserve(512);
     gpu_records.reserve(512);
@@ -123,6 +144,7 @@ void Resources::load() {
         set_gpu_image(static_cast<std::uint32_t>(i),
                       assets::load_gpu_image(paths[n], images[i],
                           gpu_upload_options(overlay_uploads_[i], bitmap_flags_[i])));
+        if (pack_) substitute_from_pack(i, paths[n]);
         if (black_keys_[i]) {
             auto& rgba = images[i].rgba;
             for (std::size_t pixel = 0; pixel < rgba.size(); pixel += 4)
@@ -133,6 +155,39 @@ void Resources::load() {
     }
     for (std::size_t n = 0; n < model_indices.size(); ++n)
         models[model_indices[n]] = assets::load_model(paths[image_count + n]);
+    if (pack_ && image_count)
+        std::clog << "C4 UI pack " << pack_->directory().string() << ": " << pack_substitutions_
+                  << " enhanced images in use\n";
+}
+void Resources::substitute_from_pack(std::size_t index, const std::filesystem::path& source) {
+    const auto& name = names_[index];
+    const auto* entry = pack_->find(name);
+    if (!entry) return;
+    const auto& original = images[index];
+    try {
+        // Verify the bytes actually loaded, never a cached name match.
+        if (sha256_hex(assets::read_resource(source)) != entry->original_sha256) {
+            std::clog << "C4 UI pack: " << name << " original bytes differ from the manifest; original kept\n";
+            return;
+        }
+        if (entry->original_width != original.width || entry->original_height != original.height)
+            throw std::runtime_error("manifest original_size does not match the decoded original");
+        const auto restored = assets::load_image(entry->restored);
+        if (restored.width != original.width * entry->scale ||
+            restored.height != original.height * entry->scale)
+            throw std::runtime_error("restored image is not exactly scale x original size");
+        // Texel density for this launch: authored tier scale times the fitted
+        // canvas-to-window scale, so a 4x restoration is reduced once, not per frame.
+        const float fit = std::min(static_cast<float>(launch_width_) / static_cast<float>(canvas_width()),
+                                   static_cast<float>(launch_height_) / static_cast<float>(canvas_height()));
+        const float factor = std::max({scale_x(), scale_y(), 1.0f}) * fit;
+        set_gpu_image(static_cast<std::uint32_t>(index),
+                      enhanced_gpu_image(restored, original.width, original.height, factor,
+                                         file_context_ ? file_context_->maximum_dimension : 0));
+        ++pack_substitutions_;
+    } catch (const std::exception& error) {
+        std::clog << "C4 UI pack: " << name << " rejected, original kept: " << error.what() << '\n';
+    }
 }
 void Resources::set_gpu_image(std::uint32_t index, assets::GpuImage&& image) {
     auto& record = gpu_records.at(index);

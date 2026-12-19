@@ -1,5 +1,6 @@
 #include "settings.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -44,6 +45,10 @@ constexpr std::array<SourceOption, 7> source_options{{
     {"--source-ano", "source_ano", &assets::SourceProfile::ano, 1},
     {"--source-bloom", "source_bloom", &assets::SourceProfile::bloom, 1}
 }};
+
+constexpr std::array<std::string_view, input_action_count> binding_keys{
+    "bind_accelerate", "bind_brake", "bind_left", "bind_right",
+    "bind_transform", "bind_jump", "bind_handbrake", "bind_camera"};
 
 [[noreturn]] void invalid(std::string_view field, std::string_view reason) {
     throw std::runtime_error(std::string(field) + ": " + std::string(reason));
@@ -132,6 +137,17 @@ bool toggle(std::string_view value, std::string_view field) {
     if (value == "on") return true;
     if (value == "off") return false;
     invalid(field, "expected on or off");
+}
+
+FrameInterpolation frame_interpolation(std::string_view value, std::string_view field) {
+    if (value == "auto") return FrameInterpolation::Auto;
+    if (value == "off") return FrameInterpolation::Off;
+    if (value == "on") return FrameInterpolation::On;
+    invalid(field, "expected auto, off or on");
+}
+
+std::string_view frame_interpolation_name(FrameInterpolation mode) {
+    return mode == FrameInterpolation::On ? "on" : mode == FrameInterpolation::Off ? "off" : "auto";
 }
 
 void renderer(std::string_view value) {
@@ -231,8 +247,22 @@ std::string quoted_value(std::istream& input, std::string_view field) {
     return value;
 }
 
+void language(std::string_view value) {
+    if (value != "en" && value != "tr") invalid("language", "expected en or tr");
+}
+
 void validate_persistent(const Settings& settings) {
     renderer(settings.renderer);
+    language(settings.language);
+    if (static_cast<unsigned>(settings.fullscreen_mode) > static_cast<unsigned>(FullscreenMode::Exclusive))
+        invalid("fullscreen_mode", "expected borderless or exclusive");
+    checked_range(settings.refresh_rate, 0, 1000, "refresh_rate");
+    checked_range(settings.music_volume, 0, 100, "music_volume");
+    checked_range(settings.effects_volume, 0, 100, "effects_volume");
+    checked_range(settings.gamepad_deadzone, 5, 90, "gamepad_deadzone");
+    if (const auto error = key_bindings_error(settings.key_bindings); !error.empty())
+        invalid("key bindings", error);
+    path_string(settings.ui_pack.native(), "ui_pack");
     checked_range(settings.rt_effects, std::uint32_t{0}, std::uint32_t{7}, "rt_effects");
     if (settings.rt_effects && settings.renderer != "vulkan")
         invalid("rt_effects", "ray-tracing effects require renderer vulkan");
@@ -288,6 +318,62 @@ bool source_profile_requires_restart(const Settings& active, const Settings& req
     return changed && effective_source_profile(requested) != loaded;
 }
 
+bool frame_interpolation_enabled(const Settings& settings) noexcept {
+    if (settings.frame_interpolation != FrameInterpolation::Auto)
+        return settings.frame_interpolation == FrameInterpolation::On;
+    // The quality base, not the Custom label a renderer pick or single override produces.
+    return settings.graphics.preset != Preset::Original;
+}
+
+void copy_live_settings(Settings& to, const Settings& from) {
+    to.language = from.language;
+    to.music_volume = from.music_volume;
+    to.effects_volume = from.effects_volume;
+    to.key_bindings = from.key_bindings;
+    to.gamepad = from.gamepad;
+    to.gamepad_deadzone = from.gamepad_deadzone;
+    to.vibration = from.vibration;
+    to.frame_interpolation = from.frame_interpolation;
+    to.ui_pack = from.ui_pack;
+    to.ui_pack_enabled = from.ui_pack_enabled;
+}
+
+void copy_display_settings(Settings& to, const Settings& from) {
+    to.width = from.width;
+    to.height = from.height;
+    to.fullscreen = from.fullscreen;
+    to.fullscreen_mode = from.fullscreen_mode;
+    to.refresh_rate = from.refresh_rate;
+}
+
+bool display_settings_differ(const Settings& a, const Settings& b) noexcept {
+    return a.width != b.width || a.height != b.height || a.fullscreen != b.fullscreen ||
+           a.fullscreen_mode != b.fullscreen_mode || a.refresh_rate != b.refresh_rate;
+}
+
+std::string_view key_bindings_error(const KeyBindings& bindings) noexcept {
+    for (std::size_t action = 0; action < bindings.size(); ++action) {
+        const auto key = bindings[action];
+        // HID keyboard page: 4 (A) .. 231 (Right GUI); Enter/Escape/Tab/F1 are menu and help keys.
+        if (key < 4 || key > 231) return "binding is not a keyboard key";
+        if (key == 40 || key == 41 || key == 43 || key == 58 || key == 88)
+            return "Enter, Escape, Tab and F1 are reserved";
+        // Arrow keys always drive (79 Right, 80 Left, 81 Down, 82 Up); only their own action may name them.
+        if (key >= 79 && key <= 82 && original_key_bindings[action] != key)
+            return "arrow keys always keep their original driving action";
+        for (std::size_t other = 0; other < action; ++other)
+            if (bindings[other] == key) return "a key may control only one action";
+    }
+    return {};
+}
+
+std::optional<std::filesystem::path> selected_ui_pack(const Settings& settings) {
+    if (const char* environment = std::getenv("C4_UI_PACK"); environment && *environment)
+        return std::filesystem::path(environment);
+    if (settings.ui_pack_enabled && !settings.ui_pack.empty()) return settings.ui_pack;
+    return std::nullopt;
+}
+
 std::filesystem::path config_path() {
     std::filesystem::path base;
     if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg) {
@@ -312,13 +398,20 @@ Settings load_settings(const std::filesystem::path& path) {
         file_error("open config", path, error ? error : EIO);
     }
     Settings settings;
-    constexpr std::array<std::string_view, 29> keys{
+    // Keys from index version2_first on exist only in version 2 files; version 1 files upgrade to defaults.
+    constexpr std::size_t version2_first = 29;
+    constexpr std::array<std::string_view, 49> keys{
         "version", "game_dir", "renderer", "width", "height", "fullscreen", "vsync", "frame_limit", "rt_effects",
         "quality", "msaa", "post_aa", "ssao", "shadows", "pbr", "internal_hdr", "bloom", "exposure_ev", "tone_map",
         "backend_override", "texture_filter", "denoising",
-        "source_atq", "source_mtq", "source_stq", "source_cgm", "source_shq", "source_ano", "source_bloom"
+        "source_atq", "source_mtq", "source_stq", "source_cgm", "source_shq", "source_ano", "source_bloom",
+        "fullscreen_mode", "refresh_rate", "language", "music_volume", "effects_volume",
+        "gamepad", "gamepad_deadzone", "vibration", "ui_pack", "ui_pack_enabled", "bind_accelerate",
+        "bind_brake", "bind_left", "bind_right", "bind_transform", "bind_jump", "bind_handbrake", "bind_camera",
+        "frame_interpolation"
     };
-    unsigned seen = 0;
+    std::uint64_t seen = 0;
+    int version = 0;
     std::string key;
     try {
         while (input >> key) {
@@ -329,13 +422,13 @@ Settings load_settings(const std::filesystem::path& path) {
             std::size_t index = 0;
             while (index < keys.size() && keys[index] != key) ++index;
             if (index == keys.size()) invalid(key, "unknown config field");
-            const unsigned bit = 1u << index;
+            const std::uint64_t bit = std::uint64_t{1} << index;
             if (seen & bit) invalid(key, "duplicate config field");
             seen |= bit;
-            if (key == "game_dir") {
+            if (key == "game_dir" || key == "ui_pack") {
                 const auto value = quoted_value(input, key);
                 path_string(value, key);
-                settings.game_dir = value;
+                (key == "game_dir" ? settings.game_dir : settings.ui_pack) = value;
             } else if (key == "renderer") {
                 const auto value = quoted_value(input, key);
                 renderer(value);
@@ -343,8 +436,26 @@ Settings load_settings(const std::filesystem::path& path) {
             } else {
                 std::string value;
                 if (!(input >> value)) invalid(key, "missing config value");
-                if (key == "version") number<int>(value, 1, 1, key);
+                if (key == "version") version = number<int>(value, 1, settings_version, key);
                 else if (key == "width") settings.width = number<int>(value, 320, 7680, key);
+                else if (key == "fullscreen_mode") {
+                    if (value == "borderless") settings.fullscreen_mode = FullscreenMode::Borderless;
+                    else if (value == "exclusive") settings.fullscreen_mode = FullscreenMode::Exclusive;
+                    else invalid(key, "expected borderless or exclusive");
+                } else if (key == "refresh_rate") settings.refresh_rate = number<int>(value, 0, 1000, key);
+                else if (key == "language") { language(value); settings.language = value; }
+                else if (key == "music_volume") settings.music_volume = number<int>(value, 0, 100, key);
+                else if (key == "effects_volume") settings.effects_volume = number<int>(value, 0, 100, key);
+                else if (key == "gamepad") settings.gamepad = toggle(value, key);
+                else if (key == "gamepad_deadzone") settings.gamepad_deadzone = number<int>(value, 5, 90, key);
+                else if (key == "vibration") settings.vibration = toggle(value, key);
+                else if (key == "frame_interpolation") settings.frame_interpolation = frame_interpolation(value, key);
+                else if (key == "ui_pack_enabled") settings.ui_pack_enabled = toggle(value, key);
+                else if (key.starts_with("bind_")) {
+                    const auto action = static_cast<std::size_t>(
+                        std::find(binding_keys.begin(), binding_keys.end(), key) - binding_keys.begin());
+                    settings.key_bindings.at(action) = number<std::uint16_t>(value, 4, 231, key);
+                }
                 else if (key == "height") settings.height = number<int>(value, 240, 4320, key);
                 else if (key == "fullscreen") settings.fullscreen = toggle(value, key);
                 else if (key == "vsync") settings.vsync = toggle(value, key);
@@ -357,6 +468,10 @@ Settings load_settings(const std::filesystem::path& path) {
         }
         if (input.bad() || !input.eof()) invalid("config", "read failure");
         if (!(seen & 1u)) invalid("version", "missing config version");
+        if (version == 1 && (seen >> version2_first) != 0)
+            invalid("version", "version 1 config contains version 2 fields");
+        if (const auto error = key_bindings_error(settings.key_bindings); !error.empty())
+            invalid("key bindings", error);
     } catch (const std::runtime_error& error) {
         throw std::runtime_error(path.string() + ": " + error.what());
     }
@@ -367,7 +482,7 @@ void save_settings(const std::filesystem::path& path, const Settings& settings) 
     validate_persistent(settings);
     path_string(path.native(), "config path");
     std::ostringstream output;
-    output << "version 1\n"
+    output << "version " << settings_version << '\n'
            << "game_dir " << std::quoted(settings.game_dir.string()) << '\n'
            << "renderer " << std::quoted(settings.renderer) << '\n'
            << "width " << settings.width << '\n'
@@ -398,6 +513,24 @@ void save_settings(const std::filesystem::path& path, const Settings& settings) 
         if (material.reflectivity) record << ',' << *material.reflectivity;
         output << "material_override " << std::quoted(std::move(record).str()) << '\n';
     }
+    // Version 2 native fields: written only when they differ from the defaults.
+    const Settings defaults;
+    if (settings.fullscreen_mode == FullscreenMode::Exclusive) output << "fullscreen_mode exclusive\n";
+    if (settings.refresh_rate) output << "refresh_rate " << settings.refresh_rate << '\n';
+    if (settings.language != defaults.language) output << "language " << settings.language << '\n';
+    if (settings.music_volume != 100) output << "music_volume " << settings.music_volume << '\n';
+    if (settings.effects_volume != 100) output << "effects_volume " << settings.effects_volume << '\n';
+    if (!settings.gamepad) output << "gamepad off\n";
+    if (settings.gamepad_deadzone != defaults.gamepad_deadzone)
+        output << "gamepad_deadzone " << settings.gamepad_deadzone << '\n';
+    if (settings.vibration) output << "vibration on\n";
+    if (settings.frame_interpolation != FrameInterpolation::Auto)
+        output << "frame_interpolation " << frame_interpolation_name(settings.frame_interpolation) << '\n';
+    if (!settings.ui_pack.empty()) output << "ui_pack " << std::quoted(settings.ui_pack.string()) << '\n';
+    if (!settings.ui_pack_enabled) output << "ui_pack_enabled off\n";
+    for (std::size_t action = 0; action < input_action_count; ++action)
+        if (settings.key_bindings[action] != original_key_bindings[action])
+            output << binding_keys[action] << ' ' << settings.key_bindings[action] << '\n';
     for (const auto& option : source_options) {
         const auto value = settings.source_profile.*option.member;
         if (value != assets::original_source_profile.*option.member ||
@@ -450,6 +583,7 @@ Arguments parse_arguments(int argc, char** argv) {
     }
     bool frames_supplied = false;
     bool audio_seconds_supplied = false;
+    bool soak_counts_supplied = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view option(argv[i]);
         const auto value = [&]() -> std::string_view {
@@ -482,6 +616,7 @@ Arguments parse_arguments(int argc, char** argv) {
             else settings.rt_effects &= ~bit;
             settings.graphics.backend_override = true;
         } else if (option == "--frame-limit") settings.frame_limit = number<int>(value(), 0, 1000, option);
+        else if (option == "--frame-interpolation") settings.frame_interpolation = frame_interpolation(value(), option);
         else if (option == "--frames") {
             settings.frames = number<std::uint64_t>(value(), 1, std::numeric_limits<std::uint64_t>::max(), option);
             frames_supplied = true;
@@ -502,7 +637,30 @@ Arguments parse_arguments(int argc, char** argv) {
             audio_seconds_supplied = true;
         } else if (option == "--audio-loop") settings.audio_loop = true;
         else if (option == "--diagnostics-json") settings.diagnostics_json = value();
-        else {
+        else if (option == "--headless") settings.headless = true;
+        else if (option == "--self-test") {
+            settings.self_test = value();
+            settings.headless = true;
+        } else if (option == "--soak") {
+            settings.soak = value();
+            settings.headless = true;
+        } else if (option == "--soak-restarts") {
+            settings.soak_restarts = number<int>(value(), 0, 100000, option);
+            soak_counts_supplied = true;
+        } else if (option == "--soak-menu-cycles") {
+            settings.soak_menu_cycles = number<int>(value(), 0, 100000, option);
+            soak_counts_supplied = true;
+        } else if (option == "--record") settings.record = value();
+        else if (option == "--replay") settings.replay = value();
+        else if (option == "--list-assets" || option == "--validate-assets" || option == "--dump-scene"
+                 || option == "--dump-materials" || option == "--inspect-asset"
+                 || option == "--dump-skeleton" || option == "--dump-animations") {
+            const auto tool = option.substr(2);
+            if (!settings.asset_tool.empty() && settings.asset_tool != tool)
+                invalid(option, "only one asset tool may run per invocation");
+            settings.asset_tool = tool;
+            if (asset_tool_takes_path(tool)) settings.asset_tool_path = value();
+        } else {
             bool known = false;
             for (const auto& [flag, key] : graphics_options) {
                 if (option != flag) continue;
@@ -552,8 +710,47 @@ Arguments parse_arguments(int argc, char** argv) {
         invalid("--graphics-capabilities", "cannot combine with headless --diagnostics");
     if (settings.diagnostics && !settings.input_script.empty())
         invalid("--input-script", "cannot combine with headless --diagnostics");
+    if (!settings.asset_tool.empty()) {
+        const std::string flag = "--" + settings.asset_tool;
+        if (settings.inspection_requested || settings.diagnostics || settings.headless
+            || frames_supplied || settings.source_frames || !settings.capture.empty()
+            || !settings.diagnostics_json.empty() || !settings.input_script.empty()
+            || !settings.record.empty() || !settings.replay.empty())
+            invalid(flag, "asset tools run alone; no gameplay, inspection, capture or diagnostics options");
+        if (settings.game_dir.empty()) invalid(flag, "requires --game-dir (or a saved game directory)");
+    }
+    if (settings.headless) {
+        if (settings.inspection_requested || settings.diagnostics)
+            invalid("--headless", "requires native gameplay, not inspection, diagnostics or graphics-capabilities");
+        if (frames_supplied || !settings.capture.empty())
+            invalid("--headless", "has no presentation; --frames and --capture need a window");
+        if (!settings.record.empty()) invalid("--record", "records live input and needs a window, not --headless");
+        if (settings.self_test.empty() && settings.soak.empty() && settings.replay.empty() && !settings.source_frames)
+            invalid("--headless", "requires --source-frames, --replay, --self-test or --soak to stop");
+    }
+    if (soak_counts_supplied && settings.soak.empty())
+        invalid("--soak-restarts", "--soak-restarts and --soak-menu-cycles require --soak");
+    if (!settings.soak.empty()
+        && (!settings.self_test.empty() || !settings.input_script.empty() || !settings.replay.empty()
+            || settings.source_frames || !settings.diagnostics_json.empty()))
+        invalid("--soak", "drives its own restart cycles; no self-test, input-script, replay, source-frames or diagnostics-json");
+    if (!settings.self_test.empty()
+        && (!settings.input_script.empty() || !settings.replay.empty() || settings.source_frames
+            || !settings.diagnostics_json.empty()))
+        invalid("--self-test", "runs its own scripted scenarios; no input-script, replay, source-frames or diagnostics-json");
+    if (!settings.record.empty()
+        && (settings.inspection_requested || settings.diagnostics || !settings.input_script.empty()
+            || !settings.replay.empty()))
+        invalid("--record", "records live native gameplay input; no inspection, diagnostics, input-script or replay");
+    if (!settings.replay.empty()
+        && (settings.inspection_requested || settings.diagnostics || !settings.input_script.empty()))
+        invalid("--replay", "requires native gameplay without --input-script");
     validate_persistent(settings);
     return arguments;
+}
+
+bool asset_tool_takes_path(std::string_view tool) {
+    return tool == "inspect-asset" || tool == "dump-skeleton" || tool == "dump-animations";
 }
 
 std::string_view help_text() {
@@ -597,6 +794,9 @@ Usage: citroen-c4-robot [options]
   --windowed             Start windowed
   --vsync on|off         Enable or disable vertical synchronization
   --frame-limit N        Frame limit, 0..1000; 0 is uncapped (default 60)
+  --frame-interpolation auto|off|on
+                         Blend presented frames between 32 Hz game ticks; auto is off
+                         for the Original preset and on otherwise (default auto)
   --frames N             Exit after N presents; positive optional safety bound for --source-frames
   --source-frames N      Stop native gameplay after N completed 32 Hz source ticks, 1..10000000
   --capture PATH         Write a frame capture; requires --frames or --source-frames
@@ -610,6 +810,23 @@ Usage: citroen-c4-robot [options]
   --audio-seconds S      Finite audio inspection duration, decimal 0.1..60 (default 1)
   --audio-loop           Loop selected audio until exit; requires --audio or --inspect-audio
   --diagnostics-json FILE Write observed render diagnostics to a new file outside game-dir
+Validation and developer tools (never saved to runtime.conf):
+  --headless             Run native gameplay without window, GPU or audio device; needs
+                         --source-frames, --replay, --self-test or --soak
+  --self-test FILE.json  Run scripted gameplay checks headlessly and write a measured JSON report
+  --soak FILE.json       Headless restart soak: per-cycle memory, descriptors, threads and object
+                         counts over Pause->Restart and Pause->Menu->Play cycles, JSON report
+  --soak-restarts N      Race restarts for --soak, 0..100000 (default 50)
+  --soak-menu-cycles N   Menu->Play round trips for --soak, 0..100000 (default 20)
+  --record FILE          Record live gameplay input per 32 Hz source frame (input-script format)
+  --replay FILE          Replay a --record file and compare the final source state it stored
+  --list-assets          List every original archive member and loose file as JSON
+  --validate-assets      Decode every original asset; report loaded/unsupported/malformed/missing
+  --inspect-asset PATH   Describe one asset (file or archive::member) as JSON
+  --dump-scene           Dump the original world scene (entities/models) as JSON
+  --dump-materials       Dump the original world materials as JSON
+  --dump-skeleton PATH   Dump a model's bone/vertex-animation structure as JSON
+  --dump-animations PATH Dump a model's animation clips as JSON
 Nonzero RT effects require Vulkan; unsupported RT uses an explicitly reported raster fallback.
 Graphics overrides take precedence over presets regardless of CLI argument order.
 Original selects OpenGL/RT off; Enhanced Vulkan/RT off; Ultra Vulkan/all RT requests.

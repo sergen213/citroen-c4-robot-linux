@@ -191,6 +191,17 @@ void tuning(const std::shared_ptr<const c4::audio::Clip>& clip) {
         rejects([&] { audio.set_master_volume(volume); }, "invalid master volume");
     near(audio.master_volume(), 100, "invalid master volume must preserve gain");
 
+    near(audio.category_volume(Category::Music), 100, "default music group volume");
+    audio.set_category_volume(Category::Music, 50);
+    const auto effects_only = render(audio, 4);
+    near(effects_only[1], clip->samples[9] * 0.5, "music group gain must not scale effects voices");
+    const auto music = audio.play(clip, 100, -100, true, Category::Music);
+    const auto mixed = render(audio, 1);
+    near(mixed[0], clip->samples[0] * 0.5, "music group gain scales music voices");
+    audio.stop(music);
+    audio.set_category_volume(Category::Music, 100);
+    rejects([&] { audio.set_category_volume(Category::Effects, 101); }, "invalid group volume");
+
     for (const float frequency : {-1.0F, 9.0F, 1001.0F, std::numeric_limits<float>::infinity()})
         rejects([&] { audio.tune(handle, 0, frequency, 0); }, "invalid nonzero tune frequency");
     rejects([&] { audio.tune(handle, std::numeric_limits<float>::quiet_NaN(), 0, 0); }, "NaN tune volume");

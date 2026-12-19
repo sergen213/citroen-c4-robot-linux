@@ -1,3 +1,6 @@
+#include "core/asset_tools.hpp"
+#include "core/headless.hpp"
+#include "core/replay.hpp"
 #include "core/settings.hpp"
 #include "platform/runtime.hpp"
 #include "AudioDiagnostics.hpp"
@@ -54,18 +57,20 @@ void inspect_directory(c4::Settings& settings) {
         *selected = member_separator == std::string::npos
             ? file.string() : file.string() + selection.substr(member_separator);
     }
-    if (!settings.input_script.empty()) {
-        if (settings.input_script.string().find("::") != std::string::npos)
-            throw std::runtime_error("--input-script must identify a regular file, not an archive member");
-        settings.input_script = std::filesystem::canonical(settings.input_script);
-        if (!std::filesystem::is_regular_file(settings.input_script))
-            throw std::runtime_error("--input-script must identify a readable regular file");
-        std::ifstream stream(settings.input_script, std::ios::binary);
-        if (!stream)
-            throw std::runtime_error("Cannot read --input-script: " + settings.input_script.string());
+    for (auto [script, flag] : {std::pair{&settings.input_script, "--input-script"},
+                                std::pair{&settings.replay, "--replay"}}) {
+        if (script->empty()) continue;
+        if (script->string().find("::") != std::string::npos)
+            throw std::runtime_error(std::string(flag) + " must identify a regular file, not an archive member");
+        *script = std::filesystem::canonical(*script);
+        if (!std::filesystem::is_regular_file(*script))
+            throw std::runtime_error(std::string(flag) + " must identify a readable regular file");
+        std::ifstream stream(*script, std::ios::binary);
+        if (!stream) throw std::runtime_error(std::string("Cannot read ") + flag + ": " + script->string());
     }
     if (!settings.game_dir.empty()) {
-        for (const auto* output : {&settings.capture, &settings.diagnostics_json}) {
+        for (const auto* output : {&settings.capture, &settings.diagnostics_json, &settings.self_test,
+                                   &settings.soak, &settings.record}) {
             if (output->empty()) continue;
             const auto destination = std::filesystem::weakly_canonical(*output);
             const auto within_assets = destination.lexically_relative(settings.game_dir);
@@ -106,6 +111,12 @@ int main(int argc, char** argv) {
             diagnostics();
             return 0;
         }
+        if (!settings.asset_tool.empty()) {
+            settings.game_dir = std::filesystem::canonical(settings.game_dir);
+            if (!std::filesystem::is_directory(settings.game_dir))
+                throw std::runtime_error("--game-dir must identify a readable directory");
+            return c4::run_asset_tool(settings, std::cout);
+        }
         std::clog << (settings.inspection_requested ? "Native asset inspection" : "Source-native game")
                   << " runtime; source compatibility remains under validation. Original files are read-only.\n";
         inspect_directory(settings);
@@ -114,6 +125,10 @@ int main(int argc, char** argv) {
                                           settings.audio_loop, std::cout);
             return 0;
         }
+        if (!settings.replay.empty()) c4::prepare_replay(settings, std::clog);
+        if (!settings.self_test.empty()) return c4::run_self_test(settings);
+        if (!settings.soak.empty()) return c4::run_soak(settings);
+        if (settings.headless) return c4::run_headless(settings);
         int status = 0;
         do {
             status = c4::run_runtime(settings);
