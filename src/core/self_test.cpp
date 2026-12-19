@@ -481,6 +481,11 @@ void gameplay_session(const Settings& settings, const assets::GpuImageRuntimeCon
         driver.command(UiCommand::restart);
         int frames = 1;
         while (s.ghost_reset_ok.raw != 0 && frames < 256) { driver.tick(); ++frames; }
+        // The race-start body clears ghost_reset_ok after the vehicle has run; the vehicle
+        // restart (spawn pose, clock, fuel) observes it on the next frame, as
+        // arac_fizik_restart does (arac_fizik.wdl:2014-2035).
+        driver.tick();
+        ++frames;
         const auto restart_position = driver.player().position;
         const physics::Vec3 spawn{number(Var::literal(27685.279)), number(Var::literal(-32348.588)), 0};
         const bool reset = s.ghost_reset_ok.raw == 0 && restart_position.x == spawn.x && restart_position.y == spawn.y &&

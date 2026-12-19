@@ -466,6 +466,10 @@ void RaceCamera::update_early(GameContext& c,const InputSnapshot& input,const Fr
     }
     p.finish(c,timing);
 }
+void RaceCamera::update_race_start(GameContext& c,const InputSnapshot& input,const FrameTiming& timing) {
+    if(c.state.freeze_mode)return;
+    if(c.state.phase==GamePhase::countdown||c.state.phase==GamePhase::race)impl_->lifecycle.race_start(c,input,timing);
+}
 void RaceCamera::update_late(GameContext& c,const InputSnapshot& input,const FrameTiming& timing) {
     if(c.state.freeze_mode||c.state.ghost_reset_ok||c.state.phase==GamePhase::intro||c.state.phase==GamePhase::menu||c.state.phase==GamePhase::selection)return;
     impl_->race(c,timing);impl_->camera(c,input,timing);

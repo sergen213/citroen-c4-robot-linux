@@ -387,6 +387,7 @@ struct GameRuntime::Impl {
             }
         }
         race.update_late(ctx,input,timing);
+        race.update_race_start(ctx,input,timing);
         advance_late_source(input,timing);
         ++source_frames;
     }

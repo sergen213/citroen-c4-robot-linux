@@ -217,7 +217,7 @@ int main(int argc, char** argv) {
         step({}, game::UiCommand::play);
         check(state.phase == game::GamePhase::intro, "Play skipped actual source intro");
         const auto intro_camera = state.camera_angles;
-        bool orbit_changed{}, reset_seen{};
+        bool orbit_changed{}, reset_seen{}, reset_pending{};
         std::array<bool, 7> countdown_skins{};
         physics::Body reset_boundary;
         while (state.phase != game::GamePhase::race) {
@@ -230,7 +230,9 @@ int main(int argc, char** argv) {
             }
             if (state.phase == game::GamePhase::countdown) {
                 check(state.oyun_oynanabilir == v(100), "intro did not open source readiness100 gate");
-                check(static_cast<bool>(physics.on_entity) == (state.ghost_reset_ok == v(0)),
+                // The race-start body clears ghost_reset_ok after the vehicle in a frame; the
+                // vehicle process launches on the next frame (arac_fizik.wdl:2014-2015,2071).
+                check(static_cast<bool>(physics.on_entity) == (previous_reset == v(0)),
                       "source vehicle callback did not follow its countdown reset boundary");
                 const auto skin = visuals.at(ids.p_zamanlama).skin;
                 check(skin >= 1 && skin <= 6, "countdown selected invalid actual light skin");
@@ -238,7 +240,11 @@ int main(int argc, char** argv) {
                 check(state.ghost_yaris_start == v(0) && state.arac_ivme == v(0),
                       "held Up accelerated before source green/start gate");
             }
-            if (previous_reset == v(1) && state.ghost_reset_ok == v(0)) {
+            // The vehicle process observes the reset one frame after the race-start body
+            // clears ghost_reset_ok (arac_fizik_restart, arac_fizik.wdl:2014-2015,2071).
+            const bool launch_frame = reset_pending;
+            reset_pending = previous_reset == v(1) && state.ghost_reset_ok == v(0);
+            if (launch_frame) {
                 check(!reset_seen, "initial countdown reset boundary repeated");
                 check(state.oyun_oynanabilir == v(100) && physics.on_entity,
                       "source reset did not launch the ready vehicle process");
@@ -386,6 +392,7 @@ int main(int argc, char** argv) {
         check(state.ghost_reset_ok == v(1), "UI Restart skipped its source reset/wait stage");
         while (state.ghost_reset_ok != v(0)) step();
         check(frame == restart_frame + 5, "Restart did not preserve one wait plus five countdown wait stages");
+        step(); // the vehicle process observes the cleared reset on the next frame
         check(state.history_epoch > before_restart_history, "actual source restart retained native history");
         const auto& restarted = physics.body(ids.p_aracgovde);
         // This is the observable reset boundary AFTER the mandatory first real

@@ -237,6 +237,8 @@ def inside(args):
         for stage in stages:
             stage["ref_pixels"] = np.asarray(Image.open(stage["ref"]).convert("L"), dtype=float)
         dialog_ref = np.asarray(Image.open("/dialog-ref.png").convert("L"), dtype=float)
+        dialog_retries = 0
+        last_launcher_click = 0.0
         clicks = []
         next_probe = 2.0
         pre_go_hold_at = None
@@ -262,6 +264,7 @@ def inside(args):
                 rc = obs.command(["/usr/bin/xdotool", *focus, "mousemove", str(x), str(y), *mouse],
                                  "/scratch/click-" + action + ".log", env=env)
                 report["events_sent"].append({"click": action, "seconds": round(now, 3), "exit": rc})
+                last_launcher_click = now
                 if action == "start-offline-race" and plan.get("hold_before_go"):
                     pre_go_hold_at = now + 1.0
             if stages and not clicks and now >= next_probe:
@@ -279,7 +282,12 @@ def inside(args):
                         # The offline-scores "Evet" click can land before its dialog is drawn (one
                         # run stayed on it for 480 s); while that dialog is still up, click it again.
                         dcrop = np.asarray(Image.open(probe).convert("L").crop((460, 400, 820, 560)), dtype=float)
-                        if float(np.abs(dcrop - dialog_ref).mean()) < 10:
+                        # Rate-limited: retrying every second (15 clicks) left the game menu ignoring the
+                        # later menu clicks in one run; a second launch is the suspected cause.
+                        if (float(np.abs(dcrop - dialog_ref).mean()) < 10 and dialog_retries < 3
+                                and now - last_launcher_click >= 10):
+                            dialog_retries += 1
+                            last_launcher_click = now
                             rc = obs.command(["/usr/bin/xdotool", "mousemove", "605", "534", "click", "1"],
                                              "/scratch/click-offline-scores-yes-retry.log", env=env)
                             report["events_sent"].append({"click": "offline-scores-yes-retry", "seconds": round(now, 3),

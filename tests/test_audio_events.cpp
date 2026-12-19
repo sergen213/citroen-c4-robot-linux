@@ -539,6 +539,15 @@ void audit(const Driver& d, Audit& a, std::uint64_t scripted_reloads, std::uint6
                 tunes.emplace_back(clip, &entry.event);
             }
             if (tunes.empty()) { previous_valid = false; continue; }
+            // Stopped in race with no gear (ingame_panels.wdl:752-756): only the idle voice,
+            // tuned to a constant 100/100, so the tick carries no loc_motor_frame sample. The
+            // motor loop runs before arac_fizik_fx, so it sees the previous tick's gear.
+            if (t > 0 && tunes.size() == 1 && d.is(tunes.front().first, "motor_bosta_wav") &&
+                tunes.front().second->state.frequency == 100.0f && ticks[t - 1].vites == v(0) &&
+                ticks[t - 1].ghost_start != v(0)) {
+                previous_valid = false;
+                continue;
+            }
             const bool has_bosta = std::any_of(tunes.begin(), tunes.end(), [&](auto& x) { return d.is(x.first, "motor_bosta_wav"); });
             const bool has_geri = std::any_of(tunes.begin(), tunes.end(), [&](auto& x) { return d.is(x.first, "motor_geri_wav"); });
             // loc_motor_frame from the idle voice (pitch L) when present, else invert motor_min.
@@ -815,7 +824,13 @@ void camera_audit(const Driver& d, Audit& a) {
             if (s.camera_position.x != before.camera_position.x || s.camera_arc != before.camera_arc) ++frozen_moved;
             continue;
         }
-        model->step(s);
+        // camera_ingame_fx is queued after arac_fizik_fx but before the race-start body
+        // (arac_fizik.wdl:2071-2075), so it reads the GO flag and start_turbo that body
+        // published in the previous frame.
+        auto seen = s;
+        seen.ghost_start = before.ghost_start;
+        seen.start_turbo = before.start_turbo;
+        model->step(seen);
         ++compared;
         const double dp = std::max({std::abs(number(model->position.x - s.camera_position.x)),
                                     std::abs(number(model->position.y - s.camera_position.y)),

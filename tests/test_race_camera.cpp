@@ -469,6 +469,7 @@ void countdown_sharks(GameContext& context) {
     FrameTiming time{q(.5),0,0};
     auto step=[&] {
         camera.update_early(context,{},time);
+        camera.update_race_start(context,{},time); // countdown/GO run after the vehicle
         ++time.frame_index;
         time.seconds_deadlines+=1.0/32;
     };
@@ -544,6 +545,7 @@ void actual_finish_hud_boundary(GameContext& context) {
     auto step=[&] {
         camera.update_early(context,{},time);
         camera.update_late(context,{},time);
+        camera.update_race_start(context,{},time); // countdown/GO run after the vehicle
         ++time.frame_index;
         time.seconds_deadlines+=1.0/32;
     };

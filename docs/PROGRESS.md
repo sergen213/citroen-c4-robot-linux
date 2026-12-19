@@ -25,7 +25,7 @@ Each claim below names its evidence. Numbers come from the agent reports kept wi
 - A 2200-tick windowed recording driven by real input on Xvfb replayed as a match, both headless and windowed. The 20662-tick two-lap route also replayed as a match.
 - Menu clicks, Enter, Tab and menu arrows cannot be stored. Only the game command they trigger (for example `Play`) is recorded; stderr lists what was dropped.
 
-**Self-test (CONFIRMED: 22 of 22 passed).** `--self-test FILE.json` uses private temporary XDG folders, offline audio and your real game files. Report: `work/build-agent-harness/self-test.json`. Wall time 170.1 s in the agent build. Selected measured values:
+**Self-test (CONFIRMED: 22 of 22 passed).** `--self-test FILE.json` uses private temporary XDG folders, offline audio and your real game files. Report: `work/build-agent-handling/self-test.json` (two-lap route re-derived after the race-start order fix, see `work/verification/handling-001/startboost/route-rederive.md`). Selected measured values:
 
 | Step | Measured |
 |---|---|
@@ -33,9 +33,9 @@ Each claim below names its evidence. Numbers come from the agent reports kept wi
 | countdown | lights 1–5, green at 6; 0 frames of early acceleration |
 | steering | at speed 92: Left +12.686°, Right −3.359° (see open items) |
 | boost | reservoir peak 300, speed cap 412.6 against base 350 |
-| checkpoint_progression | 9 checkpoints in order, lap 2 at tick 10425, finish at 20530 |
-| race_completion | Results at tick 20661, 2 laps, time 10:30.812 |
-| save_persistence | private `bhlt.rc4`, 160970 bytes, 2525 records, reloads equal |
+| checkpoint_progression | 9 checkpoints in order, lap 2 at tick 10674, finish at 20484 |
+| race_completion | Results at tick 20615, 2 laps, time 10:29.344 |
+| save_persistence | private `bhlt.rc4`, 160646 bytes, 2519 records, reloads equal |
 | framerate_independence | same final state at 30/60/90/120/144/165/240/1000 Hz and with random 1–50 ms gaps |
 
 **Asset tools (CONFIRMED on the imported game).**

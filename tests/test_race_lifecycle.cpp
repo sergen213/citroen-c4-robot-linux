@@ -89,7 +89,9 @@ void restart_music_lifetime() {
     assert(audio.playing(unrelated));
     countdown.reset(context, false);
     for (std::uint64_t frame = 1; frame < 100 && state.music_handle == 0; ++frame) {
-        countdown.update(context, {}, {v(.5), frame, static_cast<double>(frame) / 32});
+        const FrameTiming timing{v(.5), frame, static_cast<double>(frame) / 32};
+        countdown.update(context, {}, timing);
+        countdown.race_start(context, {}, timing); // after the vehicle in a native frame
         audio.render(pcm);
         assert(!audio.playing(old_music) && audio.playing(unrelated));
     }
@@ -122,7 +124,9 @@ void countdown_materials(const std::filesystem::path& root) {
     const InputSnapshot input{};
     std::uint64_t frame{};
     const auto step = [&] {
-        countdown.update(context, input, FrameTiming{v(.5), frame, frame / 120.});
+        const FrameTiming timing{v(.5), frame, frame / 120.};
+        countdown.update(context, input, timing);
+        countdown.race_start(context, input, timing); // after the vehicle in a native frame
         ++frame;
     };
     const std::array<Var, 11> colors{

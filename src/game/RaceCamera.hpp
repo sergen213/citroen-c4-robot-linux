@@ -18,6 +18,8 @@ public:
     void reset(GameContext& context);
     void update_early(GameContext& context, const InputSnapshot& input, const FrameTiming& timing);
     void update_late(GameContext& context, const InputSnapshot& input, const FrameTiming& timing);
+    // Race-start body; called after the vehicle and update_late in a frame (see RaceLifecycle).
+    void update_race_start(GameContext& context, const InputSnapshot& input, const FrameTiming& timing);
     std::string diagnostics() const;
 private:
     struct Impl;

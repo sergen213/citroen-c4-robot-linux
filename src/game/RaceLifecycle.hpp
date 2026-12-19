@@ -11,7 +11,11 @@ class CountdownPickups {
 public:
     void initialize(GameContext& context);
     void reset(GameContext& context, bool first=false);
+    // Pickups and light retraction; runs before the vehicle in a frame.
     void update(GameContext& context, const InputSnapshot& input, const FrameTiming& timing);
+    // c4_first_baslat / c4_yaris_baslat body (countdown, GO, start boost). The original
+    // scheduler runs it after arac_fizik_fx every frame, so it must follow the vehicle update.
+    void race_start(GameContext& context, const InputSnapshot& input, const FrameTiming& timing);
 private:
     enum class Stage {
         idle, initial_waits, reset_wait, timing_wait, fade, music_wait,

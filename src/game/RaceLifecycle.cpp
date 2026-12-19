@@ -269,11 +269,25 @@ void CountdownPickups::pickups(GameContext& ctx, const FrameTiming& timing) {
     }
 }
 
-void CountdownPickups::update(GameContext& ctx, const InputSnapshot& input,
+void CountdownPickups::update(GameContext& ctx, const InputSnapshot&,
                              const FrameTiming& timing) {
-    countdown(ctx,input,timing);
-    start_boost(ctx,input,timing.originaltime_step_ticks);
     retract(ctx,timing.originaltime_step_ticks);
     pickups(ctx,timing);
+}
+
+// Original continuation order: arac_fizik_restart (arac_fizik.wdl:2014-2015) waits for
+// ghost_reset_ok to return to 0, which c4_first_baslat/c4_yaris_baslat set
+// (c4_yaris_start.wdl:228/75). Its next resume calls arac_fizik_fx() (:2071), whose first
+// wait(1) tail-appends it to the destination queue (100143b0.c:10-27) ahead of the still
+// waiting race-start function; source traversal is FIFO (10016400.c:29-34). From then on
+// arac_fizik_fx reads ghost_yaris_start/start_turbo before this body publishes them
+// (c4_yaris_start.wdl:284-300 / 131-147): the GO frame does not accelerate and the first
+// boosted frame uses the previous frame's start_turbo. Measured in the original: GO frame
+// ghost=1, start_turbo=2.399, arac_ivme=0; first Up frame start_turbo=9.854,
+// arac_ivme +1.458 (= 3.827 x 0.4766 x 0.8, unboosted).
+void CountdownPickups::race_start(GameContext& ctx, const InputSnapshot& input,
+                                  const FrameTiming& timing) {
+    countdown(ctx,input,timing);
+    start_boost(ctx,input,timing.originaltime_step_ticks);
 }
 } // namespace c4::game
