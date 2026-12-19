@@ -7,6 +7,7 @@
 #include "rendering/opengl/gl.hpp"
 #include "rendering/opengl/quality_material.hpp"
 #include "rendering/opengl/environment_material.hpp"
+#include "rendering/opengl/environment_ibl.hpp"
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -26,6 +27,7 @@ class OriginalMaterialProgram {
     GLuint program_{};
     std::optional<QualityMaterialUniforms> quality_;
     std::optional<EnvironmentMaterialUniforms> environment_;
+    GlEnvironmentLibrary environment_library_; // Enhanced IBL cubes (environment reflections).
     bool sky_pass_{};
     const rendering::RenderScene* scene_{};
     const rendering::Instance* transformed_instance_{};
@@ -185,7 +187,10 @@ void main() {
     }
 
     static std::string fragment_source() {
-        return std::string("#version 120\n") + rendering::normal_shader + rendering::fixed_shader +
+        // Explicit-LOD cube sampling for the Enhanced IBL (core in every GL 3+ driver;
+        // quality_material_glsl falls back to a bias when absent).
+        return std::string("#version 120\n#extension GL_ARB_shader_texture_lod : enable\n") +
+            rendering::normal_shader + rendering::fixed_shader +
             rendering::source_lighting_shader + quality_material_glsl() + environment_material_glsl() + R"GLSL(
 uniform int technique, passIndex, overlayMode;
 uniform bool textured, fixedAlphaModulate, inspectionImage;
@@ -298,28 +303,34 @@ void main() {
         nativeResidualSrgb = result.rgb - sourceDirectSrgb;
         if (technique >= 7 && technique <= 9) {
             // Original full RGBA and cutoff above still use authored skill9.
+            // Enhanced Fresnel coat reflects the prefiltered cube (as Vulkan), not the sharp source.
+            vec3 coat = qmCoatLevels > 0.0 ? c4_material_linear_to_srgb(
+                c4_quality_cube_lod(qmCoatEnvironment, cubeDirection, 0.1 * qmCoatLevels).rgb) : cubeSample.rgb;
             float weight = qmFresnel ? reflectionWeight : qmReflectivity;
             if (technique == 8) weight *= c4_cube_normal_fresnel(normalSample, tangentView);
             // Enhanced Fresnel: the authored skill9 blend head-on, a clear-coat mirror at grazing.
             if (qmFresnel) weight = c4_quality_fresnel_weight(weight,
                 dot(c4_pbr_unit(normalSample.rgb * 2.0 - vec3(1.0)), c4_pbr_unit(tangentView)));
             nativeResidualSrgb = skill1.x * sourceAmbient.rgb
-                * mix(baseSample.rgb, cubeSample.rgb, weight);
+                * mix(baseSample.rgb, coat, weight);
         } else if (technique == 10 || technique == 11) {
             // Enhanced Fresnel keeps the authored TFACTOR blend head-on instead of the
             // .35 actor floor, rising toward a clear-coat mirror at grazing angles.
+            vec3 coat = qmCoatLevels > 0.0 ? c4_material_linear_to_srgb(
+                c4_quality_cube_lod(qmCoatEnvironment, cubeDirection, 0.1 * qmCoatLevels).rgb) : cubeSample.rgb;
             float weight = qmFresnel ? c4_quality_fresnel_weight(textureFactorAlpha,
                 dot(c4_pbr_unit(nativeWorldNormal), c4_pbr_unit(qmViewPosition - nativeWorldPosition)))
                 : qmReflectivity;
             vec3 residual = clamp(c4FixedEnvironment(baseSample.rgb, sourceIndirectDiffuse,
-                cubeSample.rgb, weight) + sourceIndirectSpecular, 0.0, 1.0);
+                coat, weight) + sourceIndirectSpecular, 0.0, 1.0);
             nativeResidualSrgb = c4_source_apply_fog(sourceLighting,
                 vec4(residual, result.a), vertexFog).rgb;
         }
     }
     result = c4_apply_quality(result, normalSample,
         nativeWorldPosition, nativeWorldNormal, tangentView, tangentSun,
-        sourceDirectSrgb, nativeResidualSrgb);
+        sourceDirectSrgb, nativeResidualSrgb, baseSample.rgb,
+        (technique == 0 || technique >= 10) ? vertexFog : 1.0);
     vec2 waterA = vec2(0.5), waterB = vec2(0.5);
     if (technique == 19 && qeEnvironment.x > 0.0) {
         vec2 bumpUV = c4TextureTransform(uv1, textureTransform);
@@ -436,6 +447,18 @@ public:
                             const std::array<float, 4>* nativePositiveDepthRow = nullptr,
                             const QualityMatrix* viewFromWorld = nullptr) {
         use();
+        const auto* resolved = quality ? &quality->resolved() : nullptr;
+        if (resolved && resolved->enhanced() && resolved->pbr && scene_ &&
+            (resolved->environment_reflections || resolved->fresnel_reflections)) {
+            GLint previousActive{}; glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActive);
+            gl_.glActiveTexture(GL_TEXTURE7); // Uploads bind cubes; keep units 0..6 untouched.
+            environment_library_.prepare(*scene_);
+            gl_.glActiveTexture(static_cast<GLenum>(previousActive));
+        }
+        const auto* world = environment_library_.world();
+        quality_->world_environment = world ? world->prefiltered : 0;
+        quality_->world_environment_levels = world ? world->max_level : 0.0f;
+        quality_->environments = &environment_library_;
         quality_->bind_frame(gl_, uniforms_, quality, cascades, visuals_, nativePositiveDepthRow, viewFromWorld);
         environment_->bind_frame(uniforms_, quality, *quality_, scene_, sky_pass_);
     }

@@ -228,7 +228,7 @@ void check_graphics_requests(c4::ui::GraphicsPanel& panel, c4::ui::Resources& re
         tab(Panel::Tab::Effects);
         const int fresnel = find_row("Fresnel reflections");
         assert(fresnel > 0 && find_row("Specular anti-aliasing") == fresnel + 1 &&
-               find_row("Materials") == fresnel - 1);
+               find_row("Environment reflections") == fresnel + 2 && find_row("Materials") == fresnel - 1);
         assert(!panel.row_enabled(static_cast<unsigned>(fresnel)));
         panel.input({.escape_pressed = true});
         auto pbr_on = active;

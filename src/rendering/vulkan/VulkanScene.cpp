@@ -90,7 +90,7 @@ struct VulkanScene::Impl {
     // Frame-wide inputs of material preparation besides the per-instance memo.
     struct MaterialFrameKey {
         std::uint64_t epoch; VkDescriptorImageInfo shadow_image; VkDescriptorBufferInfo shadow_buffer; SourceLightingDeviceState device;
-        std::uint32_t shadow_cascades,texture_filtering; std::uint8_t effects_enabled,visuals,supplemental_shadows,pbr;
+        std::uint32_t shadow_cascades,texture_filtering; std::uint8_t effects_enabled,visuals,supplemental_shadows,pbr,environment_reflections;
     };
     MaterialFrameKey material_frame_key{};
     // Last frame's lighting state: when only its view fields moved, every slot's lighting
@@ -144,6 +144,7 @@ struct VulkanScene::Impl {
     Image null_stage,null_stage_cube;
     struct Environment { Image irradiance,prefiltered; VkSampler sampler{}; };
     std::map<std::uint32_t,Environment> environments;
+    double environment_prepare_ms{}; std::uint64_t environment_bytes{}; // Enhanced IBL load cost (CPU) and texel bytes.
     std::vector<RayTracingTexture> ray_textures;
     std::vector<Mesh> meshes; VkSampler sampler{};
     std::map<std::array<unsigned,7>,VkSampler> samplers;
@@ -353,12 +354,13 @@ struct VulkanScene::Impl {
             vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,1,&barrier,0,nullptr); finish_upload(&staging);
         } catch(...) { abort_upload();destroy(staging); destroy(result); throw; } return result;
     }
-    Image upload_texture(const assets::Image& source) {
-        const auto base_bytes=std::uint64_t(source.width)*source.height*4*source.face_count;
+    // format/texel_bytes: Enhanced IBL cubes upload RGBA16F (8 bytes); all source images stay RGBA8.
+    Image upload_texture(const assets::Image& source,VkFormat format=VK_FORMAT_R8G8B8A8_UNORM,unsigned texel_bytes=4) {
+        const auto base_bytes=std::uint64_t(source.width)*source.height*texel_bytes*source.face_count;
         if(!source.width||!source.height||(source.face_count!=1&&source.face_count!=6)||source.rgba.size()!=base_bytes||(source.face_count==6&&source.width!=source.height))throw std::runtime_error("Invalid shared scene RGBA image");
-        Image result=image(source.width,source.height,VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT,std::uint32_t(source.mip_levels.size()+1),source.face_count);
+        Image result=image(source.width,source.height,format,VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT,std::uint32_t(source.mip_levels.size()+1),source.face_count);
         constexpr auto mip_features=VK_FORMAT_FEATURE_BLIT_SRC_BIT|VK_FORMAT_FEATURE_BLIT_DST_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT|VK_FORMAT_FEATURE_TRANSFER_SRC_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-        result.mip_blits_supported=(texture_features[0]&mip_features)==mip_features;
+        result.mip_blits_supported=format==VK_FORMAT_R8G8B8A8_UNORM&&(texture_features[0]&mip_features)==mip_features;
         Buffer staging;
         try {
             staging=buffer(source.rgba.size()+source.mip_rgba.size(),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -367,7 +369,7 @@ struct VulkanScene::Impl {
             std::vector<VkBufferImageCopy> copies(result.levels);
             copies[0].imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,source.face_count};copies[0].imageExtent={source.width,source.height,1};
             for(std::size_t level=0;level<source.mip_levels.size();++level){
-                const auto& mip=source.mip_levels[level];const auto bytes=std::uint64_t(mip.width)*mip.height*4*source.face_count;
+                const auto& mip=source.mip_levels[level];const auto bytes=std::uint64_t(mip.width)*mip.height*texel_bytes*source.face_count;
                 if(mip.width!=std::max(1u,source.width>>unsigned(level+1))||mip.height!=std::max(1u,source.height>>unsigned(level+1))||mip.offset>source.mip_rgba.size()||bytes>source.mip_rgba.size()-mip.offset)throw std::runtime_error("Invalid stored source image mip");
                 auto& copy=copies[level+1];copy.bufferOffset=source.rgba.size()+mip.offset;copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,std::uint32_t(level+1),0,source.face_count};copy.imageExtent={mip.width,mip.height,1};
             }
@@ -404,10 +406,14 @@ struct VulkanScene::Impl {
         if(!scene||(!resolved.pbr&&(diag.rt_requested&5u)==0))return;
         for(std::uint32_t i=0;i<textures.size();++i){
             if(!textures[i].handle||textures[i].faces!=6||environments.contains(i))continue;
+            const auto prepare_start=std::chrono::steady_clock::now();
             const auto prepared=quality::prepare_modern_environment(scene->gpu_textures[i]);
+            environment_prepare_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-prepare_start).count();
+            environment_bytes+=prepared.bytes();
             Environment environment;
             try{
-                environment.irradiance=upload_texture(prepared.irradiance);environment.prefiltered=upload_texture(prepared.prefiltered);
+                constexpr auto ibl_format=VK_FORMAT_R16G16B16A16_SFLOAT;constexpr auto ibl_texel=quality::ModernEnvironment::texel_bytes;
+                environment.irradiance=upload_texture(prepared.irradiance,ibl_format,ibl_texel);environment.prefiltered=upload_texture(prepared.prefiltered,ibl_format,ibl_texel);
                 SamplerState sampling;sampling.u=sampling.v=sampling.w=AddressMode::Clamp;sampling.linear=sampling.filter_explicit=true;
                 environment.sampler=material_sampler(sampling,environment.prefiltered.levels,false);
                 environments.emplace(i,environment);
@@ -1191,7 +1197,7 @@ void VulkanScene::Impl::cleanup() noexcept {
     rays.reset();composite.reset();destroy_swapchain();
     if(device) {
         quality_passes.reset();target.reset();
-        for(auto& [index,environment]:environments){destroy(environment.irradiance);destroy(environment.prefiltered);}environments.clear();
+        for(auto& [index,environment]:environments){destroy(environment.irradiance);destroy(environment.prefiltered);}environments.clear();environment_prepare_ms=0;environment_bytes=0;
         for(auto& mesh:meshes){if(mesh.owns_vertices){destroy(mesh.vertices);destroy(mesh.previous_vertices);}if(mesh.owns_uv1)destroy(mesh.uv1);if(mesh.owns_uv2)destroy(mesh.uv2);destroy(mesh.indices);destroy(mesh.pose_staging);destroy(mesh.tangent_staging);}
         for(auto& texture:filtering_images)destroy(texture);
         for(auto& texture:textures)destroy(texture);destroy(neutral);destroy(neutral_cube);destroy(null_stage);destroy(null_stage_cube);destroy(neutral_shadow);destroy(globals_buffer);destroy(sky_globals_buffer);destroy(material_buffer);destroy(quality_buffer);destroy(lighting_buffer);destroy(neutral_shadow_buffer);destroy(zero_attribute);
@@ -1248,9 +1254,10 @@ void VulkanScene::Impl::update_globals(const FrameSnapshot& frame) {
         globals.fog_params={source.fog_start,source.fog_end,float(source.fog_enabled),float(source.view_inputs_known)};globals.world_to_view=source.world_to_view;
     }
     if(frame.bloom){const auto& bloom=*frame.bloom;globals.bloom_params={bloom.threshold,bloom.blur_width,bloom.highlight,bloom.scene};globals.bloom_extra={bloom.glow,float(bloom.enabled),float(bloom.width),float(bloom.height)};}
-    // w: Enhanced material option bits (1 Fresnel reflections, 2 specular AA); both resolve off without PBR.
+    // w: Enhanced material option bits (1 Fresnel reflections, 2 specular AA, 4 environment
+    // reflections); all resolve off without PBR.
     globals.render_options={frame.gamma?1.0f:0.0f,float(resolved.pbr),rays&&(rays->enabled_effects()&2u)?1.0f:0.0f,
-        float((resolved.fresnel_reflections?1u:0u)|(resolved.specular_aa?2u:0u))};
+        float((resolved.fresnel_reflections?1u:0u)|(resolved.specular_aa?2u:0u)|(resolved.environment_reflections?4u:0u))};
     std::memcpy(globals_buffer.mapped,&globals,sizeof(globals));
     if(scene->sky&&frame.sky){
         auto sky_globals=globals;sky_globals.view_projection=frame.sky->camera.view_projection;
@@ -1276,7 +1283,7 @@ void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
     frame_key.epoch=material_epoch;frame_key.shadow_image=shadow_image_info();frame_key.shadow_buffer=shadow_buffer_info();frame_key.device=lighting_device;
     frame_key.shadow_cascades=frame_quality.shadow_cascades;frame_key.texture_filtering=std::uint32_t(resolved.texture_filtering);
     frame_key.effects_enabled=frame.source_effects_enabled;frame_key.visuals=frame.visuals?(frame.visuals->view_inputs_known?2:1):0;
-    frame_key.supplemental_shadows=supplemental_shadows_allowed();frame_key.pbr=resolved.pbr;
+    frame_key.supplemental_shadows=supplemental_shadows_allowed();frame_key.pbr=resolved.pbr;frame_key.environment_reflections=resolved.environment_reflections;
     const bool memo_frame=std::memcmp(&frame_key,&material_frame_key,sizeof(frame_key))==0;
     std::memcpy(&material_frame_key,&frame_key,sizeof(frame_key));
     enum ReasonOp:std::uint8_t{PaddingReason,InheritedReason,IncompleteReason};
@@ -1429,6 +1436,14 @@ void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
                 images[11]={environment.sampler,environment.prefiltered.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
                 material.environment[0]=float(environment.prefiltered.levels-1);material.environment[1]=1;
             }
+        }else if(!sky&&resolved.pbr&&resolved.environment_reflections&&!material_uses_cube(draw.technique)&&!environments.empty()){
+            // Enhanced environment reflections: surfaces without an authored cube see the
+            // world environment (the same first authored cube RT reflections fall back to);
+            // environment.y=2 marks it for raster.frag.
+            const auto& environment=environments.begin()->second;
+            images[10]={environment.sampler,environment.irradiance.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            images[11]={environment.sampler,environment.prefiltered.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            material.environment[0]=float(environment.prefiltered.levels-1);material.environment[1]=2;
         }
         material.config[3]=(mesh.uv1.handle?1u:0u)|(mesh.uv2.handle?2u:0u);
         if(material_requires_tangent(draw.technique)){
@@ -1872,6 +1887,8 @@ std::string VulkanScene::diagnostics_json() const {
        <<",\"pipeline_cache_handle_mismatches\":"<<impl_->dispatch.pipeline_cache_handle_mismatches
        <<",\"upload_gpu_distribution_samples\":"<<std::min(impl_->upload_sample_count,impl_->upload_samples.size())
        <<",\"native_environment_cubes\":"<<impl_->environments.size()
+       <<",\"native_environment_prepare_ms\":"<<impl_->environment_prepare_ms
+       <<",\"native_environment_bytes\":"<<impl_->environment_bytes
        <<",\"composition_upload_waits\":"<<d.composition_upload_waits<<",\"upload_pending_bound\":16,\"upload_byte_window\":67108864,\"upload_byte_bound_policy\":\"window_or_single_larger_source_payload\""
        <<",\"rt_queries\":"<<d.rt_queries<<",\"rt_triangles\":"<<d.rt_triangles<<",\"rt_instances\":"<<d.rt_instances
        <<",\"rt_blas_updates\":"<<d.rt_blas_updates<<",\"rt_tlas_updates\":"<<d.rt_tlas_updates

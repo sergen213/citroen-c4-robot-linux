@@ -15,8 +15,8 @@ vec3 c4_taa_rgb(vec3 ycocg) {
     return vec3(ycocg.x + ycocg.y - ycocg.z, ycocg.x + ycocg.z, ycocg.x - ycocg.y - ycocg.z);
 }
 
-// Five-tap Catmull-Rom fetch (history, and the current frame when upsampling):
-// sharper than bilinear, so repeated reprojection does not blur frame after frame.
+// Five-tap Catmull-Rom history fetch: sharper than bilinear, so repeated
+// reprojection does not blur the image frame after frame.
 vec3 c4_taa_history(sampler2D history, vec2 uv) {
     vec2 size = vec2(textureSize(history, 0));
     vec2 position = uv * size;
@@ -56,10 +56,10 @@ vec3 c4_quality_taa(sampler2D current, sampler2D history, sampler2D velocityImag
                     sampler2D depthImage, vec2 uv, vec2 jitterUv, float reset) {
     vec2 renderTexel = 1.0 / vec2(textureSize(current, 0));
     vec2 sampleUv = uv + jitterUv;
-    // Upsampling (render smaller than output): a Catmull-Rom fetch keeps thin
-    // detail that a bilinear fetch would smear across neighbouring output pixels.
+    // Upsampling (render smaller than output): sub-pixel detail lives in the
+    // history, so the neighbourhood box below is widened to keep it.
     bool upsampling = textureSize(current, 0).x < textureSize(history, 0).x;
-    vec3 center = c4_taa_ycocg(upsampling ? c4_taa_history(current, sampleUv) : texture(current, sampleUv).rgb);
+    vec3 center = c4_taa_ycocg(texture(current, sampleUv).rgb);
     vec3 m1 = vec3(0.0), m2 = vec3(0.0);
     vec3 minimum = center, maximum = center;
     float nearest = 2.0;
@@ -85,15 +85,24 @@ vec3 c4_quality_taa(sampler2D current, sampler2D history, sampler2D velocityImag
         return currentRgb;
     vec3 mean = m1 / 9.0;
     vec3 sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3(0.0)));
-    // Variance box (gamma 1.25) intersected with the min/max box.
-    vec3 boxMin = max(minimum, mean - 1.25 * sigma);
-    vec3 boxMax = min(maximum, mean + 1.25 * sigma);
+    // Variance box (gamma 1.25, 1.75 when upsampling) intersected with the min/max
+    // box; the wider upsampling box keeps thin cables accumulated over the jitter.
+    float gamma = upsampling ? 1.75 : 1.25;
+    vec3 boxMin = upsampling ? mean - gamma * sigma : max(minimum, mean - gamma * sigma);
+    vec3 boxMax = upsampling ? mean + gamma * sigma : min(maximum, mean + gamma * sigma);
     vec3 previous = c4_taa_ycocg(c4_taa_history(history, previousUv));
     previous = c4_taa_clip(previous, boxMin, boxMax);
     // Faster motion trusts the current frame more (less smear); the output-pixel
     // velocity is measured in output texels.
     float speed = length(velocity * vec2(textureSize(history, 0)));
     float alpha = mix(0.1, 0.35, clamp(speed / 32.0, 0.0, 1.0));
+    if (upsampling) {
+        // An output pixel far from this frame's nearest jittered render sample
+        // keeps more history, so detail accumulates across the jitter phases.
+        vec2 renderPixel = sampleUv / renderTexel;
+        vec2 offset = renderPixel - (floor(renderPixel) + 0.5);
+        alpha = clamp(alpha * 1.5 * exp(-9.0 * dot(offset, offset)), 0.03, alpha);
+    }
     // Luminance weighting keeps bright specks from dominating the blend.
     float wCurrent = alpha / (1.0 + center.x);
     float wPrevious = (1.0 - alpha) / (1.0 + previous.x);

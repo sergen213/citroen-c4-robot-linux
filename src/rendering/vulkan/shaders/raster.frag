@@ -471,7 +471,10 @@ void main() {
         if (pbr) {
             // Replace exactly the authored cube component, not ambient/emissive,
             // lightmaps or non-SUN terms. With no prepared cube keep the source.
-            bool ibl = material.environment.y > 0.0;
+            // environment.y: 1 authored cube IBL, 2 world environment (Enhanced
+            // environment reflections on a surface without its own cube).
+            bool ibl = material.environment.y > 0.0 && material.environment.y < 1.5;
+            bool worldIbl = material.environment.y > 1.5;
             // Use the actual complete source SUN difference, including fixed
             // saturation and every FX/lightmap factor, not a new frame radiance.
             vec3 sourceResidual = sunlessRgb;
@@ -499,6 +502,17 @@ void main() {
                     + weight * coat * (fixedFunction ? vertexFog : 1.0);
             } else if (ibl) indirect += modernEnvironment(albedo, surfaceNormal) *
                 (fixedFunction ? vertexFog : 1.0);
+            if (worldIbl && material.modern.z > 0.0) {
+                // Glossy (authored highlight) surfaces add the world environment at their
+                // roughness. The authored residual stays: it carries emissive and art-
+                // directed ambient (scaling it by 1 - metallic dimmed the LED boards).
+                vec3 view = c4_pbr_unit(frame.viewPosition.xzy - worldPosition);
+                vec3 reflected = textureLod(modernPrefiltered, reflect(-view, surfaceNormal).xzy,
+                    material.modern.y * material.environment.x).rgb;
+                indirect += c4_quality_environment_specular(albedo,
+                    material.modern.x, material.modern.y, dot(surfaceNormal, view), reflected) *
+                    (fixedFunction ? vertexFog : 1.0);
+            }
             vec3 direct = enhancedPbr(sourceFull - sourceResidual, sourceResidual,
                 sourceNormal, surfaceNormal, visibility);
             vec3 radiance = indirect + direct;

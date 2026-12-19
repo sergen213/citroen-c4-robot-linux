@@ -93,6 +93,7 @@ std::string resolved_graphics_json(const ResolvedGraphics& graphics) {
          << ",\"hdr_sky\":" << graphics.hdr_sky
          << ",\"fresnel_reflections\":" << graphics.fresnel_reflections
          << ",\"specular_aa\":" << graphics.specular_aa
+         << ",\"environment_reflections\":" << graphics.environment_reflections
          << ",\"fallbacks\":" << graphics.fallbacks << '}';
     return std::move(json).str();
 }

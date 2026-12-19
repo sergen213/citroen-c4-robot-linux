@@ -111,6 +111,20 @@ float c4_quality_specular_aa(float roughness, vec3 dndx, vec3 dndy, float normal
     return sqrt(sqrt(clamp(alpha * alpha + kernel, 0.0, 1.0)));
 }
 
+// Enhanced environment reflections for surfaces without an authored cube: split-sum
+// GGX specular of the prefiltered world environment (linear). Callers add it to the
+// authored residual, which keeps emissive and art-directed ambient intact.
+vec3 c4_quality_environment_specular(vec3 albedoSrgb, float metallic, float roughness,
+                                     float cosine, vec3 prefiltered) {
+    vec3 f0 = mix(vec3(0.04), c4_quality_srgb_to_linear(albedoSrgb), metallic);
+    float nv = clamp(abs(cosine), 0.0, 1.0);
+    vec4 r = roughness * vec4(-1.0, -0.0275, -0.572, 0.022)
+                        + vec4(1.0, 0.0425, 1.04, -0.04);
+    float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    vec2 brdf = vec2(-1.04, 1.04) * a004 + r.zw;
+    return prefiltered * (f0 * brdf.x + brdf.y);
+}
+
 // Inputs are cached authored-cube cosine convolution (irradiance/pi) and
 // GGX roughness-prefiltered linear radiance, never raw-cube renamed as IBL.
 vec3 c4_quality_environment_metallic(vec3 albedo, float metallic, float roughness,

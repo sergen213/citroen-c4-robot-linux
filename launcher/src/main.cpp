@@ -577,7 +577,11 @@ class Launcher final : public QMainWindow {
             "--frame-limit", QString::number(limit_->value())};
         QStringList actual = arguments;
         actual.append(qualityControls_->arguments());
-        actual.append(runtimeControls_->arguments());
+        QString graphicsError;
+        actual.append(runtimeControls_->arguments(graphicsError));
+        if (!graphicsError.isEmpty()) {
+            setProperty("nativeRunning", false); setBusy(false); failure(graphicsError); return;
+        }
         actual << (fullscreen_->isChecked() ? "--fullscreen" : "--windowed");
         QString argumentError;
         actual.append(splitLaunchArguments(config_.value("extra_arguments").toString(), argumentError));
@@ -1856,6 +1860,8 @@ public:
         full.graphics.material_overrides = {{"Body Paint", 0.25f, 0.5f, 0.125f}, {"glass", 0.1f, 0.2f, std::nullopt}};
         full.graphics.soft_particles = true; full.graphics.particle_glow = false;
         full.graphics.depth_of_field = true; full.graphics.sharpen = 35u; full.hud_layout = c4::HudLayout::Edges;
+        full.graphics.fresnel_reflections = true; full.graphics.specular_aa = false; full.graphics.enhanced_water = true;
+        full.graphics.rt_ray_budget = 4u; full.graphics.rt_resolution_scale = 75u;
         // Explicit zero selectors (cgm, atq) are written only because they are explicit; they must survive too.
         full.source_profile = {0, 1, 3, 0, 2, 1, 1}; full.source_cgm_explicit = true; full.source_atq_explicit = true;
         full.fullscreen_mode = c4::FullscreenMode::Exclusive; full.refresh_rate = 144; full.language = "tr";
@@ -1879,14 +1885,35 @@ public:
                 return smokeFail("runtime.conf v2 values not shown");
             auto *controls = loaded.findChild<QComboBox *>("runtimeControlsPreset");
             if (!controls || controls->currentIndex() != 2) return smokeFail("custom key bindings not shown");
-            // The launcher's --quality resets graphics, so persisted material/particle overrides are re-sent verbatim.
-            const QStringList materials = runtime.arguments();
-            if (materials.size() != 12 || materials[0] != "--material-override" || materials[2] != "--material-override"
-                || materials.mid(4) != QStringList{"--soft-particles", "on", "--particle-glow", "off", "--dof", "on", "--sharpen", "35"})
-                return smokeFail("material/particle override arguments");
-            for (int index : {1, 3})
-                if (!fullBytes.contains("material_override \"" + materials[index].toUtf8() + "\"\n"))
-                    return smokeFail("material override argument differs from runtime.conf");
+            // The launcher's --quality resets graphics, so every persisted graphics field it has no control for is
+            // re-sent. Proof through the game's own parser: --quality plus those arguments rebuild them exactly.
+            QString argumentsError;
+            const QStringList forwarded = runtime.arguments(argumentsError);
+            if (!argumentsError.isEmpty() || !forwarded.contains("--material-override") || !forwarded.contains("--fresnel-reflections"))
+                return smokeFail("persisted graphics arguments");
+            for (const char *owned : {"--msaa", "--post-aa", "--tone-map", "--denoising", "--exposure-ev"})
+                if (forwarded.contains(owned)) return smokeFail("launcher-owned graphics argument forwarded twice");
+            // --pbr stands in for the launcher's own Graphics arguments (material options build on PBR).
+            std::vector<std::string> words{"c4-launcher-smoke", "--quality", "custom", "--pbr", "on"};
+            for (const auto &word : forwarded) words.push_back(word.toStdString());
+            std::vector<char *> argv;
+            for (auto &word : words) argv.push_back(word.data());
+            c4::Settings rebuilt;
+            try { rebuilt = c4::parse_arguments(static_cast<int>(argv.size()), argv.data()).settings; }
+            catch (const std::exception &error) {
+                std::fprintf(stderr, "%s\n", error.what()); return smokeFail("game refuses forwarded graphics arguments");
+            }
+            c4::Settings unowned = full;
+            auto &graphics = unowned.graphics;
+            graphics.backend_override = false;
+            graphics.samples.reset(); graphics.post_aa.reset(); graphics.ssao.reset(); graphics.shadows.reset();
+            graphics.internal_hdr.reset(); graphics.bloom.reset(); graphics.exposure_ev.reset();
+            graphics.tone_mapping.reset(); graphics.texture_filtering.reset(); graphics.denoising.reset();
+            // Compare graphics only, through the game's writer.
+            c4::Settings rebuiltOnly = full, expectedOnly = full;
+            rebuiltOnly.graphics = rebuilt.graphics; expectedOnly.graphics = unowned.graphics;
+            if (canonical(rebuiltOnly).isEmpty() || canonical(rebuiltOnly) != canonical(expectedOnly))
+                return smokeFail("forwarded graphics arguments do not rebuild runtime.conf graphics");
             if (!loaded.saveSettings(false) || readConf() != fullBytes) return smokeFail("untouched runtime.conf rewritten");
 
             // A change made in the game while the launcher is open survives a launcher edit of another key.

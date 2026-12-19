@@ -25,7 +25,8 @@ Preset requested_profile(const GraphicSettings& settings) noexcept {
         settings.particle_glow || settings.particle_smoothing || settings.enhanced_water ||
         settings.atmosphere || settings.hdr_sky || settings.vehicle_shadows || settings.soft_shadows ||
         settings.rt_resolution_scale || settings.rt_ray_budget || settings.fresnel_reflections ||
-        settings.specular_aa || settings.taa || settings.motion_blur || settings.render_scale ||
+        settings.specular_aa || settings.environment_reflections || settings.taa || settings.motion_blur ||
+        settings.render_scale ||
         !settings.material_overrides.empty())
         return Preset::Custom;
     return settings.preset;
@@ -254,6 +255,7 @@ ResolvedGraphics resolve_graphics(const GraphicSettings& settings, const Graphic
     // Material refinements live inside the PBR shading path; without it they are inert.
     result.fresnel_reflections = result.pbr && settings.fresnel_reflections.value_or(modern);
     result.specular_aa = result.pbr && settings.specular_aa.value_or(modern);
+    result.environment_reflections = result.pbr && settings.environment_reflections.value_or(modern);
     return result;
 }
 

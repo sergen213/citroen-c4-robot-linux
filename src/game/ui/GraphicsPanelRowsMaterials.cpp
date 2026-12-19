@@ -28,6 +28,15 @@ void materials(std::vector<Row>& rows) {
     specular.enabled = draft_pbr;
     specular.disabled = needs_pbr;
     rows.push_back(std::move(specular));
+    auto environment = toggle({"Environment reflections", "Ortam yansımaları"},
+        {"Steel cables, rails and other shiny surfaces without their own reflection map reflect the sky "
+         "instead of turning dark.",
+         "Kendi yansıma haritası olmayan çelik halatlar, korkuluklar ve diğer parlak yüzeyler kararmak yerine "
+         "gökyüzünü yansıtır."},
+        &GraphicSettings::environment_reflections, &ResolvedGraphics::environment_reflections);
+    environment.enabled = draft_pbr;
+    environment.disabled = needs_pbr;
+    rows.push_back(std::move(environment));
 }
 
 } // namespace c4::ui::panel_rows

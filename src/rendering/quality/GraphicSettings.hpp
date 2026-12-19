@@ -64,7 +64,7 @@ struct GraphicSettings {
     std::optional<unsigned> rt_resolution_scale, rt_ray_budget;
     // Enhanced material shading (requires PBR): Fresnel paint/glass reflections and
     // specular anti-aliasing of sun highlights.
-    std::optional<bool> fresnel_reflections, specular_aa;
+    std::optional<bool> fresnel_reflections, specular_aa, environment_reflections;
     std::vector<ModernMaterialOverride> material_overrides;
 };
 
@@ -138,8 +138,10 @@ struct ResolvedGraphics {
     // fresnel_reflections: authored cube reflections (car paint, glass, mirrors) use a
     //   view-dependent clear-coat Fresnel weight in raster and RT reflections.
     // specular_aa: sun highlights widen GGX roughness by normal variance (no sparkle).
-    // Both need PBR and resolve false without it.
-    bool fresnel_reflections{}, specular_aa{};
+    // environment_reflections: metals and glossy surfaces without an authored cube reflect
+    //   the world's authored environment cube (sky IBL) instead of losing their diffuse.
+    // All three need PBR and resolve false without it.
+    bool fresnel_reflections{}, specular_aa{}, environment_reflections{};
     std::uint32_t fallbacks{};
     bool enhanced() const noexcept { return effective_preset != Preset::Original; }
 };

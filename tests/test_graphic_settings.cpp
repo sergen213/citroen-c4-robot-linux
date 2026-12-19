@@ -72,7 +72,7 @@ void check_diagnostics(const GraphicsCapabilities& caps, const ResolvedGraphics&
     unavailable.sample_count_mask = 16;
     assert(capabilities_json(unavailable).find(R"("sample_counts":[1])") != std::string::npos);
     assert(resolved_graphics_json(fallback) ==
-        R"({"requested_preset":"ultra","effective_preset":"ultra","samples":1,"post_aa":"off","ssao":false,"ssao_samples":0,"ssao_radius":0,"ssao_bias":0,"shadows":"off","shadow_cascades":0,"shadow_size":0,"pbr":false,"internal_hdr":false,"exposure_ev":0,"bloom":false,"bloom_strength":0,"tone_mapping":"reinhard","hdr_display_output":false,"texture_filtering":"original","anisotropy":1,"denoising":"off","denoise_passes":0,"sharpen":0,"depth_of_field":false,"dof_radius":0,"taa":false,"render_scale":1,"motion_blur":false,"soft_particles":true,"particle_softness":12,"particle_glow":false,"particle_glow_gain":1,"particle_smoothing":true,"vehicle_shadows":false,"vehicle_shadow_size":0,"soft_shadows":true,"soft_shadow_light":0.03125,"enhanced_water":true,"atmosphere":true,"hdr_sky":false,"fresnel_reflections":false,"specular_aa":false,"fallbacks":17407})");
+        R"({"requested_preset":"ultra","effective_preset":"ultra","samples":1,"post_aa":"off","ssao":false,"ssao_samples":0,"ssao_radius":0,"ssao_bias":0,"shadows":"off","shadow_cascades":0,"shadow_size":0,"pbr":false,"internal_hdr":false,"exposure_ev":0,"bloom":false,"bloom_strength":0,"tone_mapping":"reinhard","hdr_display_output":false,"texture_filtering":"original","anisotropy":1,"denoising":"off","denoise_passes":0,"sharpen":0,"depth_of_field":false,"dof_radius":0,"taa":false,"render_scale":1,"motion_blur":false,"soft_particles":true,"particle_softness":12,"particle_glow":false,"particle_glow_gain":1,"particle_smoothing":true,"vehicle_shadows":false,"vehicle_shadow_size":0,"soft_shadows":true,"soft_shadow_light":0.03125,"enhanced_water":true,"atmosphere":true,"hdr_sky":false,"fresnel_reflections":false,"specular_aa":false,"environment_reflections":false,"fallbacks":17407})");
 
     auto fractional = custom;
     fractional.ssao_radius = .5f;
@@ -80,7 +80,7 @@ void check_diagnostics(const GraphicsCapabilities& caps, const ResolvedGraphics&
     fractional.exposure_ev = -.125f;
     fractional.bloom_strength = .75f;
     const std::string actual =
-        R"({"requested_preset":"custom","effective_preset":"custom","samples":2,"post_aa":"fxaa","ssao":true,"ssao_samples":16,"ssao_radius":0.5,"ssao_bias":0.25,"shadows":"high","shadow_cascades":4,"shadow_size":2048,"pbr":true,"internal_hdr":true,"exposure_ev":-0.125,"bloom":true,"bloom_strength":0.75,"tone_mapping":"aces","hdr_display_output":true,"texture_filtering":"original","anisotropy":1,"denoising":"standard","denoise_passes":1,"sharpen":0,"depth_of_field":false,"dof_radius":0,"taa":false,"render_scale":1,"motion_blur":false,"soft_particles":false,"particle_softness":0,"particle_glow":false,"particle_glow_gain":1,"particle_smoothing":false,"vehicle_shadows":false,"vehicle_shadow_size":0,"soft_shadows":false,"soft_shadow_light":0,"enhanced_water":false,"atmosphere":false,"hdr_sky":false,"fresnel_reflections":false,"specular_aa":false,"fallbacks":0})";
+        R"({"requested_preset":"custom","effective_preset":"custom","samples":2,"post_aa":"fxaa","ssao":true,"ssao_samples":16,"ssao_radius":0.5,"ssao_bias":0.25,"shadows":"high","shadow_cascades":4,"shadow_size":2048,"pbr":true,"internal_hdr":true,"exposure_ev":-0.125,"bloom":true,"bloom_strength":0.75,"tone_mapping":"aces","hdr_display_output":true,"texture_filtering":"original","anisotropy":1,"denoising":"standard","denoise_passes":1,"sharpen":0,"depth_of_field":false,"dof_radius":0,"taa":false,"render_scale":1,"motion_blur":false,"soft_particles":false,"particle_softness":0,"particle_glow":false,"particle_glow_gain":1,"particle_smoothing":false,"vehicle_shadows":false,"vehicle_shadow_size":0,"soft_shadows":false,"soft_shadow_light":0,"enhanced_water":false,"atmosphere":false,"hdr_sky":false,"fresnel_reflections":false,"specular_aa":false,"environment_reflections":false,"fallbacks":0})";
     assert(resolved_graphics_json(fractional) == actual);
     const auto previous_locale = std::locale();
     std::locale::global(std::locale(previous_locale, new DiagnosticLocale));
@@ -321,12 +321,12 @@ void check_particle_effects(const GraphicsCapabilities& caps) {
 void check_materials(const GraphicsCapabilities& caps) {
     GraphicSettings settings;
     const auto original = resolve_graphics(settings, caps);
-    assert(!original.fresnel_reflections && !original.specular_aa);
+    assert(!original.fresnel_reflections && !original.specular_aa && !original.environment_reflections);
     for (const auto preset : {Preset::Enhanced, Preset::Ultra}) {
         settings = {};
         settings.preset = preset;
         const auto base = resolve_graphics(settings, caps);
-        assert(base.pbr && base.fresnel_reflections && base.specular_aa);
+        assert(base.pbr && base.fresnel_reflections && base.specular_aa && base.environment_reflections);
         settings.fresnel_reflections = false;
         const auto plain = resolve_graphics(settings, caps);
         assert(!plain.fresnel_reflections && plain.specular_aa && plain.effective_preset == Preset::Custom);
@@ -334,14 +334,19 @@ void check_materials(const GraphicsCapabilities& caps) {
         settings.preset = preset;
         settings.specular_aa = false;
         const auto sharp = resolve_graphics(settings, caps);
-        assert(sharp.fresnel_reflections && !sharp.specular_aa);
-        // Both refine the PBR path: turning PBR off makes even explicit requests inert.
+        assert(sharp.fresnel_reflections && !sharp.specular_aa && sharp.environment_reflections);
+        settings = {};
+        settings.preset = preset;
+        settings.environment_reflections = false;
+        const auto dull = resolve_graphics(settings, caps);
+        assert(dull.fresnel_reflections && dull.specular_aa && !dull.environment_reflections);
+        // All refine the PBR path: turning PBR off makes even explicit requests inert.
         settings = {};
         settings.preset = preset;
         settings.pbr = false;
-        settings.fresnel_reflections = settings.specular_aa = true;
+        settings.fresnel_reflections = settings.specular_aa = settings.environment_reflections = true;
         const auto flat = resolve_graphics(settings, caps);
-        assert(!flat.pbr && !flat.fresnel_reflections && !flat.specular_aa);
+        assert(!flat.pbr && !flat.fresnel_reflections && !flat.specular_aa && !flat.environment_reflections);
     }
 }
 

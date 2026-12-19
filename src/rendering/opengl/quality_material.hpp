@@ -4,6 +4,7 @@
 #include "rendering/Material.hpp"
 #include "rendering/SourceLighting.hpp"
 #include "rendering/opengl/gl.hpp"
+#include "rendering/opengl/environment_ibl.hpp"
 #include "rendering/quality/OpenGLQuality.hpp"
 #include "rendering/quality/ModernMaterial.hpp"
 #include "rendering/quality/ShadowCascades.hpp"
@@ -152,6 +153,21 @@ uniform bool qmNormalAlphaMask;
 uniform vec3 qmViewPosition, qmSunDirection;
 uniform float qmMetallic, qmRoughness, qmReflectivity;
 uniform bool qmFresnel, qmSpecularAA; // Enhanced material refinements (PBR only).
+// Enhanced environment reflections: world IBL cube (RGBA16F GGX chain, unit 7);
+// qmEnvironmentLevels is its highest mip, 0 when this draw does not use it.
+uniform samplerCube qmEnvironment;
+uniform float qmEnvironmentLevels;
+// Enhanced Fresnel clear coat: the draw's own authored cube, GGX-prefiltered (unit 8);
+// qmCoatLevels is its highest mip, 0 to keep the authored sharp cube.
+uniform samplerCube qmCoatEnvironment;
+uniform float qmCoatLevels;
+vec4 c4_quality_cube_lod(samplerCube cube, vec3 direction, float lod) {
+#ifdef GL_ARB_shader_texture_lod
+    return textureCubeLod(cube, direction, lod);
+#else
+    return textureCube(cube, direction, lod); // Bias fallback without the extension.
+#endif
+}
 uniform sampler2D qmShadowAtlas;
 uniform int qmCascadeCount;
 uniform mat4 qmLight0, qmLight1, qmLight2, qmLight3;
@@ -203,7 +219,7 @@ vec3 c4_material_linear_to_srgb(vec3 value) {
 vec4 c4_apply_quality(vec4 result, vec4 normalSample,
                       vec3 nativeWorldPosition, vec3 nativeWorldNormal,
                       vec3 tangentView, vec3 tangentSun, vec3 sourceDirectSrgb,
-                      vec3 nativeResidualSrgb) {
+                      vec3 nativeResidualSrgb, vec3 albedoSrgb, float fog) {
     if (!qmEnhanced) return result;
     vec3 normal = qmNormal ? normalSample.rgb * 2.0 - vec3(1.0) : nativeWorldNormal;
     vec3 view = qmNormal ? tangentView : qmViewPosition - nativeWorldPosition;
@@ -223,6 +239,16 @@ vec4 c4_apply_quality(vec4 result, vec4 normalSample,
         vec3 direct = c4_quality_source_sun_metallic(
             sourceDirectSrgb, result.rgb - sourceDirectSrgb,
             qmMetallic, roughness, mask, normal, view, light);
+        if (qmEnvironmentLevels > 0.0 && qmReflectivity > 0.0) {
+            // Glossy (authored highlight) surfaces add the world environment at their
+            // roughness; the authored residual (emissive, ambient art) stays.
+            vec3 n = c4_pbr_unit(nativeWorldNormal);
+            vec3 v = c4_pbr_unit(qmViewPosition - nativeWorldPosition);
+            vec3 reflected = c4_quality_cube_lod(qmEnvironment, reflect(-v, n).xzy,
+                qmRoughness * qmEnvironmentLevels).rgb;
+            indirect += fog * c4_quality_environment_specular(
+                albedoSrgb, qmMetallic, qmRoughness, dot(n, v), reflected);
+        }
         result.rgb = indirect + direct * visibility;
         if (!qmHdr) result.rgb = clamp(c4_material_linear_to_srgb(result.rgb), 0.0, 1.0);
     } else {
@@ -245,7 +271,17 @@ struct QualityMaterialUniforms {
     GLint enhanced, hdr, pbr, normal, direct_known, view_known, alpha_mask;
     GLint metallic, roughness, reflectivity, view_position, sun_direction;
     GLint shadow_atlas, cascade_count, splits, view_depth_row, atlas_texel, soft_shadow;
-    GLint fresnel, specular_aa, view_normal;
+    GLint fresnel, specular_aa, view_normal, environment_map, environment_levels;
+    // World IBL cube for Enhanced environment reflections, set by the material program.
+    GLuint world_environment{};
+    float world_environment_levels{};
+    bool environment_reflections{};
+    // Prefiltered authored cubes for the Enhanced Fresnel coat, set by the material program.
+    GLint coat_map{}, coat_levels{};
+    const GlEnvironmentLibrary* environments{};
+    bool fresnel_coat{};
+    GLuint bound_coat{};
+    InspectionGL* gl_functions{}; // From bind_frame; bind_material has no GL handle.
     std::array<GLint, 4> light{}, tile{}, shadow_bias{};
     std::array<float, 3> frame_sun_color{}, frame_sun_direction{};
     bool pbr_enabled{};
@@ -264,6 +300,8 @@ struct QualityMaterialUniforms {
         splits = location("qmSplits"); view_depth_row = location("qmViewDepthRow");
         atlas_texel = location("qmAtlasTexel"); soft_shadow = location("qmSoftShadow");
         fresnel = location("qmFresnel"); specular_aa = location("qmSpecularAA");
+        environment_map = location("qmEnvironment"); environment_levels = location("qmEnvironmentLevels");
+        coat_map = location("qmCoatEnvironment"); coat_levels = location("qmCoatLevels");
         view_normal = location("qmViewNormal");
         constexpr const char* lights[]{"qmLight0", "qmLight1", "qmLight2", "qmLight3"};
         constexpr const char* tiles[]{"qmTile0", "qmTile1", "qmTile2", "qmTile3"};
@@ -287,6 +325,21 @@ struct QualityMaterialUniforms {
         u.integer(enhanced, active); u.integer(hdr, active && settings->internal_hdr);
         u.integer(fresnel, pbr_enabled && settings->fresnel_reflections);
         u.integer(specular_aa, pbr_enabled && settings->specular_aa);
+        environment_reflections = pbr_enabled && settings->environment_reflections && world_environment;
+        u.scalar(environment_levels, 0.0f);
+        // Always unit 7 (outside the material's cached units 0..5 and the shadow atlas 6):
+        // a samplerCube left on unit 0 would clash with baseImage and fail every draw.
+        u.integer(environment_map, 7);
+        u.integer(coat_map, 8); // Same sampler-type rule as unit 7.
+        u.scalar(coat_levels, 0.0f);
+        fresnel_coat = pbr_enabled && settings->fresnel_reflections && environments;
+        gl_functions = &gl;
+        bound_coat = 0;
+        if (environment_reflections) {
+            GLint previousActive{}; glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActive);
+            gl.glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_CUBE_MAP, world_environment);
+            gl.glActiveTexture(static_cast<GLenum>(previousActive));
+        }
         u.integer(view_known, visuals.view_inputs_known);
         const std::array<float, 3> eye{visuals.view_position[0], visuals.view_position[2], visuals.view_position[1]};
         const std::array<float, 3> sun{visuals.sun_direction[0], visuals.sun_direction[2], visuals.sun_direction[1]};
@@ -402,6 +455,18 @@ struct QualityMaterialUniforms {
         u.scalar(metallic, modern[0]); u.scalar(roughness, modern[1]);
         u.scalar(reflectivity, modern[2]);
         u.vec3(sun_direction, sourceSunDirection);
+        u.scalar(environment_levels, pbr_active && environment_reflections &&
+            !rendering::material_uses_cube(material.technique) ? world_environment_levels : 0.0f);
+        const GlEnvironmentCube* coat = pbr_active && fresnel_coat &&
+            rendering::material_uses_cube(material.technique) && material.material_skins[0]
+            ? environments->find(*material.material_skins[0]) : nullptr;
+        if (coat && coat->prefiltered != bound_coat) {
+            GLint previousActive{}; glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActive);
+            gl_functions->glActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_CUBE_MAP, coat->prefiltered);
+            gl_functions->glActiveTexture(static_cast<GLenum>(previousActive));
+            bound_coat = coat->prefiltered;
+        }
+        u.scalar(coat_levels, coat ? coat->max_level : 0.0f);
     }
 };
 

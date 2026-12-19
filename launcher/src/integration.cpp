@@ -44,9 +44,12 @@
 #include <cctype>
 #include <functional>
 #include <cstdio>
+#include <exception>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <string>
+#include "core/settings.hpp"
 
 QString validateAssets(const QString &root);
 bool isNativeElf(const QString &path);
@@ -1113,90 +1116,54 @@ void Scenario::nativeEvidence() {
     QFile settings(settingsPath);
     if (!settings.open(QIODevice::ReadOnly)) { fail("Cannot read real native runtime settings: " + settingsPath); return; }
     nativeSettings_ = settings.readAll();
-    std::istringstream stream(nativeSettings_.toStdString());
-    std::string key, text;
-    QJsonObject persisted;
-    bool valid = true;
-    while (stream >> key) {
-        if (persisted.contains(QString::fromStdString(key))) { valid = false; break; }
-        if (key == "game_dir" || key == "renderer" || key == "ui_pack" || key == "world_texture_pack") {
-            stream >> std::ws;
-            if (stream.peek() != '"' || !(stream >> std::quoted(text))) { valid = false; break; }
-            const auto next = stream.peek();
-            if (next != std::char_traits<char>::eof() && !std::isspace(static_cast<unsigned char>(next))) {
-                valid = false; break;
-            }
-            persisted[QString::fromStdString(key)] = QString::fromStdString(text);
-        } else if (key == "quality" || key == "post_aa" || key == "shadows" || key == "tone_map"
-            || key == "texture_filter" || key == "denoising" || key == "fullscreen_mode" || key == "language"
-            || key == "frame_interpolation" || key == "world_texture_pack_enabled" || key == "hud_layout") {
-            if (!(stream >> text)) { valid = false; break; }
-            const bool accepted = key == "quality"
-                ? (text == "original" || text == "enhanced" || text == "ultra" || text == "custom")
-                : key == "post_aa" ? (text == "off" || text == "fxaa")
-                : key == "shadows" ? (text == "off" || text == "low" || text == "high")
-                : key == "tone_map" ? (text == "reinhard" || text == "aces" || text == "neutral")
-                : key == "texture_filter" ? (text == "original" || text == "trilinear" || text == "anisotropic")
-                : key == "fullscreen_mode" ? (text == "borderless" || text == "exclusive")
-                : key == "language" ? (text == "en" || text == "tr")
-                : key == "frame_interpolation" || key == "world_texture_pack_enabled"
-                    ? (text == "auto" || text == "off" || text == "on")
-                : key == "hud_layout" ? (text == "auto" || text == "centered" || text == "edges")
-                : (text == "off" || text == "standard" || text == "high");
-            if (!accepted) { valid = false; break; }
-            persisted[QString::fromStdString(key)] = QString::fromStdString(text);
-        } else if (key == "exposure_ev") {
-            double value = 0;
-            if (!(stream >> value) || !std::isfinite(value) || value < -10 || value > 10) { valid = false; break; }
-            persisted[QString::fromStdString(key)] = value;
-        } else if (key == "fullscreen" || key == "vsync" || key == "ssao" || key == "pbr"
-            || key == "internal_hdr" || key == "bloom" || key == "backend_override"
-            || key == "gamepad" || key == "vibration" || key == "ui_pack_enabled" || key == "soft_particles"
-            || key == "particle_glow" || key == "particle_smoothing" || key == "dof") {
-            if (!(stream >> text) || (text != "on" && text != "off")) { valid = false; break; }
-            persisted[QString::fromStdString(key)] = text == "on";
-        } else if (key == "source_atq" || key == "source_mtq" || key == "source_stq"
-            || key == "source_cgm" || key == "source_shq" || key == "source_ano" || key == "source_bloom") {
-            int value = 0;
-            const int maximum = key == "source_stq" || key == "source_cgm" ? 3
-                : key == "source_ano" || key == "source_bloom" ? 1 : 2;
-            if (!(stream >> value) || value < 0 || value > maximum) { valid = false; break; }
-            persisted[QString::fromStdString(key)] = value;
-        } else if (key == "refresh_rate" || key == "music_volume" || key == "effects_volume"
-            || key == "gamepad_deadzone" || key.rfind("bind_", 0) == 0) {
-            // runtime.conf v2 options; written by the game only when non-default.
-            static const std::array<std::string, 8> binds{"bind_accelerate", "bind_brake", "bind_left", "bind_right",
-                                                          "bind_transform", "bind_jump", "bind_handbrake", "bind_camera"};
-            int value = 0;
-            const bool bind = key.rfind("bind_", 0) == 0;
-            if ((bind && std::find(binds.begin(), binds.end(), key) == binds.end()) || !(stream >> value)
-                || (key == "refresh_rate" && (value < 1 || value > 1000))
-                || ((key == "music_volume" || key == "effects_volume") && (value < 0 || value > 100))
-                || (key == "gamepad_deadzone" && (value < 5 || value > 90))
-                || (bind && (value < 0 || value > 511))) { valid = false; break; }
-            persisted[QString::fromStdString(key)] = value;
-        } else if (key == "version" || key == "width" || key == "height" || key == "frame_limit"
-            || key == "rt_effects" || key == "msaa" || key == "sharpen") {
-            int value = 0;
-            if (!(stream >> value) || (key == "rt_effects" && (value < 0 || value > 7))
-                || (key == "sharpen" && (value < 0 || value > 100))
-                || (key == "msaa" && value != 1 && value != 2 && value != 4 && value != 8)) { valid = false; break; }
-            persisted[QString::fromStdString(key)] = value;
-        } else { valid = false; break; }
+    // Validity is the game's own: the same c4_settings reader the native binary uses, so new runtime.conf
+    // keys never drift from a launcher copy. The exact-contents check below is schema-agnostic text.
+    QString loadError;
+    try {
+        c4::load_settings(QFile::encodeName(settingsPath).toStdString());
+    } catch (const std::exception &error) {
+        loadError = QString::fromLocal8Bit(error.what());
     }
-    QJsonObject expectedSettings{{"version", 2}, {"game_dir", sourceRoot}, {"renderer", "opengl"},
+    QJsonObject persisted;
+    bool valid = loadError.isEmpty();
+    for (const QByteArray &line : nativeSettings_.split('\n')) {
+        if (!valid || line.trimmed().isEmpty()) continue;
+        std::istringstream fields(line.toStdString());
+        std::string key, text;
+        fields >> key >> std::ws;
+        if (fields.peek() == '"') fields >> std::quoted(text);
+        else std::getline(fields, text);
+        const QString name = QString::fromStdString(key);
+        // material_override may legally repeat; this scenario requests none, so a repeat is a mismatch either way.
+        if (persisted.contains(name)) { valid = false; break; }
+        persisted[name] = QString::fromStdString(text).trimmed();
+    }
+    const auto conf = [](const QJsonValue &value) {
+        if (value.isBool()) return QString(value.toBool() ? "on" : "off");
+        if (value.isDouble()) {
+            std::ostringstream number;
+            const double number_value = value.toDouble();
+            if (number_value == std::floor(number_value)) number << static_cast<long long>(number_value);
+            else number << std::setprecision(std::numeric_limits<float>::max_digits10) << static_cast<float>(number_value);
+            return QString::fromStdString(number.str());
+        }
+        return value.toString();
+    };
+    QJsonObject expectedSettings;
+    const QJsonObject requiredSettings{{"version", c4::settings_version}, {"game_dir", sourceRoot}, {"renderer", "opengl"},
         {"width", 640}, {"height", 480}, {"fullscreen", false}, {"vsync", false},
         {"frame_limit", 75}, {"rt_effects", 0}, {"quality", "original"}};
+    for (auto it = requiredSettings.begin(); it != requiredSettings.end(); ++it) expectedSettings.insert(it.key(), conf(it.value()));
     for (auto it = requestedQuality_.begin(); it != requestedQuality_.end(); ++it) {
         if (it.key() == "preset") continue;
         const QString nativeKey = it.key() == "samples" ? "msaa"
             : it.key() == "tone_mapping" ? "tone_map"
             : it.key() == "texture_filtering" ? "texture_filter" : it.key();
-        expectedSettings.insert(nativeKey, it.value());
+        expectedSettings.insert(nativeKey, conf(it.value()));
     }
-    if (!check(valid && stream.eof() && persisted == expectedSettings,
+    if (!check(valid && persisted == expectedSettings,
         "native_runtime_conf_persisted_exact_requested_original_source_graphics_and_optional_overrides",
-        {{"path", settingsPath}, {"settings", persisted}, {"expected", expectedSettings}})
+        {{"path", settingsPath}, {"settings", persisted}, {"expected", expectedSettings}, {"load_error", loadError}})
         || !screenshot(!readinessStarted_ ? "08-native-startup-child-finished"
             : requestedQuality_.size() > 1 ? "08-native-custom-child-finished" : "08-native-original-ready-child-finished")) return;
     if (!readinessStarted_) {

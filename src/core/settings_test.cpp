@@ -1089,10 +1089,13 @@ int main() {
     }
     {
         // Material shading overrides: on/off flags, written to runtime.conf only when set.
-        const auto materials = parse({"--fresnel-reflections", "off", "--specular-aa", "on"}).settings;
-        assert(materials.graphics.fresnel_reflections == false && materials.graphics.specular_aa == true);
-        assert(!parse({}).settings.graphics.fresnel_reflections && !parse({}).settings.graphics.specular_aa);
-        for (const char* flag : {"--fresnel-reflections", "--specular-aa"})
+        const auto materials = parse({"--fresnel-reflections", "off", "--specular-aa", "on",
+                                      "--environment-reflections", "off"}).settings;
+        assert(materials.graphics.fresnel_reflections == false && materials.graphics.specular_aa == true &&
+               materials.graphics.environment_reflections == false);
+        assert(!parse({}).settings.graphics.fresnel_reflections && !parse({}).settings.graphics.specular_aa &&
+               !parse({}).settings.graphics.environment_reflections);
+        for (const char* flag : {"--fresnel-reflections", "--specular-aa", "--environment-reflections"})
             for (const char* value : {"1", "yes", ""}) rejects([&] { parse({flag, value}); });
         const auto path = std::filesystem::temp_directory_path() /
             ("c4-material-settings-" + std::to_string(::getpid()) + ".conf");
@@ -1100,11 +1103,13 @@ int main() {
         {
             std::ifstream saved(path);
             const std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
-            for (const char* key : {"fresnel_reflections", "specular_aa"}) assert(text.find(key) == std::string::npos);
+            for (const char* key : {"fresnel_reflections", "specular_aa", "environment_reflections"})
+                assert(text.find(key) == std::string::npos);
         }
         c4::save_settings(path, materials);
         const auto loaded = c4::load_settings(path);
-        assert(loaded.graphics.fresnel_reflections == false && loaded.graphics.specular_aa == true);
+        assert(loaded.graphics.fresnel_reflections == false && loaded.graphics.specular_aa == true &&
+               loaded.graphics.environment_reflections == false);
         assert(c4::rendering::quality::requested_profile(loaded.graphics) == c4::rendering::quality::Preset::Custom);
         { std::ofstream old(path, std::ios::trunc); old << "version 1\nspecular_aa on\n"; }
         bool rejected = false;

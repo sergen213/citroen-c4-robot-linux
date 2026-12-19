@@ -16,10 +16,15 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QStandardItemModel>
+#include <QTemporaryDir>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <algorithm>
+#include <array>
 #include <exception>
 #include <initializer_list>
+#include <stdexcept>
+#include <string_view>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -413,22 +418,44 @@ QString RuntimeControls::save() {
     return {};
 }
 
-QStringList RuntimeControls::arguments() const {
+QStringList RuntimeControls::arguments(QString& error) const {
+    // The persisted graphics lines are exactly those the game's own writer adds for baseline_.graphics over a
+    // bare preset, so every graphics key c4_settings knows (today's and future ones) is found without a copy
+    // of its key table. runtime.conf graphics keys and their command-line options share names (--key-name).
+    QTemporaryDir directory;
+    const auto written = [&](const c4::Settings& settings, const char* name) {
+        const QString path = directory.path() + "/" + name;
+        c4::save_settings(QFile::encodeName(path).toStdString(), settings);
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error(file.errorString().toStdString());
+        return file.readAll().split('\n');
+    };
     QStringList result;
-    for (const auto& material : baseline_.graphics.material_overrides) {
-        // Same record format and precision as runtime.conf, so the game restores the exact values.
-        std::ostringstream record;
-        record << material.material_name << '=' << std::setprecision(std::numeric_limits<float>::max_digits10)
-               << material.metallic << ',' << material.roughness;
-        if (material.reflectivity) record << ',' << *material.reflectivity;
-        result << "--material-override" << QString::fromStdString(std::move(record).str());
+    try {
+        if (!directory.isValid()) throw std::runtime_error(directory.errorString().toStdString());
+        c4::Settings bare = baseline_;
+        bare.graphics = {};
+        bare.graphics.preset = baseline_.graphics.preset;
+        bare.graphics.backend_override = baseline_.graphics.backend_override;
+        auto unchanged = written(bare, "bare.conf");
+        for (const QByteArray& line : written(baseline_, "persisted.conf")) {
+            if (const auto index = unchanged.indexOf(line); index >= 0) { unchanged.removeAt(index); continue; }
+            std::istringstream fields(line.toStdString());
+            std::string key, value;
+            fields >> key >> std::ws;
+            if (fields.peek() == '"') fields >> std::quoted(value);
+            else std::getline(fields, value);
+            // The launcher's own Graphics controls (QualityControls::arguments) already pass these.
+            static constexpr std::array<std::string_view, 11> launcherOwned{
+                "msaa", "post_aa", "ssao", "shadows", "pbr", "internal_hdr", "bloom", "exposure_ev", "tone_map",
+                "texture_filter", "denoising"};
+            if (std::find(launcherOwned.begin(), launcherOwned.end(), key) != launcherOwned.end()) continue;
+            result << "--" + QString::fromStdString(key).replace('_', '-') << QString::fromStdString(value);
+        }
+    } catch (const std::exception& failure) {
+        error = text("Cannot read the graphics settings stored in runtime.conf: ",
+                     "runtime.conf içindeki grafik ayarları okunamıyor: ") + QString::fromLocal8Bit(failure.what());
+        return {};
     }
-    const auto& graphics = baseline_.graphics;
-    for (const auto& [option, value] : {std::pair{"--soft-particles", graphics.soft_particles},
-                                        std::pair{"--particle-glow", graphics.particle_glow},
-                                        std::pair{"--particle-smoothing", graphics.particle_smoothing}})
-        if (value) result << option << (*value ? "on" : "off");
-    if (graphics.depth_of_field) result << "--dof" << (*graphics.depth_of_field ? "on" : "off");
-    if (graphics.sharpen) result << "--sharpen" << QString::number(*graphics.sharpen);
     return result;
 }

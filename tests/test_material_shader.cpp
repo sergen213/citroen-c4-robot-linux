@@ -2586,29 +2586,38 @@ void modern_environment_checks() {
     const auto source_bytes = authored.texels;
     const auto retained_authored_bytes = authored.authored_dds;
     const auto environment = prepare_modern_environment(authored);
-    require(environment.irradiance.width == 8 && environment.irradiance.height == 8 &&
+    // A tiny authored cube still gets the 128-texel sharpest level and a chain down to 4 texels.
+    require(environment.irradiance.width == 16 && environment.irradiance.height == 16 &&
             environment.irradiance.face_count == 6 && environment.irradiance.mip_levels.empty() &&
-            environment.prefiltered.width == 32 && environment.prefiltered.height == 32 &&
+            environment.prefiltered.width == 128 && environment.prefiltered.height == 128 &&
             environment.prefiltered.face_count == 6 && environment.prefiltered.mip_levels.size() == 5,
             "native IBL has separate irradiance and complete roughness cube chain");
-    std::array<int,4> linear{};
+    constexpr std::size_t texel = c4::rendering::quality::ModernEnvironment::texel_bytes;
+    // RGBA16F texels: decode binary16 (normal and subnormal finite values).
+    const auto half_at = [](const std::vector<std::uint8_t>& bytes, std::size_t index) {
+        const auto bits = static_cast<std::uint16_t>(bytes[index * 2] | (bytes[index * 2 + 1] << 8));
+        const int exponent = (bits >> 10) & 31, mantissa = bits & 1023;
+        const float magnitude = exponent ? std::ldexp(1.f + mantissa / 1024.f, exponent - 15)
+                                         : std::ldexp(mantissa / 1024.f, -14);
+        return bits & 0x8000 ? -magnitude : magnitude;
+    };
+    std::array<float,4> linear{};
     for (unsigned channel = 0; channel < 3; ++channel) {
         const float s = color[channel] / 255.f;
-        linear[channel] = static_cast<int>(std::lround(255.f *
-            (s <= .04045f ? s / 12.92f : std::pow((s + .055f) / 1.055f,2.4f))));
+        linear[channel] = s <= .04045f ? s / 12.92f : std::pow((s + .055f) / 1.055f,2.4f);
     }
-    linear[3] = 255;
+    linear[3] = 1.f;
     for (const auto* bytes : {&environment.irradiance.rgba,&environment.prefiltered.rgba,
                               &environment.prefiltered.mip_rgba})
-        for (std::size_t i = 0; i < bytes->size(); ++i)
-            require(std::abs(static_cast<int>((*bytes)[i]) - linear[i % 4]) <= 1,
+        for (std::size_t i = 0; i < bytes->size() / 2; ++i)
+            require(std::abs(half_at(*bytes, i) - linear[i % 4]) <= 2.e-3f,
                     "constant authored sRGB cube preserves linear irradiance/pi and every GGX mip");
     std::size_t offset = 0;
-    unsigned dimension = 16;
+    unsigned dimension = 64;
     for (const auto& mip : environment.prefiltered.mip_levels) {
         require(mip.width == dimension && mip.height == dimension && mip.offset == offset,
                 "roughness mip offsets retain six tightly packed faces");
-        offset += static_cast<std::size_t>(dimension) * dimension * 4 * 6;
+        offset += static_cast<std::size_t>(dimension) * dimension * texel * 6;
         dimension /= 2;
     }
     require(offset == environment.prefiltered.mip_rgba.size() && authored.texels == source_bytes &&
@@ -2622,10 +2631,10 @@ void modern_environment_checks() {
     }
     const auto directional_bytes = authored.texels;
     const auto directional = prepare_modern_environment(authored);
-    const auto raw_center = directional.prefiltered.rgba[(16 * 32 + 16) * 4];
-    const auto rough_center = directional.prefiltered.mip_rgba[
-        directional.prefiltered.mip_levels.back().offset];
-    require(raw_center == 255 && rough_center > 0 && rough_center < raw_center &&
+    const auto raw_center = half_at(directional.prefiltered.rgba, (64 * 128 + 64) * 4);
+    const auto rough_center = half_at(directional.prefiltered.mip_rgba,
+        directional.prefiltered.mip_levels.back().offset / 2);
+    require(std::abs(raw_center - 1.f) <= 1.e-3f && rough_center > 0.f && rough_center < raw_center &&
             authored.texels == directional_bytes && authored.authored_dds == retained_authored_bytes,
             "directional authored cube genuinely blurs with roughness rather than renaming raw data");
     const auto rejects = [&](const c4::assets::GpuImage& malformed) {

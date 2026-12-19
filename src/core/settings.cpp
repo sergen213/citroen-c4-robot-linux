@@ -38,7 +38,8 @@ constexpr auto graphics_options = std::to_array<std::pair<std::string_view, std:
     {"--vehicle-shadows", "vehicle_shadows"}, {"--soft-shadows", "soft_shadows"},
     {"--enhanced-water", "enhanced_water"}, {"--atmosphere", "atmosphere"}, {"--hdr-sky", "hdr_sky"},
     {"--rt-resolution-scale", "rt_resolution_scale"}, {"--rt-ray-budget", "rt_ray_budget"},
-    {"--fresnel-reflections", "fresnel_reflections"}, {"--specular-aa", "specular_aa"}
+    {"--fresnel-reflections", "fresnel_reflections"}, {"--specular-aa", "specular_aa"},
+    {"--environment-reflections", "environment_reflections"}
 });
 
 struct SourceOption {
@@ -224,6 +225,7 @@ void graphic_option(GraphicSettings& graphics, std::string_view key, std::string
     }
     else if (key == "rt_ray_budget") graphics.rt_ray_budget = number<unsigned>(value, 1, 8, key);
     else if (key == "fresnel_reflections") graphics.fresnel_reflections = toggle(value, key);
+    else if (key == "environment_reflections") graphics.environment_reflections = toggle(value, key);
     else if (key == "specular_aa") graphics.specular_aa = toggle(value, key);
     else if (key == "dof") graphics.depth_of_field = toggle(value, key);
     else if (key == "taa") graphics.taa = toggle(value, key);
@@ -501,7 +503,7 @@ Settings load_settings(const std::filesystem::path& path) {
         "world_texture_pack", "world_texture_pack_enabled", "sharpen", "dof", "hud_layout",
         "vehicle_shadows", "soft_shadows", "enhanced_water", "atmosphere", "hdr_sky",
         "rt_resolution_scale", "rt_ray_budget", "fresnel_reflections", "specular_aa",
-        "taa", "render_scale", "motion_blur"
+        "taa", "render_scale", "motion_blur", "environment_reflections"
     });
     std::bitset<keys.size()> seen;
     int version = 0;
@@ -633,6 +635,8 @@ void save_settings(const std::filesystem::path& path, const Settings& settings) 
     if (graphics.fresnel_reflections)
         output << "fresnel_reflections " << (*graphics.fresnel_reflections ? "on" : "off") << '\n';
     if (graphics.specular_aa) output << "specular_aa " << (*graphics.specular_aa ? "on" : "off") << '\n';
+    if (graphics.environment_reflections)
+        output << "environment_reflections " << (*graphics.environment_reflections ? "on" : "off") << '\n';
     if (graphics.depth_of_field) output << "dof " << (*graphics.depth_of_field ? "on" : "off") << '\n';
     if (graphics.taa) output << "taa " << (*graphics.taa ? "on" : "off") << '\n';
     if (graphics.render_scale) output << "render_scale " << *graphics.render_scale << '\n';
@@ -955,6 +959,9 @@ Usage: citroen-c4-robot [options]
                          mirrors (raster and RT; needs PBR); omitted Enhanced/Ultra=on
   --specular-aa on|off   Override specular anti-aliasing of sun highlights (no sparkle on
                          normal-mapped roads/paint; needs PBR); omitted Enhanced/Ultra=on
+  --environment-reflections on|off Override sky reflections on metals and glossy surfaces
+                         without their own reflection map (cables, rails; needs PBR);
+                         omitted Enhanced/Ultra=on
   --exposure-ev EV       Override exposure, finite decimal -10..10
   --tone-map reinhard|aces|neutral Override tone mapping; neutral (Enhanced/Ultra default)
                          keeps the original colours and only rolls off highlights

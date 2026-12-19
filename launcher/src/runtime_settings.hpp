@@ -48,9 +48,9 @@ public:
     // An invalid runtime.conf is never written; its error is returned by loadError() instead.
     QString save();
     QString loadError() const { return loadError_; }
-    // Re-emits persisted graphics fields the launcher has no control for (material, particle, sharpen, DoF):
-    // the launcher's --quality resets the game's graphics state.
-    QStringList arguments() const;
+    // Re-emits every persisted graphics field the launcher has no control for (materials and the enhanced
+    // options), derived from the game's own writer: the launcher's --quality resets the game's graphics state.
+    QStringList arguments(QString& error) const;
     void setFullscreen(bool fullscreen);
     c4::Settings requested() const;
 
