@@ -65,6 +65,8 @@ Examples from the code:
 
 Each entity's current pose is kept in `VisualState` (`frame`, `next_frame`, `sample`) in [src/game/GameState.hpp](../src/game/GameState.hpp).
 
+Optional frame interpolation (0.1.5) blends object positions and the camera between ticks, but not animation frames. Poses still change at 32 Hz ([physics.md](physics.md#frame-interpolation-optional-015)).
+
 ## Robot conversion
 
 Code: [src/game/RobotController.cpp](../src/game/RobotController.cpp), phases in [RobotController.hpp:9–12](../src/game/RobotController.hpp).
@@ -81,7 +83,8 @@ The player presses **D** during a race to convert. **S** jumps as the robot. **D
 3. Advance `i` by `6.25 / 0.7 × t` while `i < 86.666`, then by `6.25 / 0.925 × t`.
 4. When `i > 100`: play `robot_zipla_dus_wav` and enter the `running` phase.
 
-Derived from step 3 (arithmetic, not a measurement): about 0.61 s to reach 86.666 %, then about 0.12 s more. Total ≈ 0.73 s, about 24 native ticks.
+Derived from step 3 (arithmetic): about 0.61 s to reach 86.666 %, then about 0.12 s more. Total ≈ 0.73 s, about 24 native ticks.
+Measured since 0.1.5: conversion took exactly 24 ticks in every tested condition ([Transformation test matrix](#transformation-test-matrix-015)).
 
 The shadow cross-fade runs at `6.25 / 0.7` (`RobotController.cpp:83–89`, `:106–118`).
 
@@ -109,6 +112,46 @@ The car then finishes with a settling animation from frame 27.273 ([src/game/Veh
 
 Some phases deliberately keep original quirks, for example advancing a path twice per loop (`RobotController.cpp:284`).
 
+## Transformation test matrix (0.1.5)
+
+Test: `c4_transform_matrix_source_boundary` ([tests/test_transform_matrix.cpp](../tests/test_transform_matrix.cpp)), about 25 s on real assets.
+One condition uses a recorded route (`tests/data/transform_turbo_route.input`, frames 345–578 of the two-lap route) to reach a real pickup and fire a real turbo.
+
+**Result: no native defects (CONFIRMED within the tested conditions).** Every odd value traced back to the original `robot_fizik.wdl` / `arac_fizik.wdl` logic. Where the original is odd, the test now checks for the original behaviour.
+
+**Conditions tested.** D pressed while stationary, accelerating, braking, turning, boosting, reversing, near an obstacle and airborne. Robot jump and rail with and without D. D back from slide, coast, brake and idle. D pressed every 1, 2 and 3 ticks for 480 ticks.
+
+**What always holds:**
+
+- Conversion takes 24 ticks.
+- Pose and camera values stay finite. Tilt and roll stay within 2.1°.
+- Only `aracgovde` collides; every other player part is passable.
+- Exactly one model (car or robot) is visible, with all its parts.
+- No mesh vertex is ever more than about 353 units from the body.
+- Every phase change follows the original coroutine graph.
+
+**D is ignored when the original ignores it:**
+
+- during conversion and during the reverse (the reverse always ends in car mode);
+- during free jumps and rails (same tick count and phases with and without D);
+- on the car's first tick back, so the soonest re-conversion is the next tick.
+- D during an entry blend is held until the blend ends, 6–9 ticks later.
+
+### Original quirks kept on purpose
+
+These look like bugs, but the original does the same. Each has its source line.
+
+1. **Two moves on a handoff tick.** On D back, S jump, and robot coast/brake/slide changes, the body moves about twice as far for one tick. The robot routine moves, then the routine it hands off to moves again before its first `wait(1)` (`robot_fizik.wdl:3953-4030`, `2681-2747`, `1079-1084`). The test allows at most 2.2×.
+2. **Reversing car.** Conversion keeps the negative speed, then clamps it to 0 (`robot_fizik.wdl:4081`). This gives a one-tick velocity change of 11.35.
+3. **Car pose pop when settling starts.** `robot_geridonus_fx` runs one settling step, then `arac_fizik_fx()` re-poses the car at `inis` 100 (`arac_fizik.wdl:1104-1113`). The settle loop (`381-401`) resumes on the next tick, so the car pose jumps 8.2–8.9 frames for one tick.
+4. **Pose snaps with no blend.** Running → fold (D entry 0 has no blend loop, `robot_fizik.wdl:947-1060`), running → jump, and fold → `donus` (`loc_i=60-(loc_i-100)/2.5`). Vertices move up to 106 units in one tick here, against up to 55 inside a phase.
+5. **Rail exit teleport.** The hidden body jumps 1014 units to the ground point at `rail_ground` → `rail_exit` (`try_ground`). The visible robot stays smooth because it rides the camera target.
+6. **No camera collision.** `camera_ingame_fx` (`arac_fizik.wdl:2155-3008`) has no `c_trace`. On a rail, the line from target to camera passes through level geometry for 37 ticks. The test reports this; it does not fail on it.
+7. **The robot jump is animation only.** In a free jump the body stays on the ground (clearance 1.0).
+8. **Holding D keeps toggling** car → robot → car (`arac_fizik.wdl:1140,1191` plus the D check in `robot_kosma_fx`).
+
+**Not covered:** hang paths. No hang path is near any route the test drives; rail paths were tested instead. The airborne case lifts the car 120 units by hand, then real gravity takes over.
+
 ## Inspecting a pose
 
 A frozen 50 % `donus` pose on the real robot body ([README.md](../README.md), "Expanded scene/animation/audio interfaces"):
@@ -121,6 +164,15 @@ A frozen 50 % `donus` pose on the real robot body ([README.md](../README.md), "E
 ```
 
 This shows one pose. It does not run controller timing.
+
+To list a model's clips and frames as JSON, without a window:
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app \
+  --dump-animations 'kaynak_kap.rc4::c4_robot_kaporta.mdl'
+```
+
+`--dump-skeleton` on the same model reports 0 bones, because every original model is vertex-animated. It lists the groups and frames that exist.
 
 ## Recovered versus unknown
 
@@ -141,5 +193,7 @@ This shows one pose. It does not run controller timing.
 
 ## Tests
 
-- `c4_robot_phase_source_boundary` — robot phases on real assets ([src/game/CMakeLists.txt:64](../src/game/CMakeLists.txt), [RobotPhaseTest.cpp](../src/game/RobotPhaseTest.cpp)).
+- `c4_robot_phase_source_boundary` — robot phases on real assets ([src/game/CMakeLists.txt:69](../src/game/CMakeLists.txt), [RobotPhaseTest.cpp](../src/game/RobotPhaseTest.cpp)).
+- `c4_transform_matrix_source_boundary` — car ↔ robot conversion in many driving states ([src/game/CMakeLists.txt:72](../src/game/CMakeLists.txt), [tests/test_transform_matrix.cpp](../tests/test_transform_matrix.cpp)).
+- `c4_self_test` — includes the `transformation`, `robot_movement` and `return_to_vehicle` steps (`--self-test`).
 - `native_animation_behavior` ([tests/test_animation.cpp](../tests/test_animation.cpp), registered in [src/assets/CMakeLists.txt](../src/assets/CMakeLists.txt)) — sampling rules.

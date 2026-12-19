@@ -38,6 +38,9 @@ The docs record tool versions, not a distribution name. Packaging records refer 
 
 - **Private KWin (Wayland):** signed 0.1.1 native game on a task-owned KWin with private HOME/XDG and D-Bus; composited 1920×1080 output was captured ([KNOWN_ISSUES.md](KNOWN_ISSUES.md), "signed012 private Wayland").
 - **Private Xvfb + llvmpipe (X11, software OpenGL):** real-pointer UI flow on the 0.1.4 release binary ([PROGRESS.md](PROGRESS.md), "Real-pointer UI flow on the release binary"). The `native-x11-window` CTest also runs under `xvfb-run` when available ([CMakeLists.txt](../CMakeLists.txt)).
+- **Private Xvfb, 0.1.5 checks:** the in-game Settings menu with real mouse and keyboard (`work/verification/settings-agent/`), Turkish text screens (`work/verification/turkish-text/`) and the Enhanced UI pack at 3840×2160 on OpenGL. Vulkan does not run on Xvfb here (no DRI3).
+- **Private KWin, hardware Vulkan (0.1.5):** frame interpolation was measured there at 320×240 with a 240 fps cap (RenderInterpolation report). Starting fullscreen also worked there: borderless gave 2560×1440, exclusive gave 1920×1080 (InGameSettings report).
+- **No display at all (0.1.5):** `--headless` and `--self-test` need no window, GPU or audio device. `c4_self_test` passed in the 38/38 CTest run ([log](../work/verification/integration-ctest-001.log)).
 
 ### Clean container fixture
 
@@ -66,25 +69,34 @@ Notes:
 - Vulkan is optional at run time: the game and launcher have no hard `DT_NEEDED` dependency on `libvulkan` ([README.md](../README.md)). Vulkan shaders target Vulkan 1.3.
 - The AppImage runs without FUSE using `--appimage-extract-and-run` or `--appimage-extract` ([README.md](../README.md), "Native packaging and release checks").
 - A gamepad that fails to open while hot-plugging no longer ends the game (fixed in 0.1.4, [PROGRESS.md](PROGRESS.md), "Gamepad hot-plug fix").
+- Gamepad driving, menu navigation and rumble (0.1.5) were built but **never tried with a real controller**. Layout: RT accelerate, LT brake, stick or d-pad steer, A jump, B hand brake, X camera, Y car/robot, Start pause, Back help.
+- Choosing fullscreen from inside the Settings menu was not tested on a desktop with a window manager. On Xvfb (no window manager) Apply refuses it and keeps the old window.
 
 ## Turkish text and encoding
 
 The original game is Turkish. The installer is the `Win_TR` build ([README.md](../README.md), "Import user-owned original assets") and the help file is `C4 Robot Yardım.htm`.
 
 **In-game bitmap text.**
-The original bitmap font sheets index cells by the character byte ([src/game/ui/UiResources.cpp:180–191](../src/game/ui/UiResources.cpp)). The native code maps text to **Windows-1254** bytes for this lookup.
-Native strings are UTF-8. Each character is decoded and mapped to Windows-1254 by `windows1254` (`UiResources.cpp:27–35`):
+The original strings are **Windows-1254** bytes, not UTF-8: 66 Turkish string literals in the original scripts are all invalid as UTF-8 (TurkishText report).
+The font sheets (`Time_beyaz_font0..3`, `C4.wdl:180-183`) have 256 cells, one per byte value. `Painter::bitmap_text` uses the byte as the cell number ([src/game/ui/UiResources.cpp:246–247](../src/game/ui/UiResources.cpp)).
+Native strings are UTF-8. Each character is decoded and mapped to its Windows-1254 byte by `windows1254` (`UiResources.cpp:30–50`):
 
 - `Ğ ğ İ ı Ş ş` map to `0xD0 0xF0 0xDD 0xFD 0xDE 0xFE`.
-- `€` maps to `0x80`, `’` to `0x92`.
-- Other characters up to U+00FF keep their code. Everything else, and invalid UTF-8, becomes `?` (`UiResources.cpp:10–25`, `:33`).
+- The Windows-1254 characters in 0x80–0x9F (`€ ‚ „ … – — • ™ ’` and the rest) map to their real cells. Before 0.1.5 most of them were drawn as `?`.
+- `Ð ð Ý ý Þ þ` become `?`. Windows-1254 has no cell for them; before 0.1.5 they were drawn as `Ğ ğ İ ı Ş ş`.
+- Other characters from U+00A0 to U+00FF keep their code. Everything else, including control codes U+0080–U+009F and invalid UTF-8, becomes `?`.
+
+All 12 Turkish letters (ç ğ ı İ ö ş ü and capitals) render correctly in all 4 resolution tiers. Each has its own glyph, different from its ASCII lookalike. Test: `c4_turkish_text_source_boundary`. Crops: `work/verification/turkish-text/`.
+"MENEÜYE" in the pause question is the original game's own typo.
 
 Example: native UI strings such as "ÖZEL TEŞEKKÜR" are stored as UTF-8 in the source ([src/game/ui/MenuPanel.cpp:59](../src/game/ui/MenuPanel.cpp)).
 
-**Launcher.** The Qt launcher offers English and Turkish ([launcher/src/main.cpp:172](../launcher/src/main.cpp), `:883`). It states that the original Turkish help is confirmed and that original English game content is **not verified** (`main.cpp:890`).
+**Launcher.** The Qt launcher offers English and Turkish ([launcher/src/main.cpp:1121](../launcher/src/main.cpp)). It states that the original Turkish help is confirmed and that original English game content is **not verified** (`main.cpp:1134`).
+
+**In-game Settings menu (0.1.5).** Its own labels are in Turkish and English; switch on the Interface tab. Screenshots of all 7 tabs in both languages are in `work/verification/settings-agent/`.
 
 **Player name for ghost records.** The original ghost codec stores only bytes 36–125 ([src/game/Ghost.cpp:99–102](../src/game/Ghost.cpp)).
-The native game uses your login name only if every byte is in that range and it is at most 128 bytes. Otherwise it uses `uid-<number>` ([src/game/GameState.cpp:94](../src/game/GameState.cpp); [KNOWN_ISSUES.md](KNOWN_ISSUES.md), identity policy).
+The native game uses your login name only if every byte is in that range and it is at most 128 bytes. Otherwise it uses `uid-<number>` ([src/game/GameState.cpp:98](../src/game/GameState.cpp); [KNOWN_ISSUES.md](KNOWN_ISSUES.md), identity policy).
 A login name with Turkish letters therefore appears as `uid-<number>`. Names are never truncated or transliterated.
 
 ## Known limits
@@ -96,5 +108,6 @@ Ranked by impact. Each links to its register entry.
 3. **No clean-machine release yet**; ARM64 untested; workflow not proven by a run — I-14.
 4. **NVIDIA, Intel and multi-GPU behaviour untested** — I-09.
 5. **Audible audio output is not proven**; tests use SDL's dummy driver ([README.md](../README.md), "Expanded scene/animation/audio interfaces"; [PROGRESS.md](PROGRESS.md)).
+6. **Gamepad support is untested with a real controller** (0.1.5) — [KNOWN_ISSUES.md](KNOWN_ISSUES.md), "0.1.5 (unreleased)".
 
 Full list: [KNOWN_ISSUES.md](KNOWN_ISSUES.md).

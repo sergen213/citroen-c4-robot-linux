@@ -2,6 +2,8 @@
 #extension GL_GOOGLE_include_directive : require
 #include "../../material_normal.glsl"
 #include "../../material_fixed.glsl"
+// Declared inside source_lighting.glsl so its functions read the block directly.
+#define C4_SOURCE_LIGHTING_UNIFORM_BLOCK layout(set = 0, binding = 15, std140) uniform SourceLightingUniforms { C4SourceLighting state; } sourceLighting;
 #include "../../source_lighting.glsl"
 
 layout(constant_id = 1) const bool overlayPass = false;
@@ -65,9 +67,6 @@ layout(set = 0, binding = 13, std140) uniform ShadowUniforms {
     vec4 slopeBias;
 } shadow;
 
-layout(set = 0, binding = 15, std140) uniform SourceLightingUniforms {
-    C4SourceLighting state;
-} sourceLighting;
 
 layout(push_constant) uniform DrawConstants {
     layout(offset = 0) mat4 model;
@@ -137,13 +136,13 @@ void main() {
                   frame.fogParams.w > 0.0) ||
                  (quality.sampling.w > 0.0 && shadow.params.x > 0.0) ||
                  frame.renderOptions.z > 0.0) &&
-                c4_source_sun_known(sourceLighting.state);
-            vertexDiffuse = c4_source_vertex_diffuse_decomposed(sourceLighting.state,
+                c4_source_sun_known(C4_SOURCE_STATE_ARG);
+            vertexDiffuse = c4_source_vertex_diffuse_decomposed(C4_SOURCE_STATE_ARG,
                 worldPosition.xzy, worldNormal.xzy, collectSunless,
                 vertexSpecular, sunlessDiffuse, sunlessSpecular);
             if (sourceLighting.state.status.z != 0 &&
                 sourceLighting.state.status.w != 0) {
-                vertexFog = c4_source_vertex_fog(sourceLighting.state, worldPosition.xzy);
+                vertexFog = c4_source_vertex_fog(C4_SOURCE_STATE_ARG, worldPosition.xzy);
             }
         }
         if (material.config.z != 0 && technique >= 1 && technique <= 9) {

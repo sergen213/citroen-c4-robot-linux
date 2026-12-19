@@ -1,0 +1,9 @@
+{
+ "description": "Start boost (Up pressed inside the 0.5 s post-GO window), held straight acceleration into the first wall contacts (impact speed loss), then robot transform (D) and robot run (Up).",
+ "actions": [
+  {"at": 0.05, "keys": ["Up"], "hold": 10.0, "label": "start boost and straight run into wall"},
+  {"at": 11.0, "keys": ["d"], "hold": 0.15, "label": "transform to robot"},
+  {"at": 13.0, "keys": ["Up"], "hold": 4.0, "label": "robot run"}
+ ],
+ "end": 18.5
+}

@@ -112,6 +112,7 @@ MotorEvents MotorAudio::update(const MotorInput& input) {
         state_.loc_kumses_volume = 0_v;
         state_.loc_asfalt_volume = 0_v;
         state_.waiting = true;
+        events.suppression_entered = true;
         return events;
     }
 

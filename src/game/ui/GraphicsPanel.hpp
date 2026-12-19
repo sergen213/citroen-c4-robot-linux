@@ -45,7 +45,7 @@ public:
                    std::string_view backend_name,
                    std::string_view capability_reason, std::string_view apply_error,
                    std::optional<bool> observed_vsync, const DisplayInfo& display = {});
-    void set_gamepad(bool connected, bool rumble) noexcept;
+    void set_gamepad(bool connected, bool rumble);
     // Original menu master_vol (0..100), shown and edited by the Audio tab.
     void set_master_volume(int volume) noexcept;
     void open();

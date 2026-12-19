@@ -6,6 +6,80 @@ This is **original-game analysis plus native gameplay/inspection/installation im
 
 Evidence labels are CONFIRMED / HIGH CONFIDENCE / HYPOTHESIS / UNKNOWN. Status uses **implemented; verification pending**, **partially verified**, **not implemented**, or **blocked on evidence/configuration**. Scope remains the complete `Goal`, including the first-class launcher; unknown behavior is investigated rather than replaced with plausible mechanics.
 
+### 0.1.5 (unreleased) — test harness, asset tools, in-game settings
+
+Status: landed in git commit `5f810c5`. Not released. Some work is still running; it is listed at the end of this section and in [KNOWN_ISSUES.md](KNOWN_ISSUES.md), "0.1.5 (unreleased)".
+Each claim below names its evidence. Numbers come from the agent reports kept with the session transcripts (GameplayHarness, AssetTools, MenuLevelBos, LauncherParity, TurkishText, UiEnhanceGpt, InGameSettings, RenderInterpolation, WorldCollisionAudit, TransformMatrix) or from files under `work/`.
+
+**Full suite.** CTest 38/38 passed in 181.66 s in `work/build-release-verify` ([log](../work/verification/integration-ctest-001.log)). The slowest test is `c4_self_test` at 177.02 s.
+
+**Headless runner (CONFIRMED within the tested run).**
+- `--headless` runs the game with no window, GPU or audio device. It must be told when to stop (`--source-frames`, `--replay` or `--self-test`).
+- 320 ticks of `tests/source_backend_compare.input` give the same `source_raw`, `source_vector_raw`, `source_array_raw` and `source_state` as a windowed OpenGL run on private Xvfb. Only the audio fields differ: the offline mixer makes exactly 1500 samples per tick.
+- 320 ticks take about 2 s headless and 14.7 s windowed.
+- `src/core/source_clock.hpp` now drives the 32 Hz tick in both modes.
+
+**Record and replay (CONFIRMED within the tested runs).**
+- `--record FILE` writes input per tick and the final state to `FILE.state.json`. `--replay FILE` compares against it.
+- Exit codes: 0 match, 1 mismatch (the first differing key is printed, for example `source_raw.race_lap: recorded 1025, replayed 1024`), 2 no state file.
+- A 2200-tick windowed recording driven by real input on Xvfb replayed as a match, both headless and windowed. The 20662-tick two-lap route also replayed as a match.
+- Menu clicks, Enter, Tab and menu arrows cannot be stored. Only the game command they trigger (for example `Play`) is recorded; stderr lists what was dropped.
+
+**Self-test (CONFIRMED: 22 of 22 passed).** `--self-test FILE.json` uses private temporary XDG folders, offline audio and your real game files. Report: `work/build-agent-harness/self-test.json`. Wall time 170.1 s in the agent build. Selected measured values:
+
+| Step | Measured |
+|---|---|
+| asset_loading | 1.23 s; 3470 entities, 354 models, 422 textures, 176 UI images, 37 pickups |
+| countdown | lights 1–5, green at 6; 0 frames of early acceleration |
+| steering | at speed 92: Left +12.686°, Right −3.359° (see open items) |
+| boost | reservoir peak 300, speed cap 412.6 against base 350 |
+| checkpoint_progression | 9 checkpoints in order, lap 2 at tick 10425, finish at 20530 |
+| race_completion | Results at tick 20661, 2 laps, time 10:30.812 |
+| save_persistence | private `bhlt.rc4`, 160970 bytes, 2525 records, reloads equal |
+| framerate_independence | same final state at 30/60/90/120/144/165/240/1000 Hz and with random 1–50 ms gaps |
+
+**Asset tools (CONFIRMED on the imported game).**
+- Seven tools print JSON: `--list-assets`, `--validate-assets`, `--inspect-asset`, `--dump-scene`, `--dump-materials`, `--dump-skeleton`, `--dump-animations`.
+- The install has 1988 assets: 14 archives with 1915 members, plus 73 loose files. The 14th archive is `dsw/com_info.wrs` (2 members).
+- `--validate-assets` on the commit build: exit 0, 1947 loaded, 41 unsupported, 0 malformed, 0 missing, 73 of 73 manifest hashes match, 2.79 s ([work/verification/asset-validate-015](../work/verification/asset-validate-015/validate-assets.json)).
+- Unsupported means "no decoder", not damage: Windows executables, palette files, 12 help-file PNGs, `palette.pcx`, the two WDF engine files and `twhlt.rc4`.
+- Before the `bos.wmb` change below, the same tool reported 1946 loaded and 42 unsupported (AssetTools and LauncherParity reports).
+
+**Menu level `bos.wmb` (CONFIRMED).** The original loads it once at startup (`C4.wdl:307`) and never shows it. It is one 64-unit cube, with no entities. `inspect_block_level` now validates it read-only; `parse_world` still refuses it on purpose. Race state and menu pixels are unchanged (proof in `work/build-agent-bos/_proof/`). Details: [file-formats.md](file-formats.md#menu-level-boswmb-block-level).
+
+**In-game Settings (implemented; partly verified).**
+- 7 tabs: Display, Graphics, Effects, Audio, Controls, Interface, Status. Turkish and English.
+- Display, Graphics and Effects use Apply. Audio, Controls and Interface change at once.
+- A display change asks to keep it. No answer in 15 s, Esc or Revert all go back.
+- Verified with real mouse and keyboard on private Xvfb: resolution keep and auto-revert, volume 80/70/90, jump rebound to J, camera to K, all values back after restart, K changes the camera and C no longer does. Screenshots: `work/verification/settings-agent/` (01–36).
+- Not verified: a real gamepad, and choosing fullscreen from the menu on a desktop with a window manager.
+
+**Frame interpolation (CONFIRMED within the measured run).**
+- `--frame-interpolation auto|off|on`. `auto` is off for the Original preset and on for Enhanced, Ultra and Custom.
+- It blends only presented frames. It snaps instead of blending at camera cuts, resets and object changes.
+- Hardware Vulkan, private KWin: with it on, the camera moved a mean 1.40 units per frame inside a tick. With it off, it moved 0.000 inside a tick and everything landed on the tick boundary.
+- Same capture hash and same game state as the baseline binary with it off, on and on default (software GL, 420 ticks; logs in `work/build-agent-interp/integ/`).
+- Cost: 0.15 ms per presented frame plus 0.25 ms per tick for 2519 moving objects (throwaway benchmark).
+
+**Turkish text (CONFIRMED).** All 12 Turkish letters were already correct. The fix covers Windows-1254 punctuation (0x80–0x9F) and six non-Turkish Latin letters. 66 original string literals render byte-for-byte. Crops: `work/verification/turkish-text/`.
+
+**Enhanced UI pack (implemented; OpenGL only verified).** 171 of 182 UI images have a 4× GPT Image 2 restoration, built locally from the user's own files under ignored `work/ui-enhance/`. Nothing is committed or shipped. The loader uses an image only when the SHA-256 of the original bytes matches the manifest. Vulkan was not run.
+
+**Launcher.** Validate assets (`launcher-validate-original` passed: 1988 assets, 73 of 73 files), per-launch `game-*.log` files and a Logs tab, extra launch arguments, existing-installation detection, a setup guide and resolution presets. The launcher integration scenario was not re-run after the `runtime.conf` version 2 change.
+
+**World collision audit (CONFIRMED: no native defects).** `c4-world-audit` probed 15,940 route samples and all 810 records of the decoded original ghost. 0 floor holes, 0 sudden height steps, 0 render-only floors. Every invisible wall hit is the original `sinir_line.MDL` boundary. Evidence: `work/verification/world-audit-001/`. Details: [physics.md](physics.md#world-collision-audit-015).
+
+**Transformation matrix test (CONFIRMED: no native defects).** New test `c4_transform_matrix_source_boundary` drives D/S in 12 conditions. Conversion took 24 ticks in every one. Every odd result traced back to original script logic. Details: [animation.md](animation.md#transformation-test-matrix-015).
+
+**Open items found by this work.**
+- Steering in the self-test: Right measured only −3.359° against +12.686° for Left, because the car was still turning left when Right was pressed. The step passes on the sign change.
+- A long windowed recording could drift from its headless replay, because game logic asks whether sounds are still playing. Not seen in 2200 ticks.
+- Mouse clicks shorter than one 31 ms tick are not registered (existing behaviour).
+- Keyboard Tab+Enter on the main menu did not start a game on Xvfb; not investigated.
+- The launcher has no controls yet for gamepad and game language.
+
+**Still in progress (not part of this checkpoint).** Performance profiling, long Vulkan validation, the sanitizer sweep, handling comparison against the original, audio/camera sync and the ghost leaderboard.
+
 ### Current native UI and shadow repair —0.1.4
 
 **Original inputs audited, not reconstructed from screenshots:** [fidelity ledger](../work/verification/original-ui-shadow-fidelity-001.json) joins [73-file inventory](../work/verification/original-ui-shadow-input-inventory-001.json) to reference paths/sizes/SHA-256:330,464,346 bytes, all equal. [Archive catalog](../work/verification/original-ui-shadow-archive-catalog-001.json) lists all13 archives/1913 members with returncodes0; [payload scan](../work/verification/original-ui-shadow-image-decodes-001.json) decodes all1287 BMP/TGA/DDS payloads, failed0. Unused PCX is outside that decode count. These are integrity/listing/decoder facts, not complete asset rendering, Windows-GPU or original-game parity.
@@ -51,6 +125,8 @@ Main viewed the1024 moving HUD text/gear3/RPM arc and explicit0 smooth near-fenc
 **Delivery boundary at this snapshot:** the car blob is repaired; 0.1.4 packaging comes next and needed refreshed license/source pins because the Oct15 host upgrade changed bundled curl, freetype2, libarchive, python, qt6-base and zstd. No0.1.4 package, signature or bundled-consumer result is claimed here. The test signing key was regenerated as a **TEST-ONLY** identity at `work/verification/test-signing-v014` (SPKI DER SHA-256 `ee7456c0b0c13caba5d520e19085485c9cc8c9b085ace25eb8b866b2c078e90a`), different from the0.1.3 test identity; the user launcher has `updater=null`, so no configured feed depends on it. Historical0.1.3 package/28-test/performance/framebuffer receipts remain immutable and are not reused as0.1.4 package or pixel proof. User configuration/assets are read-only inputs; only private HOME/XDG fixtures are used. Production publisher repository and key remain blocked on user input; full Goal remains open.
 
 **POST-RESULT handoff note — outside the signed0.1.4 documentation snapshot (`frozen-docs.json`):** the0.1.4 package now exists and is verified (ledger `post_reboot_v014_final.package_v014`). Output `work/verification/original-ui-shadow-fidelity-v014-001`; AppImage SHA-256 `e75eff8f787fa5aed24e037aa5557145c39de7ea9a5fe835f36f8070d7b2c3ad`. A scratch build was byte-identical for all8 artifacts. The pipeline refresh for the Oct15 host upgrade added libarchive3.8.10 pins from authenticated sources and provenance records for qt6-base/zstd; OpenSSL and other unknown license terms remain fatal. Genuine consumer PASS (`package-proof.json`): 3 test-key signatures verify; frozen docs match the packaged docs; inventories equal; real FUSE-mounted Home Play replaced the stale path, native normal exit0, 150 frames, Menu, effective Ultra STQ3/CGM3; user config unchanged. The packaged native hardware GL/Vulkan STQ3/STQ0 matrix all pass (640/640, Race, Vulkan validation0), framebuffers byte-identical to the release-binary run. Signing is a TEST-ONLY identity; production publisher repository and key remain blocked on user input.
+
+**Later count correction (0.1.5):** the archive catalog above lists 13 archives and 1913 members. `--validate-assets` finds a 14th archive, `dsw/com_info.wrs`, with 2 more members (see "0.1.5 (unreleased)").
 
 ### Historical0.1.3 native renderer repair
 

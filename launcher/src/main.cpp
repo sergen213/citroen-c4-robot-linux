@@ -41,14 +41,22 @@
 #include <QPixmap>
 #include <QStandardPaths>
 #include <QTabWidget>
+#include <QTableWidget>
+#include <QHeaderView>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QVariant>
 #include <QUuid>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
+#include "game/Leaderboard.hpp"
+#include "game/SourceTime.hpp"
+#include <array>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
+#include <map>
+#include <optional>
 #include <memory>
 
 QJsonObject probeHardware();
@@ -177,6 +185,9 @@ class Launcher final : public QMainWindow {
     QString assetValidationDir_, assetHashResult_;
     bool assetValidationManaged_ = false, assetValidationOverflow_ = false;
     QLineEdit *extraArguments_{};
+    QWidget *ghostPage_{};
+    QTableWidget *ghostTable_{};
+    QLabel *ghostStatus_{}, *ghostErrors_{};
     QComboBox *resolution_{}, *logFiles_{};
     QPlainTextEdit *validationReport_{}, *logView_{};
     QLabel *setupGuide_{}, *detectStatus_{}, *logDirectory_{};
@@ -964,6 +975,236 @@ class Launcher final : public QMainWindow {
             else QCoreApplication::quit();
         }
     }
+    static std::filesystem::path localPath(const QString &path) { return QFile::encodeName(path).toStdString(); }
+    static QString displayPath(const std::filesystem::path &path) { return QFile::decodeName(path.c_str()); }
+    static QString raceTime(c4::physics::Var ticks) {
+        std::string text;
+        c4::game::source_time_text(text, ticks, "");
+        return QString::fromStdString(text);
+    }
+    QString colourName(int colour) const {
+        // c4_texture_rengi order from C4.wdl:16.
+        static constexpr std::array<std::array<const char *, 2>, 10> names{{
+            {"Grey", "Gri"}, {"Red", "Kırmızı"}, {"Ash", "Kül"}, {"Gold", "Altın"}, {"Blue", "Mavi"},
+            {"Camel", "Devetüyü"}, {"Green", "Yeşil"}, {"White", "Beyaz"}, {"Black", "Siyah"}, {"Turquoise", "Turkuaz"}}};
+        return colour >= 0 && colour < 10 ? t(names[colour][0], names[colour][1]) : QString("—");
+    }
+    QString ghostModeName(int mode) const {
+        if (mode == 0) return t("No ghost", "İstemiyorum");
+        if (mode == 1) return t("This PC's best", "Bilgisayarımdaki 1.");
+        return t("Server's best", "Sunucudaki 1.");
+    }
+    QString selectedGhost() const {
+        const int row = ghostTable_->currentRow();
+        const auto *item = row >= 0 ? ghostTable_->item(row, 0) : nullptr;
+        return item ? item->data(Qt::UserRole).toString() : QString();
+    }
+    void refreshGhosts() {
+        ghostTable_->setRowCount(0);
+        c4::game::GhostLibrary library;
+        try { library = c4::game::list_ghost_library(); }
+        catch (const std::exception &error) { library.errors.emplace_back(error.what()); }
+        std::map<std::string, const c4::game::LibraryGhost *> byFile;
+        bool activeListed = false;
+        for (const auto &ghost : library.ghosts) {
+            byFile[ghost.path.filename().string()] = &ghost;
+            activeListed = activeListed || ghost.active;
+        }
+        auto addRow = [this](const QStringList &cells, const QString &path) {
+            const int row = ghostTable_->rowCount();
+            ghostTable_->insertRow(row);
+            for (int column = 0; column < cells.size(); ++column) {
+                auto *item = new QTableWidgetItem(cells[column]);
+                item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
+                if (column == 0) item->setData(Qt::UserRole, path);
+                ghostTable_->setItem(row, column, item);
+            }
+        };
+        auto entries = library.board.entries;
+        std::stable_sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) { return a.time.raw < b.time.raw; });
+        int rank = 0;
+        for (const auto &entry : entries) {
+            const auto found = entry.ghost.empty() ? byFile.end() : byFile.find(entry.ghost);
+            const bool kept = found != byFile.end();
+            addRow({QString::number(++rank), raceTime(entry.time),
+                    QDateTime::fromSecsSinceEpoch(entry.finished_unix).toString("yyyy-MM-dd HH:mm"),
+                    QString::fromStdString(entry.name), colourName(entry.color), ghostModeName(entry.ghost_mode),
+                    kept ? t("Race #", "Yarış #") + QString::number(entry.id) : t("Not kept", "Saklanmadı"),
+                    kept && found->second->active ? QString::fromUtf8("✓") : QString()},
+                   kept ? displayPath(found->second->path) : QString());
+        }
+        for (const auto &ghost : library.ghosts) {
+            if (!ghost.shipped) continue;
+            // An offline copy shipped inside C4.wrs, never presented as a live or current ranking.
+            addRow({"—", raceTime(ghost.record_ticks), "—", QString::fromStdString(ghost.name), "—", "—",
+                    t("Historical server #1 (offline copy shipped with the game)", "Geçmiş sunucu 1. (oyunla gelen çevrimdışı kopya)"),
+                    ghost.active ? QString::fromUtf8("✓") : QString()},
+                   displayPath(ghost.path));
+        }
+        for (const auto &ghost : library.ghosts) {
+            if (!ghost.imported) continue;
+            addRow({"—", raceTime(ghost.record_ticks),
+                    QFileInfo(displayPath(ghost.path)).lastModified().toString("yyyy-MM-dd HH:mm"),
+                    QString::fromStdString(ghost.name), "—", "—",
+                    t("Imported ", "Aktarılmış ") + displayPath(ghost.path.filename()),
+                    ghost.active ? QString::fromUtf8("✓") : QString()},
+                   displayPath(ghost.path));
+        }
+        if (library.active && !activeListed) {
+            QString path;
+            try { path = displayPath(c4::game::local_ghost_path()); } catch (const std::exception &) {}
+            addRow({"—", raceTime(library.active->record_ticks), "—", QString::fromStdString(library.active->name),
+                    "—", "—", t("Current bhlt.rc4", "Geçerli bhlt.rc4"), QString::fromUtf8("✓")}, path);
+        }
+        ghostStatus_->setText(library.active
+            ? t("Active local ghost (raced with “BİLGİSAYARIMDAKİ 1.”): ", "Etkin yerel hayalet araba (“BİLGİSAYARIMDAKİ 1.” ile yarışılır): ")
+              + QString::fromStdString(library.active->name) + " — " + raceTime(library.active->record_ticks)
+            : t("No readable local ghost yet: finish a race or choose one below.",
+                "Henüz okunabilir yerel hayalet araba yok: bir yarışı bitirin veya aşağıdan birini seçin."));
+        QStringList errors;
+        for (const auto &error : library.errors) errors << QString::fromStdString(error);
+        ghostErrors_->setText(errors.isEmpty() ? QString()
+            : t("Unreadable records (kept unchanged, not deleted):\n", "Okunamayan kayıtlar (değiştirilmeden saklandı, silinmedi):\n") + errors.join('\n'));
+        ghostErrors_->setVisible(!errors.isEmpty());
+    }
+    bool activateGhost(const QString &path, bool interactive) {
+        try {
+            const auto bytes = c4::game::validated_ghost_bytes(localPath(path));
+            const auto chosen = c4::game::parse_ghost(bytes);
+            const auto active = c4::game::local_ghost_path();
+            const auto current = c4::game::read_local_file(active, c4::game::ghost_max_bytes);
+            if (interactive && current && *current != bytes) {
+                QString text = t("Race this ghost next?\nNew: ", "Sonraki yarışta bu hayalete karşı yarışılsın mı?\nYeni: ")
+                    + QString::fromStdString(chosen.name) + " — " + raceTime(chosen.record_ticks);
+                std::optional<c4::game::GhostTrack> previous;
+                try { previous = c4::game::parse_ghost(*current); } catch (const std::exception &) {}
+                text += t("\nCurrent: ", "\nGeçerli: ") + (previous
+                    ? QString::fromStdString(previous->name) + " — " + raceTime(previous->record_ticks)
+                    : t("unreadable file", "okunamayan dosya"));
+                if (previous && previous->record_ticks < chosen.record_ticks)
+                    text += t("\n\nThe current ghost is faster. Until you beat the new ghost, a finish only replaces it when it is faster than the new one.",
+                              "\n\nGeçerli hayalet araba daha hızlı. Yeni hayalet arabayı geçene kadar bir yarış yalnızca yeni olandan hızlıysa onun yerine geçer.");
+                text += t("\nThe current file is kept as bhlt.rc4.bak.", "\nGeçerli dosya bhlt.rc4.bak olarak saklanır.");
+                if (QMessageBox::question(this, t("Replace local ghost", "Yerel hayalet arabayı değiştir"), text) != QMessageBox::Yes) return false;
+            }
+            c4::game::activate_ghost(localPath(path));
+            append(t("Local ghost for the next race: ", "Sonraki yarışın yerel hayalet arabası: ")
+                   + QString::fromStdString(chosen.name) + " — " + raceTime(chosen.record_ticks));
+            refreshGhosts();
+            return true;
+        } catch (const std::exception &error) {
+            failure(t("Ghost not activated: ", "Hayalet araba etkinleştirilmedi: ") + QString::fromUtf8(error.what()), !interactive);
+            refreshGhosts();
+            return false;
+        }
+    }
+    bool exportGhost(const QString &path, const QString &destination, bool interactive) {
+        try {
+            c4::game::export_ghost(localPath(path), localPath(destination));
+            append(t("Ghost exported in original bhlt.rc4 format: ", "Hayalet araba özgün bhlt.rc4 biçiminde dışa aktarıldı: ") + destination);
+            return true;
+        } catch (const std::exception &error) {
+            failure(t("Ghost not exported: ", "Hayalet araba dışa aktarılmadı: ") + QString::fromUtf8(error.what()), !interactive);
+            return false;
+        }
+    }
+    bool importGhost(const QString &file, bool interactive) {
+        try {
+            const auto stored = c4::game::import_ghost(localPath(file));
+            append(t("Ghost added to the list (the active ghost is unchanged): ", "Hayalet araba listeye eklendi (etkin hayalet araba değişmedi): ")
+                   + displayPath(stored));
+            refreshGhosts();
+            return true;
+        } catch (const std::exception &error) {
+            failure(t("Ghost not imported: ", "Hayalet araba içe aktarılmadı: ") + QString::fromUtf8(error.what()), !interactive);
+            return false;
+        }
+    }
+    QString assetRoot() const {
+        QString directory = config_.value("assets").toString();
+        if (directory.isEmpty()) directory = originalDirectory_->text().trimmed();
+        if (!directory.isEmpty() && !QFileInfo::exists(directory + "/C4.wrs") && QFileInfo::exists(directory + "/app/C4.wrs"))
+            directory += "/app";
+        return directory;
+    }
+    bool addShippedServerGhost(bool interactive, QString root = {}) {
+        if (root.isEmpty()) root = assetRoot();
+        if (root.isEmpty()) {
+            failure(t("Import your original game files first: the ghost is read from your own C4.wrs.",
+                      "Önce özgün oyun dosyalarınızı aktarın: hayalet araba kendi C4.wrs dosyanızdan okunur."), !interactive);
+            return false;
+        }
+        try {
+            const auto stored = c4::game::import_shipped_server_ghost(localPath(root));
+            append(t("Historical server #1 ghost added from your C4.wrs (offline copy; the active ghost is unchanged): ",
+                     "Geçmiş sunucu 1. hayalet arabası C4.wrs dosyanızdan eklendi (çevrimdışı kopya; etkin hayalet araba değişmedi): ")
+                   + displayPath(stored));
+            refreshGhosts();
+            return true;
+        } catch (const std::exception &error) {
+            failure(t("Historical server ghost not added: ", "Geçmiş sunucu hayalet arabası eklenmedi: ") + QString::fromUtf8(error.what()), !interactive);
+            return false;
+        }
+    }
+    void createGhostPage() {
+        QVBoxLayout *p;
+        ghostPage_ = page(t("Ghosts and records", "Hayaletler ve rekorlar"), p);
+        p->addWidget(label(t("The original game kept one best-time ghost on this PC (bhlt.rc4) and ranked players on the C4 Robot server, which is no longer online; online rankings are not recreated. This native port adds an offline local leaderboard of every finished race and keeps the ghosts of your 20 newest races plus your best.",
+                            "Özgün oyun bu bilgisayarda tek bir en iyi zaman hayalet arabası (bhlt.rc4) saklıyor ve oyuncuları artık çevrimiçi olmayan C4 Robot sunucusunda sıralıyordu; çevrimiçi sıralamalar yeniden oluşturulmaz. Bu yerel sürüm, biten her yarışın çevrimdışı yerel skor listesini ekler ve en yeni 20 yarışınızın ve en iyi yarışınızın hayalet arabalarını saklar.")));
+        ghostStatus_ = label(""); ghostStatus_->setStyleSheet("color:#f2c66d;"); p->addWidget(ghostStatus_);
+        ghostTable_ = new QTableWidget(0, 8);
+        ghostTable_->setObjectName("ghostRecords");
+        ghostTable_->setAccessibleName(t("Local leaderboard and ghost list", "Yerel skor listesi ve hayalet araba listesi"));
+        ghostTable_->setHorizontalHeaderLabels({t("Rank", "Sıra"), t("Time", "Süre"), t("Date", "Tarih"), t("Player", "Oyuncu"),
+            t("Car colour", "Araç rengi"), t("Ghost choice", "Hayalet seçimi"), t("Ghost", "Hayalet"), t("Active", "Etkin")});
+        ghostTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+        ghostTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+        ghostTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        ghostTable_->verticalHeader()->hide();
+        ghostTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        ghostTable_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
+        ghostTable_->setStyleSheet("QTableWidget {background:#10151c;gridline-color:#364150;} QHeaderView::section {background:#222a35;padding:5px;border:0;}");
+        p->addWidget(ghostTable_, 1);
+        auto *actions = new QHBoxLayout; p->addLayout(actions);
+        button(t("Race this ghost next", "Sonraki yarışta bu hayalete karşı yarış"), actions, [this] {
+            const QString path = selectedGhost();
+            if (path.isEmpty()) failure(t("Select a row that has a kept ghost.", "Saklanmış hayalet arabası olan bir satır seçin."));
+            else activateGhost(path, true);
+        });
+        button(t("Export ghost…", "Hayaleti dışa aktar…"), actions, [this] {
+            const QString path = selectedGhost();
+            if (path.isEmpty()) { failure(t("Select a row that has a kept ghost.", "Saklanmış hayalet arabası olan bir satır seçin.")); return; }
+            const QString destination = QFileDialog::getSaveFileName(this, t("Export ghost", "Hayaleti dışa aktar"),
+                QDir::homePath() + "/bhlt.rc4", t("C4 Robot ghost (*.rc4)", "C4 Robot hayalet araba (*.rc4)"));
+            if (!destination.isEmpty()) exportGhost(path, destination, true);
+        });
+        button(t("Import ghost…", "Hayalet içe aktar…"), actions, [this] {
+            const QString file = QFileDialog::getOpenFileName(this, t("Import ghost", "Hayalet içe aktar"), QDir::homePath(),
+                t("C4 Robot ghost (*.rc4);;All files (*)", "C4 Robot hayalet araba (*.rc4);;Tüm dosyalar (*)"));
+            if (!file.isEmpty()) importGhost(file, true);
+        });
+        auto *more = new QHBoxLayout; p->addLayout(more);
+        button(t("Add historical server #1 ghost…", "Geçmiş sunucu 1. hayaletini ekle…"), more, [this] {
+            if (QMessageBox::question(this, t("Historical server #1 ghost", "Geçmiş sunucu 1. hayalet arabası"),
+                    t("Your original game files contain a copy of the online server's best ghost as it was when the game shipped (C4.wrs::twhlt.rc4). The server is gone: this is an offline copy, not a current ranking. Add it to the list? Your active ghost does not change.",
+                      "Özgün oyun dosyalarınız, oyun yayımlandığında çevrimiçi sunucudaki en iyi hayalet arabanın bir kopyasını içerir (C4.wrs::twhlt.rc4). Sunucu artık yok: bu güncel bir sıralama değil, çevrimdışı bir kopyadır. Listeye eklensin mi? Etkin hayalet arabanız değişmez."))
+                == QMessageBox::Yes) addShippedServerGhost(true);
+        });
+        button(t("Refresh", "Yenile"), actions, [this] { refreshGhosts(); });
+        button(t("Open records folder", "Kayıt klasörünü aç"), more, [this] {
+            try {
+                const auto directory = c4::game::local_data_directory();
+                std::filesystem::create_directories(directory);
+                if (!QDesktopServices::openUrl(QUrl::fromLocalFile(displayPath(directory))))
+                    failure(t("No file manager could open the records folder.", "Kayıt klasörünü açabilecek dosya yöneticisi yok."));
+            } catch (const std::exception &error) { failure(QString::fromUtf8(error.what())); }
+        });
+        more->addStretch();
+        ghostErrors_ = label(""); ghostErrors_->setStyleSheet("color:#ff8a7a;"); ghostErrors_->hide(); p->addWidget(ghostErrors_);
+        p->addWidget(label(t("Importing only adds a ghost to this list; it never replaces your active ghost. “Race this ghost next” asks before replacing it and keeps the previous file as bhlt.rc4.bak. Exports use the original bhlt.rc4 format and are checked by decoding them again. In the game, a finish faster than the active ghost replaces it, as in the original.",
+                            "İçe aktarma hayalet arabayı yalnızca bu listeye ekler; etkin hayalet arabanızın yerine asla geçmez. “Sonraki yarışta bu hayalete karşı yarış” değiştirmeden önce sorar ve önceki dosyayı bhlt.rc4.bak olarak saklar. Dışa aktarmalar özgün bhlt.rc4 biçimini kullanır ve yeniden çözülerek denetlenir. Oyunda etkin hayalet arabadan hızlı bir yarış, özgün oyundaki gibi onun yerine geçer.")));
+        refreshGhosts();
+    }
     void createUi() {
         setWindowTitle(t("Citroën C4 Robot • Native Launcher", "Citroën C4 Robot • Yerel Başlatıcı"));
         resize(1050, 790);
@@ -1134,6 +1375,7 @@ class Launcher final : public QMainWindow {
         p->addWidget(label(t("English/Turkish launcher translations. Original Turkish help is confirmed; original English game content is not verified. Settings are separate atomic XDG JSON. No setting enables unimplemented gameplay or rendering.",
                             "İngilizce/Türkçe başlatıcı çevirileri. Özgün Türkçe yardım doğrulandı; özgün İngilizce oyun içeriği doğrulanmadı. Ayarlar ayrı atomik XDG JSON'dur. Hiçbir ayar uygulanmamış oynanış veya çizimi etkinleştirmez.")));
         p->addStretch();
+        createGhostPage();
         page(t("Logs", "Günlükler"), p);
         logDirectory_ = label(t("Log directory: ", "Günlük dizini: ") + launcherLogDirectory()
             + t("\ngame-*.log: output of each game launch (newest 20 kept). launcher.log: this launcher's operation log.",
@@ -1156,6 +1398,7 @@ class Launcher final : public QMainWindow {
         p->addWidget(logView_, 1);
         connect(tabs_, &QTabWidget::currentChanged, this, [this, logs = tabs_->widget(tabs_->count() - 1)](int index) {
             if (tabs_->widget(index) == logs) refreshLogs();
+            if (tabs_->widget(index) == ghostPage_) refreshGhosts();
         });
         auto *controls = new QHBoxLayout;
         layout->addLayout(controls);
@@ -1426,6 +1669,7 @@ public:
         payloadFile.close();
         if (validateAssets(fixture.path()).isEmpty()) return false;
         if (!smokeAdditions()) return false;
+        if (!smokeGhosts()) return false;
         hardware_->setPlainText(QString::fromUtf8(QJsonDocument(probeHardware()).toJson()));
         language_->setCurrentIndex(1); if (!saveSettings(false)) return false;
         Launcher translated(true);
@@ -1450,6 +1694,8 @@ public:
             if (!translated.grab().save(base + "-tr.png", "PNG")) return false;
             translated.tabs_->setCurrentIndex(1); QApplication::processEvents();
             if (!translated.grab().save(base + "-tr-1.png", "PNG")) return false;
+            translated.tabs_->setCurrentWidget(translated.ghostPage_); QApplication::processEvents();
+            if (!translated.grab().save(base + "-tr-ghosts.png", "PNG")) return false;
         }
         return true;
     }
@@ -1466,6 +1712,59 @@ public:
     bool smokeFail(const char *what) {
         std::fprintf(stderr, "launcher smoke: %s\n", what);
         return false;
+    }
+    bool smokeGhosts() {
+        // Ghost list, export/import and activation against the smoke's private XDG data directory.
+        using c4::physics::Var;
+        auto track = [](const char *name, double ticks) {
+            c4::game::GhostTrack value;
+            value.name = name;
+            value.record_ticks = Var::literal(ticks);
+            value.records = {{Var{}, {}, {}, 0, Var{}, 0}, {Var::literal(ticks), {}, {}, 0, Var{}, 0}};
+            return value;
+        };
+        QTemporaryDir outside;
+        if (!outside.isValid()) return smokeFail("ghost temp dir");
+        try {
+            c4::game::record_finished_race(track("Smoke", 3000), 3, 1, 1700000000);
+            c4::game::record_finished_race(track("Smoke", 2000), 0, 0, 1700000600);
+        } catch (const std::exception &) { return smokeFail("ghost fixture races"); }
+        tabs_->setCurrentWidget(ghostPage_); QApplication::processEvents();
+        if (ghostTable_->rowCount() != 2 || ghostTable_->item(0, 1)->text() != "02:05.000") return smokeFail("ghost list");
+        const QString best = ghostTable_->item(0, 0)->data(Qt::UserRole).toString();
+        const QString exported = outside.path() + "/exported.rc4";
+        if (best.isEmpty() || !exportGhost(best, exported, false)) return smokeFail("ghost export");
+        QFile exportedFile(exported), bestFile(best);
+        if (!exportedFile.open(QIODevice::ReadOnly) || !bestFile.open(QIODevice::ReadOnly) ||
+            exportedFile.readAll() != bestFile.readAll()) return smokeFail("ghost export bytes");
+        const QString bad = outside.path() + "/bad.rc4";
+        QFile badFile(bad);
+        if (!badFile.open(QIODevice::WriteOnly) || badFile.write("not a ghost~") <= 0) return smokeFail("bad ghost fixture");
+        badFile.close();
+        if (importGhost(bad, false) || ghostTable_->rowCount() != 2) return smokeFail("invalid ghost imported");
+        setProperty("operationError", QVariant());
+        const QString friendPath = outside.path() + "/friend.rc4";
+        QFile friendFile(friendPath);
+        const auto friendBytes = QByteArray::fromStdString(c4::game::serialize_ghost(track("Friend", 2500)));
+        if (!friendFile.open(QIODevice::WriteOnly) || friendFile.write(friendBytes) != friendBytes.size()) return smokeFail("friend ghost fixture");
+        friendFile.close();
+        if (!importGhost(friendPath, false) || ghostTable_->rowCount() != 3) return smokeFail("ghost import");
+        const QString imported = ghostTable_->item(2, 0)->data(Qt::UserRole).toString();
+        if (!activateGhost(imported, false) || ghostTable_->item(2, 7)->text().isEmpty()) return smokeFail("ghost activation");
+        QFile active(displayPath(c4::game::local_ghost_path()));
+        if (!active.open(QIODevice::ReadOnly) || active.readAll() != friendBytes) return smokeFail("active ghost bytes");
+        if (!activateGhost(best, false)) return smokeFail("ghost reactivation");
+        QFile backup(displayPath(c4::game::local_ghost_backup_path()));
+        if (!backup.open(QIODevice::ReadOnly) || backup.readAll() != friendBytes) return smokeFail("active ghost backup");
+        // With real original files, the historical server #1 copy is listed but never made active.
+        if (const QString assets = qEnvironmentVariable("C4_LAUNCHER_SMOKE_ASSETS"); !assets.isEmpty()) {
+            if (!addShippedServerGhost(false, assets) || ghostTable_->rowCount() != 4 ||
+                !ghostTable_->item(2, 6)->text().startsWith(t("Historical server #1", "Geçmiş sunucu 1.")) ||
+                !ghostTable_->item(2, 7)->text().isEmpty() || ghostTable_->item(0, 7)->text().isEmpty())
+                return smokeFail("historical server ghost");
+        }
+        ghostTable_->selectRow(0);
+        return true;
     }
     bool smokeAdditions() {
         // Extra arguments: persisted verbatim, shell-quoted split, --game-dir refused.

@@ -9,9 +9,46 @@ Only `v0.1.4` exists as a git tag.
 
 ## [Unreleased]
 
+Planned as 0.1.5. Checkpoint: git commit `5f810c5`, full CTest 38/38 passed in 181.66 s ([work/verification/integration-ctest-001.log](work/verification/integration-ctest-001.log)).
+Details: [PROGRESS.md](docs/PROGRESS.md), "0.1.5 (unreleased)".
+
 ### Added
 
-- Command-line validation tools (in progress).
+- `--headless`: runs the native game with no window, GPU or audio device. A 320-tick run gives the same game state as a windowed OpenGL run and takes about 2 s instead of 14.7 s.
+- `--self-test FILE.json`: 22 scripted gameplay checks on your real game files, from asset loading to a full two-lap race, ghost playback and frame-rate independence. Each check writes measured numbers. Exit code 0 only when all pass. All 22 passed in 170 s.
+- `--record FILE` and `--replay FILE`: record live input per 32 Hz tick, with the final game state stored in `FILE.state.json`. Replay exits 0 on a match, 1 on a mismatch (it names the first differing value) and 2 when the state file is missing.
+- Asset tools that print JSON: `--list-assets`, `--validate-assets`, `--inspect-asset`, `--dump-scene`, `--dump-materials`, `--dump-skeleton`, `--dump-animations`. `--validate-assets` also checks all 73 original files against the SHA-256 manifest.
+- In-game Settings menu with 7 tabs (Display, Graphics, Effects, Audio, Controls, Interface, Status), in Turkish and English. It opens from the original settings screen and the pause screen.
+- Separate music and effects volume, rebindable keys for the 8 original actions, a WASD layout, gamepad options (on/off, dead zone, vibration) and a 15-second "keep these display settings?" prompt.
+- `--frame-interpolation auto|off|on` and a "Motion smoothing" row in Settings. It blends presented frames between 32 Hz ticks. It never changes game state. `auto` is off for the Original preset.
+- Optional Enhanced UI pack, selected with `C4_UI_PACK=<folder>` or `ui_pack` in `runtime.conf`. You build it yourself from your own game files; the project does not ship it.
+- Launcher: Validate assets button, per-launch game logs and a Logs tab, extra launch arguments, detection of an existing installation, a first-time setup guide and resolution presets.
+- Offline local leaderboard: every finished race is saved with its time, date, checkpoint splits, player name, car colour and ghost choice. The ghosts of your 20 newest races and your best are kept. The original online rankings are gone and are not recreated.
+- Launcher "Ghosts and records" tab: see the leaderboard, export a ghost in the original `bhlt.rc4` format, import a ghost file (it is checked first and never replaces your active ghost), and choose which kept ghost "BİLGİSAYARIMDAKİ 1." races next. You confirm the change, and the previous file is kept as `bhlt.rc4.bak`.
+- Optional historical server #1 ghost: the launcher can add the ghost of `n.a.n.o` (03:37.597) that ships inside your own `C4.wrs`. It is the online server's best ghost when the game was released, converted without loss. It is an offline copy, not a current ranking, and you race it only if you pick it.
+- `C4.wrs::bos.wmb` (the original menu level) is now validated read-only as a block level.
+- Developer tools: `c4-world-audit` (collision audit along the race route), a presentation timing tracer and handling-reference scripts.
+- `--validate-physics`, `--validate-animation`, `--validate-renderer` and `--benchmark`: measured JSON reports on stdout, exit code 0 only on a pass. `--soak FILE.json`: restart/menu soak with per-cycle memory and object counts.
+- `tests/sanitizers/lsan.supp`: documented LeakSanitizer suppressions for two Mesa driver leaks (radeonsi and RADV), for ASan+UBSan builds.
+- New docs: [BUILDING.md](BUILDING.md), this changelog, [docs/file-formats.md](docs/file-formats.md), [docs/physics.md](docs/physics.md), [docs/animation.md](docs/animation.md), [docs/compatibility.md](docs/compatibility.md).
+
+### Changed
+
+- `runtime.conf` is now version 2. Version 1 files still load and are upgraded on the next save. New keys are written only when they differ from the default.
+- The launcher accepts `runtime.conf` version 2.
+
+### Fixed
+
+- Text drawn with the original bitmap fonts: punctuation in the 0x80–0x9F range (… „ “ ” – — • ™ and others) was drawn as `?`. The letters Ð ð Ý ý Þ þ were drawn as Ğ ğ İ ı Ş ş. Both now follow Windows-1254. The 12 Turkish letters were already correct.
+- An unreadable `bhlt.rc4` was overwritten by the next finished race. It is now reported and left unchanged.
+- Every Pause → Menu → Play added one more looping street sound that never stopped. After 20 round trips 21 copies played at once, and after about 26 the 32-voice limit was reached and new sounds stayed silent. The original game has the same bug (the handle in `tekrarLevel_yukle` is a local variable). The port now keeps the handle and stops it on menu return. This is an intentional difference from the original.
+
+### Known issues
+
+- Gamepad support has not been tried with a real controller.
+- Choosing fullscreen from inside the Settings menu has not been tested on a desktop with a window manager.
+- The Enhanced UI pack has not been run on Vulkan.
+- Long Vulkan validation, performance measurement and the sanitizer sweep are still in progress ([KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md), "0.1.5 (unreleased)").
 
 ## [0.1.4] - 2026-11-08
 

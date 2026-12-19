@@ -1223,6 +1223,19 @@ int main() {
         rejects([] { parse({"--soak", "s.json", "--self-test", "r.json"}); });
         rejects([] { parse({"--soak", "s.json", "--source-frames", "8"}); });
         rejects([] { parse({"--soak", "s.json", "--input-script", "a.input"}); });
+        for (const char* mode : {"validate-physics", "validate-animation", "validate-renderer", "benchmark"}) {
+            const std::string flag = std::string("--") + mode;
+            const auto parsed = parse({"--game-dir", "/g", flag.c_str()}).settings;
+            assert(parsed.validation == mode && !parsed.headless);
+            assert(c4::help_text().find(flag) != std::string_view::npos);
+        }
+        assert(parse({"--game-dir", "/g", "--validate-renderer", "--renderer", "vulkan"}).settings.renderer == "vulkan");
+        rejects([] { parse({"--game-dir", "/g", "--validate-physics", "--validate-animation"}); });
+        rejects([] { parse({"--game-dir", "/g", "--benchmark", "--source-frames", "8"}); });
+        rejects([] { parse({"--game-dir", "/g", "--validate-renderer", "--frames", "8"}); });
+        rejects([] { parse({"--game-dir", "/g", "--validate-physics", "--self-test", "r.json"}); });
+        rejects([] { parse({"--game-dir", "/g", "--validate-animation", "--input-script", "a.input"}); });
+        rejects([] { parse({"--game-dir", "/g", "--benchmark", "--capture", "x.ppm"}); });
         assert(parse({"--headless", "--replay", "a.input"}).settings.replay == "a.input");
         rejects([] { parse({"--replay", "a.input", "--input-script", "b.input"}); });
         rejects([] { parse({"--record", "a.input", "--replay", "b.input"}); });

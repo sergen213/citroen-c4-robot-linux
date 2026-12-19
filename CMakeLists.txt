@@ -55,17 +55,19 @@ add_executable(citroen-c4-robot
     src/main.cpp src/platform/runtime.cpp src/core/render_scene.cpp
     src/core/game_session.cpp src/core/game_render_bridge.cpp src/core/frame_interpolation.cpp
     src/core/headless.cpp src/core/asset_tools.cpp src/core/replay.cpp src/core/self_test.cpp
-    src/core/validate_soak.cpp
+    src/core/validate_soak.cpp src/core/validate_physics.cpp src/core/validate_animation.cpp
+    src/core/validate_renderer.cpp
     "${PROJECT_BINARY_DIR}/generated/self_test_route.cpp")
 target_link_libraries(citroen-c4-robot PRIVATE c4_settings ${C4_SDL_TARGET} OpenGL::GL c4_warnings)
 target_compile_definitions(citroen-c4-robot PRIVATE C4_VERSION="${C4_VERSION}")
 install(TARGETS citroen-c4-robot RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(PROGRAMS tools/import_assets.py DESTINATION "${CMAKE_INSTALL_DATADIR}/citroen-c4-robot/tools")
 install(FILES tools/original-assets.json DESTINATION "${CMAKE_INSTALL_DATADIR}/citroen-c4-robot/tools")
-install(FILES README.md DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/citroen-c4-robot")
+install(FILES README.md BUILDING.md CHANGELOG.md DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/citroen-c4-robot")
 install(FILES
     docs/PROGRESS.md docs/REVERSE_ENGINEERING.md docs/ENGINE_ARCHITECTURE.md
     docs/GRAPHICS_ROADMAP.md docs/KNOWN_ISSUES.md docs/FUNCTION_MAP.md
+    docs/file-formats.md docs/physics.md docs/animation.md docs/compatibility.md
     DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/citroen-c4-robot/docs")
 
 # These directories supply independently owned native targets and test hooks.
@@ -129,6 +131,14 @@ if(BUILD_TESTING)
                 --self-test "${PROJECT_BINARY_DIR}/self-test.json")
         set_tests_properties(c4_self_test PROPERTIES TIMEOUT 900 FIXTURES_REQUIRED c4_self_test_report)
         add_test(NAME c4_self_test_clean COMMAND "${CMAKE_COMMAND}" -E rm -f "${PROJECT_BINARY_DIR}/self-test.json")
+        foreach(mode IN ITEMS physics animation)
+            add_test(NAME c4_validate_${mode}
+                COMMAND "${CMAKE_COMMAND}" -E env --unset=DISPLAY --unset=WAYLAND_DISPLAY
+                    "SDL_VIDEODRIVER=c4-headless-must-not-open-video" "SDL_AUDIODRIVER=c4-headless-must-not-open-audio"
+                    "$<TARGET_FILE:citroen-c4-robot>" --game-dir "${C4_ORIGINAL_ASSET_ROOT}" --validate-${mode})
+        endforeach()
+        set_tests_properties(c4_validate_physics PROPERTIES TIMEOUT 900)
+        set_tests_properties(c4_validate_animation PROPERTIES TIMEOUT 300)
         set_tests_properties(c4_self_test_clean PROPERTIES FIXTURES_SETUP c4_self_test_report)
     endif()
     find_program(C4_XVFB_EXECUTABLE NAMES Xvfb)
@@ -139,5 +149,17 @@ if(BUILD_TESTING)
                 --runtime "$<TARGET_FILE:citroen-c4-robot>"
                 --xvfb-run "${C4_XVFB_RUN_EXECUTABLE}")
         set_tests_properties(native-x11-window PROPERTIES TIMEOUT 45)
+    endif()
+    # Virtual uinput Xbox 360 pad end to end. The pad is a system-wide device that other
+    # running games would also see, so these skip (77) unless C4_UINPUT_TESTS=1.
+    if(EXISTS "${C4_ORIGINAL_ASSET_ROOT}/kaynak_kap.rc4")
+        add_test(NAME native-gamepad-uinput
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/gamepad_uinput/pad_flow.py"
+                --require-opt-in --runtime "$<TARGET_FILE:citroen-c4-robot>" --game-dir "${C4_ORIGINAL_ASSET_ROOT}")
+        add_test(NAME native-window-modes-kwin
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/gamepad_uinput/window_modes.py"
+                --require-opt-in --runtime "$<TARGET_FILE:citroen-c4-robot>" --game-dir "${C4_ORIGINAL_ASSET_ROOT}")
+        set_tests_properties(native-gamepad-uinput native-window-modes-kwin PROPERTIES
+            TIMEOUT 1200 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
     endif()
 endif()

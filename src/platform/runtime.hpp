@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstdint>
+#include <functional>
+
 namespace c4 {
 
 struct Settings;
@@ -19,5 +22,8 @@ struct Settings;
 // Native-game F5 rebuilds the display/backend in place, including finite --frames runs.
 // Returns 75 only for interactive inspection F5 relaunch; finite inspection ignores F5.
 int run_runtime(Settings& settings);
+// Receives SDL_GetTicksNS() at every successful presentation return (--benchmark keeps every
+// interval; the diagnostics ring keeps only the latest 512). An empty function clears it.
+void set_present_observer(std::function<void(std::uint64_t)> observer);
 
 } // namespace c4

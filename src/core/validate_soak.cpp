@@ -41,6 +41,8 @@ using game::UiCommand;
 
 // Growth limit for the fitted RSS slope over the second half of each cycle kind.
 constexpr double rss_slope_limit_kib = 64.0;
+// A voice/particle trend above this per cycle means something outlives its cycle.
+constexpr double voice_slope_limit = 0.25;
 constexpr int race_wait_limit = 3000;
 
 struct Sample {
@@ -174,18 +176,22 @@ private:
     int sounds_{};
 };
 
-// Least-squares slope of RSS (KiB per cycle) over the second half of one kind's cycles.
-double rss_slope(const std::vector<const Sample*>& cycles) {
+// Least-squares slope (units per cycle) of one field over the second half of one kind's cycles.
+template<class T>
+double second_half_slope(const std::vector<const Sample*>& cycles, T Sample::* field) {
     const std::size_t first = cycles.size() / 2;
     const std::size_t n = cycles.size() - first;
     if (n < 2) return 0;
     double mean_x = 0, mean_y = 0;
-    for (std::size_t i = first; i < cycles.size(); ++i) { mean_x += cycles[i]->cycle; mean_y += cycles[i]->rss_kib; }
+    for (std::size_t i = first; i < cycles.size(); ++i) {
+        mean_x += cycles[i]->cycle;
+        mean_y += static_cast<double>(cycles[i]->*field);
+    }
     mean_x /= n;
     mean_y /= n;
     double num = 0, den = 0;
     for (std::size_t i = first; i < cycles.size(); ++i) {
-        num += (cycles[i]->cycle - mean_x) * (cycles[i]->rss_kib - mean_y);
+        num += (cycles[i]->cycle - mean_x) * (static_cast<double>(cycles[i]->*field) - mean_y);
         den += (cycles[i]->cycle - mean_x) * (cycles[i]->cycle - mean_x);
     }
     return den > 0 ? num / den : 0;
@@ -197,7 +203,9 @@ struct KindSummary {
 };
 
 // Every structural count must stay exactly at its first-cycle value; RSS may
-// settle early but must not keep climbing.
+// settle early but must not keep climbing. Playing voices and particles vary
+// with the moment sampled, but a voice or particle that outlives its cycle
+// shows as a rising trend.
 KindSummary summarize(const char* kind, const std::vector<Sample>& samples) {
     std::vector<const Sample*> cycles;
     for (const auto& s : samples) if (std::string_view(s.kind) == kind) cycles.push_back(&s);
@@ -226,9 +234,13 @@ KindSummary summarize(const char* kind, const std::vector<Sample>& samples) {
         check("threads", &Sample::threads);
     }
     const Sample& z = *cycles.back();
-    const double slope = rss_slope(cycles);
+    const double slope = second_half_slope(cycles, &Sample::rss_kib);
+    const double voice_slope = second_half_slope(cycles, &Sample::voices);
+    const double particle_slope = second_half_slope(cycles, &Sample::particles);
+    if (voice_slope > voice_slope_limit) changed.emplace_back("active_voices");
+    if (particle_slope > voice_slope_limit) changed.emplace_back("active_particles");
     const double total_growth = static_cast<double>(z.rss_kib - a.rss_kib);
-    const bool passed = transitions && changed.empty() && slope <= rss_slope_limit_kib && max_voices <= 32;
+    const bool passed = transitions && changed.empty() && slope <= rss_slope_limit_kib && allocation_failures == 0;
     std::string json = "{\"cycles\":" + std::to_string(cycles.size()) + ",\"transitions_ok\":" +
                        (transitions ? "true" : "false") + ",\"rss_first_kib\":" + std::to_string(a.rss_kib) +
                        ",\"rss_last_kib\":" + std::to_string(z.rss_kib) + ",\"rss_growth_per_cycle_kib\":" +
@@ -237,6 +249,9 @@ KindSummary summarize(const char* kind, const std::vector<Sample>& samples) {
                        ",\"rss_slope_limit_kib\":" + std::to_string(rss_slope_limit_kib) +
                        ",\"heap_first_kib\":" + std::to_string(a.heap_kib) +
                        ",\"heap_last_kib\":" + std::to_string(z.heap_kib) +
+                       ",\"active_voices_first\":" + std::to_string(a.voices) +
+                       ",\"active_voices_last\":" + std::to_string(z.voices) +
+                       ",\"active_voices_second_half_slope_per_cycle\":" + std::to_string(voice_slope) +
                        ",\"max_active_voices\":" + std::to_string(max_voices) +
                        ",\"max_active_particles\":" + std::to_string(max_particles) +
                        ",\"particle_allocation_failures\":" + std::to_string(allocation_failures) +

@@ -2,6 +2,8 @@
 #extension GL_GOOGLE_include_directive : require
 #include "../../material_normal.glsl"
 #include "../../material_fixed.glsl"
+// Declared inside source_lighting.glsl so its functions read the block directly.
+#define C4_SOURCE_LIGHTING_UNIFORM_BLOCK layout(set = 0, binding = 15, std140) uniform SourceLightingUniforms { C4SourceLighting state; } sourceLighting;
 #include "../../source_lighting.glsl"
 #define C4_QUALITY_TEXTURE texture
 #define C4_QUALITY_SHADOW_ARRAY
@@ -14,13 +16,6 @@ layout(constant_id = 3) const bool effectPass = false;
 layout(constant_id = 4) const bool shadowPass = false;
 layout(constant_id = 5) const bool hudMesh = false;
 layout(constant_id = 6) const bool skyPass = false;
-// False when the pipeline's passes never select an alpha cutoff: no reachable discard,
-// so the depth test can run before shading. Pipelines that do not set it keep the cutoff.
-layout(constant_id = 7) const bool alphaTestPass = true;
-// False only when the CPU guarantees PBR off, zero shadow cascades and no ray tracing, i.e.
-// quality.effects.z, quality.sampling.w and frame.renderOptions.z are all zero, so pbr and
-// collectSunless below are false anyway. Dropping that code keeps register use low.
-layout(constant_id = 8) const bool modernLighting = true;
 
 layout(set = 0, binding = 0) uniform sampler2D entSkin1;
 layout(set = 0, binding = 2) uniform sampler2D entSkin2;
@@ -83,9 +78,6 @@ layout(set = 0, binding = 13, std140) uniform ShadowUniforms {
     vec4 slopeBias;
 } shadow;
 
-layout(set = 0, binding = 15, std140) uniform SourceLightingUniforms {
-    C4SourceLighting state;
-} sourceLighting;
 
 layout(push_constant) uniform DrawConstants {
     layout(offset = 0) mat4 model;
@@ -262,7 +254,7 @@ vec4 sourceMaterial(vec4 colorSample, out vec4 normalSample, out vec3 albedo,
 
 float shadowVisibility(vec3 surfaceNormal) {
     if (quality.sampling.w <= 0.0 || shadow.params.x <= 0.0 ||
-        !c4_source_sun_known(sourceLighting.state)) return 1.0;
+        !c4_source_sun_known(C4_SOURCE_STATE_ARG)) return 1.0;
     float depth = dot(worldPosition - shadow.viewPosition.xyz, shadow.viewForward.xyz);
     int cascade = c4_quality_shadow_cascade(depth, shadow.splits, int(shadow.params.x));
     if (cascade < 0) return 1.0;
@@ -339,14 +331,14 @@ void main() {
     vec3 sunlessRgb = vec3(0.0);
     bool fixedFunction = material.config.x == FixedFunction ||
         (material.config.x >= EnvCubeMix && material.config.x <= Water);
-    bool pbr = modernLighting && !overlayPass && !effectPass && !hudMesh && !shadowPass && !skyPass &&
+    bool pbr = !overlayPass && !effectPass && !hudMesh && !shadowPass && !skyPass &&
         quality.effects.z > 0.0 && material.extra.z > 0.0 &&
         material.config.z != 0 && sourceLighting.state.status.x != 0 &&
-        frame.fogParams.w > 0.0 && c4_source_sun_known(sourceLighting.state) &&
+        frame.fogParams.w > 0.0 && c4_source_sun_known(C4_SOURCE_STATE_ARG) &&
         (!fixedFunction || sourceLighting.state.controls.x != 0);
-    bool collectSunless = modernLighting && !overlayPass && !effectPass && !hudMesh && !shadowPass && !skyPass &&
+    bool collectSunless = !overlayPass && !effectPass && !hudMesh && !shadowPass && !skyPass &&
         material.config.z != 0 && sourceLighting.state.status.x != 0 &&
-        c4_source_sun_known(sourceLighting.state) &&
+        c4_source_sun_known(C4_SOURCE_STATE_ARG) &&
         (!fixedFunction || sourceLighting.state.controls.x != 0) &&
         (pbr || frame.renderOptions.z > 0.0 ||
          (fixedFunction && sourceLighting.state.controls.x != 0 &&
@@ -375,13 +367,13 @@ void main() {
                 sunlessRgb = clamp(sunlessRgb + sunlessSpecular, 0.0, 1.0);
             } else if (sourceLighting.state.status.z != 0 &&
                        sourceLighting.state.status.w != 0) {
-                baseColor = c4_source_apply_fog(sourceLighting.state, baseColor, vertexFog);
+                baseColor = c4_source_apply_fog(C4_SOURCE_STATE_ARG, baseColor, vertexFog);
             }
         }
     }
 
     // Color-key roles carry engine-converted alpha before filtering/mipmap generation.
-    if (alphaTestPass && (draw.config.y == 1 || draw.config.y == 2) && baseColor.a < draw.params.w) discard;
+    if ((draw.config.y == 1 || draw.config.y == 2) && baseColor.a < draw.params.w) discard;
 
     // Known source stage alpha is applied before cutoff, independently of RGB lighting.
     // Only UI and explicitly unknown fixed alpha retain separate entity alpha.
@@ -409,15 +401,15 @@ void main() {
             vec3 sourceResidual = sunlessRgb;
             vec3 sourceFull = baseColor.rgb;
             if (fixedFunction) {
-                sourceResidual = c4_source_apply_fog(sourceLighting.state,
+                sourceResidual = c4_source_apply_fog(C4_SOURCE_STATE_ARG,
                     vec4(sourceResidual, baseColor.a), vertexFog).rgb;
-                sourceFull = c4_source_apply_fog(sourceLighting.state,
+                sourceFull = c4_source_apply_fog(C4_SOURCE_STATE_ARG,
                     vec4(sourceFull, baseColor.a), vertexFog).rgb;
             }
             vec3 indirect = ibl ? environmentFreeResidual(sourceColor, sourceNormal, sunlessRgb)
                                 : sunlessRgb;
             if (fixedFunction) {
-                indirect = c4_source_apply_fog(sourceLighting.state,
+                indirect = c4_source_apply_fog(C4_SOURCE_STATE_ARG,
                     vec4(indirect, baseColor.a), vertexFog).rgb;
             }
             indirect = c4_quality_srgb_to_linear(max(indirect, vec3(0.0)));

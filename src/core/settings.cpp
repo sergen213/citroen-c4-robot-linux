@@ -400,7 +400,7 @@ Settings load_settings(const std::filesystem::path& path) {
     Settings settings;
     // Keys from index version2_first on exist only in version 2 files; version 1 files upgrade to defaults.
     constexpr std::size_t version2_first = 29;
-    constexpr std::array<std::string_view, 49> keys{
+    constexpr std::array<std::string_view, 48> keys{
         "version", "game_dir", "renderer", "width", "height", "fullscreen", "vsync", "frame_limit", "rt_effects",
         "quality", "msaa", "post_aa", "ssao", "shadows", "pbr", "internal_hdr", "bloom", "exposure_ev", "tone_map",
         "backend_override", "texture_filter", "denoising",
@@ -650,6 +650,12 @@ Arguments parse_arguments(int argc, char** argv) {
         } else if (option == "--soak-menu-cycles") {
             settings.soak_menu_cycles = number<int>(value(), 0, 100000, option);
             soak_counts_supplied = true;
+        } else if (option == "--validate-physics" || option == "--validate-animation"
+                   || option == "--validate-renderer" || option == "--benchmark") {
+            const auto mode = option.substr(2);
+            if (!settings.validation.empty() && settings.validation != mode)
+                invalid(option, "only one validation mode may run per invocation");
+            settings.validation = mode;
         } else if (option == "--record") settings.record = value();
         else if (option == "--replay") settings.replay = value();
         else if (option == "--list-assets" || option == "--validate-assets" || option == "--dump-scene"
@@ -727,6 +733,17 @@ Arguments parse_arguments(int argc, char** argv) {
         if (!settings.record.empty()) invalid("--record", "records live input and needs a window, not --headless");
         if (settings.self_test.empty() && settings.soak.empty() && settings.replay.empty() && !settings.source_frames)
             invalid("--headless", "requires --source-frames, --replay, --self-test or --soak to stop");
+    }
+    if (!settings.validation.empty()) {
+        const std::string flag = "--" + settings.validation;
+        if (settings.inspection_requested || settings.diagnostics || settings.headless
+            || !settings.asset_tool.empty() || !settings.self_test.empty() || !settings.soak.empty()
+            || frames_supplied || settings.source_frames || !settings.capture.empty()
+            || !settings.diagnostics_json.empty() || !settings.input_script.empty()
+            || !settings.record.empty() || !settings.replay.empty())
+            invalid(flag, "runs its own measured scenario; no inspection, headless, self-test, soak, asset tool, "
+                          "frames, capture, diagnostics-json, input-script, record or replay");
+        if (settings.game_dir.empty()) invalid(flag, "requires --game-dir (or a saved game directory)");
     }
     if (soak_counts_supplied && settings.soak.empty())
         invalid("--soak-restarts", "--soak-restarts and --soak-menu-cycles require --soak");
@@ -818,6 +835,16 @@ Validation and developer tools (never saved to runtime.conf):
                          counts over Pause->Restart and Pause->Menu->Play cycles, JSON report
   --soak-restarts N      Race restarts for --soak, 0..100000 (default 50)
   --soak-menu-cycles N   Menu->Play round trips for --soak, 0..100000 (default 20)
+  --validate-physics     Headless physics checks on the real world (gravity landing, wall stop,
+                         determinism, finite route); JSON report on stdout, exit 0 on pass
+  --validate-animation   Headless animation checks: every world model clip samples finite,
+                         in-range, monotonic poses; robot conversion/reverse clip sequence
+  --validate-renderer    Open the selected --renderer on the current display, render the real
+                         race scene, check backend errors, Vulkan validation counts
+                         (C4_VULKAN_VALIDATION=1) and a non-uniform framebuffer
+  --benchmark            Windowed 640-source-frame standard script, vsync off, no frame limit,
+                         at the configured resolution: avg FPS, median/p99 frame time,
+                         1%/0.1% lows (preset/backend matrices: tools/benchmark_native.py)
   --record FILE          Record live gameplay input per 32 Hz source frame (input-script format)
   --replay FILE          Replay a --record file and compare the final source state it stored
   --list-assets          List every original archive member and loose file as JSON
@@ -845,7 +872,8 @@ Without --percentage, donus plays its recovered original one-shot clock.
 Other clips require --percentage until their original timing is recovered.
 Inspection does not substitute recovered native gameplay or camera behavior.
 Window controls: Escape quit, F5 restart, F11 fullscreen, V vsync.
-Only game-directory, source selectors, renderer, graphics/RT requests and display options are saved to runtime.conf.
+runtime.conf saves game directory, renderer, graphics/RT/source selections, display, audio, controls,
+language, UI pack and frame interpolation; validation/developer options are never saved.
 )";
 }
 

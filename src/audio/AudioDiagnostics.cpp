@@ -50,8 +50,13 @@ void run_audio_diagnostic(const std::filesystem::path& resource, double seconds,
     const auto begin = std::chrono::steady_clock::now();
     bool tuned_up = false;
     bool tuned_back = false;
+    std::uint64_t advanced = 0;
     for (;;) {
         const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+        // This standalone probe has no game ticks: its source clock is the wall clock.
+        const auto due = static_cast<std::uint64_t>(std::min(elapsed, seconds) * audio.output_rate());
+        audio.advance(due - advanced);
+        advanced = due;
         if (elapsed >= seconds) break;
         const auto error = audio.error();
         if (!error.empty()) throw std::runtime_error("audio stream failed: " + error);

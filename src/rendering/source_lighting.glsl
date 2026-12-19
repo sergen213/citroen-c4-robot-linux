@@ -19,7 +19,20 @@ struct C4SourceLighting {
 #endif
 };
 
-bool c4_source_sun_known(C4SourceLighting state) {
+#ifdef C4_SOURCE_LIGHTING_UNIFORM_BLOCK
+// The functions below read the uniform block directly. A by-value 1152-byte
+// C4SourceLighting parameter is copied per invocation, and the dynamic lights[]
+// index then keeps that copy in scratch memory (measured 30x pixel cost on RADV).
+C4_SOURCE_LIGHTING_UNIFORM_BLOCK
+#define C4_SOURCE_STATE_PARAM uint c4SourceStateUnused
+#define C4_SOURCE_STATE_ARG 0u
+#define state sourceLighting.state
+#else
+#define C4_SOURCE_STATE_PARAM C4SourceLighting state
+#define C4_SOURCE_STATE_ARG state
+#endif
+
+bool c4_source_sun_known(C4_SOURCE_STATE_PARAM) {
     float slotPlusOne = float(state.options.w);
     if (float(state.status.x) == 0.0 || slotPlusOne <= 0.0 ||
         slotPlusOne > float(state.status.y) || slotPlusOne > 8.0) return false;
@@ -44,7 +57,7 @@ float c4_source_spot(C4SourceLight light, vec3 vertexToLight) {
     return pow((rho - outer) / (inner - outer), light.attenuationFalloff.w);
 }
 
-vec4 c4_source_vertex_diffuse_decomposed(C4SourceLighting state, vec3 worldPosition,
+vec4 c4_source_vertex_diffuse_decomposed(C4_SOURCE_STATE_PARAM, vec3 worldPosition,
                                         vec3 worldNormal, bool collectSunless,
                                         out vec3 fullSpec, out vec3 sunlessDiffuse,
                                         out vec3 sunlessSpec) {
@@ -95,14 +108,14 @@ vec4 c4_source_vertex_diffuse_decomposed(C4SourceLighting state, vec3 worldPosit
     return vec4(clamp(diffuse, 0.0, 1.0), state.diffuse.a);
 }
 
-vec4 c4_source_vertex_diffuse(C4SourceLighting state, vec3 worldPosition,
+vec4 c4_source_vertex_diffuse(C4_SOURCE_STATE_PARAM, vec3 worldPosition,
                              vec3 worldNormal, out vec3 vertexSpecular) {
     vec3 sunlessDiffuse, sunlessSpec;
-    return c4_source_vertex_diffuse_decomposed(state, worldPosition, worldNormal, false,
+    return c4_source_vertex_diffuse_decomposed(C4_SOURCE_STATE_ARG, worldPosition, worldNormal, false,
                                                vertexSpecular, sunlessDiffuse, sunlessSpec);
 }
 
-float c4_source_fog_factor(C4SourceLighting state, float distanceToCamera) {
+float c4_source_fog_factor(C4_SOURCE_STATE_PARAM, float distanceToCamera) {
     if (float(state.status.z) == 0.0 || float(state.status.w) == 0.0) return 1.0;
     if (float(state.status.w) == 1.0) return clamp(exp(-state.fogParams.z * distanceToCamera), 0.0, 1.0);
     if (float(state.status.w) == 2.0) {
@@ -112,14 +125,17 @@ float c4_source_fog_factor(C4SourceLighting state, float distanceToCamera) {
     return clamp((state.fogParams.y - distanceToCamera) /
                  (state.fogParams.y - state.fogParams.x), 0.0, 1.0);
 }
-float c4_source_vertex_fog(C4SourceLighting state, vec3 worldPosition) {
+float c4_source_vertex_fog(C4_SOURCE_STATE_PARAM, vec3 worldPosition) {
     vec3 view = (state.worldToView * vec4(worldPosition, 1.0)).xyz;
-    return c4_source_fog_factor(state, float(state.options.x) != 0.0 ? length(view) : view.z);
+    return c4_source_fog_factor(C4_SOURCE_STATE_ARG, float(state.options.x) != 0.0 ? length(view) : view.z);
 }
-vec4 c4_source_apply_fog(C4SourceLighting state, vec4 color, float vertexFog) {
+vec4 c4_source_apply_fog(C4_SOURCE_STATE_PARAM, vec4 color, float vertexFog) {
     return vec4(mix(state.fogColor.rgb, color.rgb, vertexFog), color.a);
 }
-vec4 c4_source_fog(C4SourceLighting state, vec4 color, float positiveViewDepth) {
-    return c4_source_apply_fog(state, color, c4_source_fog_factor(state, positiveViewDepth));
+vec4 c4_source_fog(C4_SOURCE_STATE_PARAM, vec4 color, float positiveViewDepth) {
+    return c4_source_apply_fog(C4_SOURCE_STATE_ARG, color, c4_source_fog_factor(C4_SOURCE_STATE_ARG, positiveViewDepth));
 }
+#ifdef C4_SOURCE_LIGHTING_UNIFORM_BLOCK
+#undef state
+#endif
 #endif

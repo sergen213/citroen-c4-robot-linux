@@ -169,10 +169,9 @@ struct GameRuntime::Impl {
     Impl(assets::WorldScene& world,physics::PhysicsWorld& physics,audio::Audio& audio,SharedState& state,ComponentIds& ids,std::vector<VisualState>& visuals,std::filesystem::path asset_root)
         :root(std::move(asset_root)),effects(root),ctx{world,physics,audio,state,ids,visuals,root,sounds,&effects,true,{}},world_actors(ctx) {
         state.oyuncu_ismi=native_player_name(); // game_start.wdl:48, before local Ghost load/HUD.
-        if(audio.mode()==audio::Mode::Offline){
-            output_rate=audio.output_rate();
+        output_rate=audio.output_rate();
+        if(audio.mode()==audio::Mode::Offline)
             offline_samples.resize((static_cast<std::size_t>(output_rate)+31)/32*2);
-        }
         const auto resolved=assets::resolve_resources(root/"C4.wrs",sound_aliases);
         std::unordered_map<std::filesystem::path,std::shared_ptr<const audio::Clip>> decoded;
         decoded.reserve(resolved.size());
@@ -189,10 +188,12 @@ struct GameRuntime::Impl {
     }
     ~Impl(){world_actors.teardown(ctx);ctx.physics.on_entity={};}
     void advance_audio() {
-        if(offline_samples.empty())return;
+        // One 32 Hz tick of output frames on the sound source clock in both modes, so
+        // snd_playing polls (random draws in collisions, loop restarts) never see wall time.
         audio_frame_remainder+=static_cast<std::uint32_t>(output_rate);
         const auto frames=audio_frame_remainder/32;audio_frame_remainder%=32;
-        ctx.audio.render(std::span<float>{offline_samples.data(),static_cast<std::size_t>(frames)*2});
+        if(offline_samples.empty())ctx.audio.advance(frames);
+        else ctx.audio.render(std::span<float>{offline_samples.data(),static_cast<std::size_t>(frames)*2});
     }
     void launch() {
         launched=true;
@@ -206,6 +207,11 @@ struct GameRuntime::Impl {
         s.arac_pati_aktif=state.arac_pati_aktif?v(1):v(0);
         s.hud_vites_frame=state.loc_vites_frame;s.hud_motor_frame=state.loc_motor_frame;
         if(events.gear_flame_animation&&launched)car.gear_animation(ctx);
+        if(events.suppression_entered){
+            // ingame_panels.wdl:591-592, right after the motor/road loop stops.
+            robot.stop_skid(ctx);
+            if(ctx.audio.playing(s.carp_loop_handle))ctx.audio.stop(s.carp_loop_handle);
+        }
     }
     void pause(bool help) {
         auto& s=ctx.state;
@@ -240,8 +246,10 @@ struct GameRuntime::Impl {
             break;
         case ReloadStage::full_bar_wait:
             // tekrarLevel_yukle:3032-3039, after the full-bar/fps wait.
-            // Source var ses_sokakhandle is function-local, not the HUD ambience slot.
-            (void)ctx.sound("sokak_ses_ogg",v(20),true);
+            // Source var ses_sokakhandle is function-local, not the HUD ambience slot;
+            // owned in reload_sokakhandle so menu return can stop it (no stacking voices).
+            ctx.audio.stop(std::exchange(s.reload_sokakhandle,0));
+            s.reload_sokakhandle=ctx.sound("sokak_ses_ogg",v(20),true);
             s.loading_visible=false;reload_stage=ReloadStage::hidden_wait;
             break;
         case ReloadStage::hidden_wait:
@@ -306,6 +314,7 @@ struct GameRuntime::Impl {
                 s.gamma_corrected_active=false; // Actual source bloom_kapan on menu-return callbacks.
                 previous_reset=v(1);effects.clear();
                 ctx.stop_music();ctx.audio.stop(std::exchange(s.ses_sokakhandle,0));
+                ctx.audio.stop(std::exchange(s.reload_sokakhandle,0));
                 restart_wait=false;help_open=false;s.help_visible=false;
             }break;
         case UiCommand::quit:

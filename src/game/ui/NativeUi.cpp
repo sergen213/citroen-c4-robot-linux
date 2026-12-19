@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace c4::ui {
@@ -130,12 +131,16 @@ void NativeUi::apply_callbacks(game::GameContext& context) {
     if (ui.menu.take_menu_return_view_flags()) {
         context.audio.stop(context.state.ses_sokakhandle);
         context.state.ses_sokakhandle = 0;
+        context.audio.stop(std::exchange(context.state.reload_sokakhandle, 0));
         context.stop_music();
         context.state.noparticle = true;
         context.state.noshader = true;
         context.state.bloom_noparticle = true;
         context.state.bloom_noshader = true;
     }
+}
+void NativeUi::script(game::UiCommand command, game::GameContext& context) {
+    if (impl_->menu.script(command)) apply_callbacks(context);
 }
 game::UiCommand NativeUi::advance_continuations(game::GameContext& context, game::FrameTiming timing) {
     auto& ui = *impl_;

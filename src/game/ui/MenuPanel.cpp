@@ -25,6 +25,11 @@ using physics::var_clamp;
 using physics::var_modulo;
 float pixel(Var value) { return static_cast<float>(number(value)); }
 float opacity(Var percentage) { return static_cast<float>(std::clamp(number(percentage)/100,0.,1.)); }
+// SMP_fon_panel (game_over.wdl:1614) is declared TRANSLUCENT alpha=15; smart_menu_start's
+// transparent=off does not make the GO_sonuc_fon alpha channel opaque. Original Wine pause and
+// restart-confirm frames darken the frozen scene by 1-k*A (A = texel alpha), k = 0.302 +-0.004
+// over the whole unoccluded frame: 77/255, i.e. twice the declared 15 percent.
+constexpr float pause_backdrop_opacity = 77.f / 255.f;
 constexpr std::array<std::string_view, 10> colors{
     "gri", "kirmizi", "kul", "sari", "mavi", "deve", "yesil", "beyaz", "siyah", "turuncu"};
 struct Art { std::string_view idle, hover, pressed; };
@@ -51,13 +56,19 @@ constexpr std::array<Art, 21> button_art{{
     {"mmbtn_local2.tga","mmbtn_local2.tga","mmbtn_local2.tga"},
     {"mmbtn_istemiyor2.tga","mmbtn_istemiyor2.tga","mmbtn_istemiyor2.tga"},
 }};
+// Credits_Text (ana_menu.wdl:181) lists STR_Credits0..8; Acknex starts every TEXT string on a
+// new line, so the strings join with '\n'. Original Wine credits frames show the resulting blank
+// line before PROGRAMLAMA/GRAFİK/OYUN DİZAYN/YAPIMCI and two after each trailing-'\n' string.
 constexpr std::string_view credits =
-    "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nCITROEN C4 ROBOT OYUNU\nPROGRAMLAMA\nYasin DEMİRDEN"
-    "\nGRAFİK\nYakup DEMİRDEN\nOYUN DİZAYN\nMevlüt DİNÇ\nNecati DİNÇ\nYakup DEMİRDEN\nYasin DEMİRDEN"
-    "\nYAPIMCI\nMevlüt DİNÇ\n\nTEŞEKKÜRLER\nCem SERMEN\nDevrim DİKOL\nHasan Fevzi ALTUNCU"
-    "\nİsmet Yalım ALATLI\nMurat AFŞAR\nNamık Özgür SONER\nÖmer Kürşad KARAMAHMUTOĞLU\n"
-    "\nÖZEL TEŞEKKÜR\nCitroen Türkiye'ye katkılarından\ndolayı teşekkür ederiz.\n"
-    "\nwww.c4robot.com\nwww.citroen.com.tr\nwww.sobee.com.tr\nwww.2genstudyo.com\n"
+    "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nCITROEN C4 ROBOT OYUNU" "\n"
+    "\nPROGRAMLAMA\nYasin DEMİRDEN" "\n"
+    "\nGRAFİK\nYakup DEMİRDEN" "\n"
+    "\nOYUN DİZAYN\nMevlüt DİNÇ\nNecati DİNÇ\nYakup DEMİRDEN\nYasin DEMİRDEN" "\n"
+    "\nYAPIMCI\nMevlüt DİNÇ\n" "\n"
+    "\nTEŞEKKÜRLER\nCem SERMEN\nDevrim DİKOL\nHasan Fevzi ALTUNCU"
+    "\nİsmet Yalım ALATLI\nMurat AFŞAR\nNamık Özgür SONER\nÖmer Kürşad KARAMAHMUTOĞLU\n" "\n"
+    "\nÖZEL TEŞEKKÜR\nCitroen Türkiye'ye katkılarından\ndolayı teşekkür ederiz.\n" "\n"
+    "\nwww.c4robot.com\nwww.citroen.com.tr\nwww.sobee.com.tr\nwww.2genstudyo.com\n" "\n"
     "\nTüm hakları saklıdır\n(c)2008\n";
 constexpr std::string_view restart_question = "OYUNU TEKRAR BAŞLATMAK İSTEDİĞİNİZE EMİN MİSİNİZ?";
 constexpr std::string_view menu_question = "OYUNU KAPATIP ANA MENEÜYE DÖNMEK İSTEDİĞİNİZE\nEMİN MİSİNİZ?";
@@ -748,7 +759,7 @@ void MenuPanel::advance(Var ticks, double seconds) {
             transition_ = Transition::loading_purge_wait;
             return;
         case Transition::loading_purge_wait:
-            persist_settings();
+            if (!scripting_) persist_settings(); // Scripts carry no menu-setting change to save.
             transition_ = Transition::loading_save_wait;
             return;
         case Transition::loading_save_wait:
@@ -1027,6 +1038,44 @@ game::UiCommand MenuPanel::activate(Action action, Screen origin, Screen return_
     return UiCommand::none;
 }
 
+bool MenuPanel::script(game::UiCommand command) {
+    using game::UiCommand;
+    const bool menu = screen_ <= Screen::exit;
+    switch (command) {
+    case UiCommand::play: case UiCommand::select_local: case UiCommand::select_web:
+        if (!menu) return false;
+        if (command == UiCommand::select_local) activate(Action::local, Screen::ghost, Screen::ghost);
+        activate(Action::start, Screen::ghost, Screen::ghost);
+        break;
+    case UiCommand::quit:
+        if (!menu) return false;
+        activate(Action::quit, Screen::exit, Screen::exit);
+        break;
+    case UiCommand::resume:
+        if (screen_ != Screen::pause) return false;
+        activate(Action::resume, Screen::pause, Screen::pause);
+        return true;
+    case UiCommand::restart: case UiCommand::menu: {
+        // EVET on the confirmation that YENİDEN / ANA MENÜ opened from pause or results.
+        const auto origin = screen_;
+        if (origin != Screen::pause && !(origin == Screen::results && result_buttons_)) return false;
+        activate(Action::yes, command == UiCommand::restart ? Screen::confirm_restart : Screen::confirm_menu, origin);
+        break;
+    }
+    default: return false;
+    }
+    const auto expected = command == UiCommand::quit || command == UiCommand::restart || command == UiCommand::menu
+        ? command : UiCommand::play;
+    // Each live wait ends on a later frame; one step per wait reaches the same continuation.
+    scripting_ = true;
+    double seconds = seconds_;
+    for (int step = 0; step < 64 && pending_ == UiCommand::none; ++step) advance(v(100), seconds += 10);
+    scripting_ = false;
+    if (pending_ != expected) throw std::logic_error("Scripted UI command did not reach its live continuation");
+    pending_ = UiCommand::none;
+    return true;
+}
+
 int MenuPanel::observe_pointer(const MenuInput& input) noexcept {
     int pointer_transition = 0;
     if (input.pointer_enabled) {
@@ -1217,7 +1266,7 @@ void MenuPanel::draw(Painter& painter) {
         if (!result || result_backdrop_visible_)
             draw_panel_image(painter,result ? PanelId::result_bg : PanelId::pause_bg,
                              resources_.find(bloom_ ? "GO_sonuc_fon1.tga" : "GO_sonuc_fon0.tga"),
-                             result ? opacity(result_backdrop_alpha_) : 1);
+                             result ? opacity(result_backdrop_alpha_) : pause_backdrop_opacity);
         if (screen_ == Screen::results && !result_buttons_) return;
         painter.set_layer(result ? 3 : 13);
         painter.set_source_order(source_ui_order(4,result ? 948 : 1624));

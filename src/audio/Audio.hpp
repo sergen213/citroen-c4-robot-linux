@@ -40,6 +40,16 @@ struct State {
     float frequency = 100;
     float balance = 0;
 };
+// Validation record of one mixer call or natural one-shot end; recording is off by default.
+struct Event {
+    enum class Kind : std::uint8_t { play, tune, stop, end };
+    Kind kind = Kind::play;
+    Handle handle = 0;          // play: zero on 32-voice exhaustion
+    const Clip* clip = nullptr; // identity only; the caller owns clip lifetime
+    std::uint64_t frame = 0;    // source-clock output frames before the event (end: through the last sample)
+    State state;                // voice state after the call
+    Category category = Category::Effects;
+};
 
 class Audio {
 public:
@@ -56,6 +66,10 @@ public:
                 Category category = Category::Effects);
     // Acknex snd_tune: each zero parameter leaves that property unchanged.
     void tune(Handle handle, float volume, float frequency, float balance);
+    // Acknex snd_playing on the deterministic source clock: a one-shot ends when the
+    // output frames advanced by render (offline) or advance (device) reach its end,
+    // never by the device's wall-clock consumption, so gameplay that polls it replays
+    // identically windowed and headless. What the device sounds is unchanged.
     bool playing(Handle handle) const;
     // Counts playing voices, including muted voices.
     std::uint32_t active_voices() const;
@@ -69,12 +83,22 @@ public:
     void set_category_volume(Category category, float volume);
     float category_volume(Category category) const;
 
-    // Offline mode only: deterministic interleaved stereo output, same mixer as the SDL device.
+    // Offline mode only: deterministic interleaved stereo output, same mixer as the SDL device;
+    // also advances the source clock by the rendered frames.
     void render(std::span<float> stereo);
+    // Device mode only: advance the source clock by output frames (the game's per-tick share).
+    void advance(std::uint64_t frames);
+    // Output frames the source clock has advanced.
+    std::uint64_t source_frames() const;
     std::string driver() const;
     std::string device() const;
     std::string error() const;
     std::uint64_t rendered_frames() const;
+    // Validation only: record play/tune/stop/end of playing voices until disabled.
+    // tune/stop of a handle that is not playing change nothing and are not recorded.
+    void record_events(bool enabled);
+    // Returns and clears the recorded events in call order.
+    std::vector<Event> take_events();
 
 private:
     struct Impl;

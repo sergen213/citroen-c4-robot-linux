@@ -128,6 +128,10 @@ int main(int argc, char** argv) {
         if (!settings.replay.empty()) c4::prepare_replay(settings, std::clog);
         if (!settings.self_test.empty()) return c4::run_self_test(settings);
         if (!settings.soak.empty()) return c4::run_soak(settings);
+        if (settings.validation == "validate-physics") return c4::run_validate_physics(settings);
+        if (settings.validation == "validate-animation") return c4::run_validate_animation(settings);
+        if (settings.validation == "validate-renderer") return c4::run_validate_renderer(settings);
+        if (settings.validation == "benchmark") return c4::run_benchmark(settings);
         if (settings.headless) return c4::run_headless(settings);
         int status = 0;
         do {

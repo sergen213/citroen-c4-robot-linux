@@ -1,0 +1,38 @@
+{
+ "description": "Robot mode on the open start straight: transform at standstill (D), run (Up) 1.5 s, Down 3 s, transform back (D).",
+ "actions": [
+  {
+   "at": 1.0,
+   "keys": [
+    "d"
+   ],
+   "hold": 0.15,
+   "label": "transform to robot"
+  },
+  {
+   "at": 3.0,
+   "keys": [
+    "Up"
+   ],
+   "hold": 1.5,
+   "label": "robot run"
+  },
+  {
+   "at": 4.5,
+   "keys": [
+    "Down"
+   ],
+   "hold": 3.0,
+   "label": "robot brake"
+  },
+  {
+   "at": 10.0,
+   "keys": [
+    "d"
+   ],
+   "hold": 0.15,
+   "label": "transform back to car"
+  }
+ ],
+ "end": 13.0
+}

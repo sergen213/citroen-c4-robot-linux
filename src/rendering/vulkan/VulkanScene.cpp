@@ -72,11 +72,6 @@ struct VulkanScene::Impl {
         bool shadow{},blend{},depth_test{},depth_write{}; BlendFactor source{},destination{};
         unsigned cull_mode{1};
         bool sky{};
-        // False only for passes whose push config never selects an alpha cutoff: the fragment
-        // shader then has no reachable discard, so the GPU can depth-test before shading.
-        bool alpha_test{true};
-        // False only when modern_lighting() is false (see raster.frag modernLighting).
-        bool modern{true};
         auto operator<=>(const PipelineKey&) const = default;
     };
     SDL_Window* window{};
@@ -327,11 +322,6 @@ struct VulkanScene::Impl {
         }
     }
     void ensure_composite();
-    // Mirrors the push config[1] cutoff selection (color key 2, GreaterEqual 1, none 0).
-    static bool raster_alpha_test(const RasterState& raster) noexcept {return raster.color_key||raster.alpha_comparison==AlphaComparison::GreaterEqual;}
-    // PBR, shadow cascades and RT are the only sources of nonzero quality.effects.z,
-    // quality.sampling.w and frame.renderOptions.z; frame fallbacks only lower them.
-    bool modern_lighting() const noexcept {return resolved.pbr||resolved.shadow_cascades!=0||rays!=nullptr;}
     static RasterState effective_raster(const Instance& entity,const MaterialPass& pass) noexcept {
         auto raster=pass.raster;
         if(entity.original_alpha)raster=apply_original_model_alpha(raster,*entity.original_alpha);
@@ -685,8 +675,8 @@ VkPipeline VulkanScene::Impl::pipeline(const PipelineKey& key) {
     VkShaderModule vertex{},fragment{};VkPipeline result{};
     try {
         vertex=shader("raster.vert.spv");fragment=shader("raster.frag.spv");
-        const std::array<VkBool32,4> specialization{key.shadow,key.sky,key.alpha_test,key.modern};
-        const std::array<VkSpecializationMapEntry,4> entries{{{4,0,sizeof(VkBool32)},{6,sizeof(VkBool32),sizeof(VkBool32)},{7,2*sizeof(VkBool32),sizeof(VkBool32)},{8,3*sizeof(VkBool32),sizeof(VkBool32)}}};
+        const std::array<VkBool32,2> specialization{key.shadow,key.sky};
+        const std::array<VkSpecializationMapEntry,2> entries{{{4,0,sizeof(VkBool32)},{6,sizeof(VkBool32),sizeof(VkBool32)}}};
         VkSpecializationInfo constants{std::uint32_t(entries.size()),entries.data(),sizeof(specialization),specialization.data()};
         std::array<VkPipelineShaderStageCreateInfo,2> stages{};stages[0].sType=stages[1].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;stages[0].module=vertex;stages[1].module=fragment;stages[0].pName=stages[1].pName="main";stages[0].pSpecializationInfo=stages[1].pSpecializationInfo=&constants;
         const std::array<VkVertexInputBindingDescription,4> bindings{{{0,sizeof(assets::Vertex),VK_VERTEX_INPUT_RATE_VERTEX},{1,8,VK_VERTEX_INPUT_RATE_VERTEX},{2,16,VK_VERTEX_INPUT_RATE_VERTEX},{3,0,VK_VERTEX_INPUT_RATE_VERTEX}}};
@@ -801,7 +791,7 @@ void VulkanScene::Impl::create_swapchain() {
     if(scene)for(const auto& entity:scene->instances){
         for(const bool effects_enabled:{false,true}){
             const auto draw=original_material_draw_state(entity.material_state,effects_enabled);
-            for(const auto& pass:draw.passes){const auto raster=effective_raster(entity,pass);const bool alpha_test=raster_alpha_test(raster);pipeline({false,raster.blend,raster.depth_test,raster.depth_write,raster.source_blend,raster.destination_blend,entity.source_cull_mode,false,alpha_test,modern_lighting()});if(supplemental_shadows_allowed()&&effective.shadow_cascades&&this->capabilities.max_shadow_cascades)pipeline({true,false,true,true,raster.source_blend,raster.destination_blend,entity.source_cull_mode,false,alpha_test,modern_lighting()});}
+            for(const auto& pass:draw.passes){const auto raster=effective_raster(entity,pass);pipeline({false,raster.blend,raster.depth_test,raster.depth_write,raster.source_blend,raster.destination_blend,entity.source_cull_mode});if(supplemental_shadows_allowed()&&effective.shadow_cascades&&this->capabilities.max_shadow_cascades)pipeline({true,false,true,true,raster.source_blend,raster.destination_blend,entity.source_cull_mode});}
         }
     }
     if(scene&&scene->sky)for(const auto& face:scene->sky->faces){
@@ -1215,7 +1205,7 @@ void VulkanScene::Impl::record_geometry(VkCommandBuffer cmd,bool shadow,unsigned
         const auto draw=original_material_draw_state(source,active_frame->source_effects_enabled);
         for(unsigned p=0;p<draw.passes.size();++p){
             const auto& pass=draw.passes[p];const auto& raster=material.raster[p];
-            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline({shadow,shadow?false:raster.blend,shadow?true:raster.depth_test,shadow?true:raster.depth_write,raster.source_blend,raster.destination_blend,entity.source_cull_mode,false,raster_alpha_test(raster),modern_lighting()}));
+            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline({shadow,shadow?false:raster.blend,shadow?true:raster.depth_test,shadow?true:raster.depth_write,raster.source_blend,raster.destination_blend,entity.source_cull_mode}));
             VulkanDraw push{};push.model=entity.model_to_world;push.diffuse=entity.diffuse;push.config[0]=p;push.config[3]=cascade;
             push.config[1]=raster.color_key?2u:raster.alpha_comparison==AlphaComparison::GreaterEqual?1u:0u;
             push.params={pass.uv_scale[0],pass.uv_scale[1],raster.blend?source.entity_alpha:1,raster.alpha_reference};

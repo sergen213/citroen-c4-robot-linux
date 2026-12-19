@@ -22,6 +22,9 @@ import subprocess
 import sys
 import time
 
+import numpy as np
+from PIL import Image
+
 ROOT = Path(__file__).resolve().parents[2] if len(Path(__file__).resolve().parents) > 2 else Path("/")
 KEYS = {"Up", "Down", "Left", "Right", "space", "s", "d", "c", "Escape"}
 
@@ -56,7 +59,26 @@ def inside(args):
     env = dict(os.environ, HOME="/scratch/home", WINEPREFIX="/scratch/prefix", DISPLAY=":91",
                WINEDEBUG="-all", WINEDLLOVERRIDES="winemenubuilder.exe=d;d3dx9_30=n",
                LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS=str(args.lp_threads))
+    audio = []
+    if not args.no_audio:
+        # Private real-time null audio sink (PipeWire + pulse protocol) inside the sandbox. Without
+        # an audio device every snd_playing() is 0, which latches gameplay flags the WDL clears
+        # only through snd_playing()==1 (arac_pati_aktif skid flag, ingame_panels.wdl:650-654).
+        runtime = "/tmp/xdg"
+        os.makedirs(runtime, mode=0o700)
+        env.update(XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/bus",
+                   PULSE_SERVER=f"unix:{runtime}/pulse/native")
+        obs.command(["/usr/bin/dbus-daemon", "--session", f"--address=unix:path={runtime}/bus", "--fork",
+                     "--nopidfile"], "/scratch/dbus.log", 10, env)
+        for name, argv in (("pipewire", ["/usr/bin/pipewire", "-c", "/pipewire-null.conf"]),
+                           ("wireplumber", ["/usr/bin/wireplumber"]),
+                           ("pipewire-pulse", ["/usr/bin/pipewire", "-c", "pipewire-pulse.conf"])):
+            audio.append(subprocess.Popen(argv, env=env, stdout=open(f"/scratch/{name}.log", "wb"),
+                                          stderr=subprocess.STDOUT))
+            time.sleep(1.0)
+        obs.command(["/usr/bin/pactl", "info"], "/scratch/pactl-info.log", 10, env)
     report = {"status": "starting", "plan": plan, "events_sent": [], "captures": [],
+              "audio": "private PipeWire null sink (real-time)" if audio else "none (no audio device)",
               "wine_debug": env["WINEDEBUG"], "lp_threads": args.lp_threads,
               "framebuffer": "1280x960x24 private Xvfb, auto-repeat off, llvmpipe"}
     obs.save("/scratch/run.json", report)
@@ -74,23 +96,27 @@ def inside(args):
             report["status"] = "xvfb_failed"
             return
         obs.command(["/usr/bin/wine", "--version"], "/scratch/wine-version.txt", env=env)
-        if os.path.isdir("/prefix-template"):
-            shutil.copytree("/prefix-template", "/scratch/prefix", symlinks=True)
-            report["prefix"] = "copied template"
-        else:
-            report["wineboot_exit"] = obs.command(["/usr/bin/wineboot", "--init"], "/scratch/wineboot.log", 90, env)
-            report["prefix"] = "fresh wineboot"
-            if args.save_prefix_template:
-                obs.command(["/usr/bin/wineserver", "-w"], "/scratch/wineserver-wait.log", 60, env)
-                shutil.copytree("/scratch/prefix", "/scratch/prefix-snapshot", symlinks=True)
+        # Fresh prefix per run, then wait for wineboot's wineserver to finish first-run setup:
+        # without the wait the launcher window was not ready for the 8 s click (two failed runs).
+        report["wineboot_exit"] = obs.command(["/usr/bin/wineboot", "--init"], "/scratch/wineboot.log", 300, env)
+        report["wineserver_wait_exit"] = obs.command(["/usr/bin/wineserver", "-w"], "/scratch/wineserver-wait.log", 300, env)
         started = time.monotonic()
         game = subprocess.Popen(["/usr/bin/wine", "C4_Robot.exe"], cwd="/scratch/app", env=env,
                                 stdout=open("/scratch/game.log", "wb"), stderr=subprocess.STDOUT)
-        off = args.menu_offset
-        clicks = [(8, "offline-start", 810, 400, False), (14, "blank-offline-confirm", 810, 667, False),
-                  (20, "offline-scores-yes", 605, 534, False), (40 + off, "new-game", 640, 462, True),
-                  (48 + off, "continue-default-silver", 640, 586, True), (56 + off, "no-ghost", 640, 555, True),
-                  (64 + off, "start-offline-race", 640, 586, True)]
+        # Both click groups are scheduled from the observed screen, not fixed times: Wine first-run
+        # setup delayed the launcher by up to ~40 s and game loading took 40..200 s under host load.
+        # Each stage compares a grey crop with a reference crop of the same original screen.
+        stages = [
+            {"name": "launcher", "ref": "/launcher-ref.png", "box": (700, 370, 900, 610), "threshold": 10,
+             "clicks": [(1, "offline-start", 810, 400, False), (7, "blank-offline-confirm", 810, 667, False),
+                        (13, "offline-scores-yes", 605, 534, False)]},
+            {"name": "menu", "ref": "/menu-ref.png", "box": (520, 420, 760, 620), "threshold": 25,
+             "clicks": [(3, "new-game", 640, 462, True), (11, "continue-default-silver", 640, 586, True),
+                        (19, "no-ghost", 640, 555, True), (27, "start-offline-race", 640, 586, True)]}]
+        for stage in stages:
+            stage["ref_pixels"] = np.asarray(Image.open(stage["ref"]).convert("L"), dtype=float)
+        clicks = []
+        next_probe = 2.0
         samples = Path("/scratch/handling-samples.csv")
         go = None
         header = None
@@ -108,6 +134,22 @@ def inside(args):
                 rc = obs.command(["/usr/bin/xdotool", *focus, "mousemove", str(x), str(y), *mouse],
                                  "/scratch/click-" + action + ".log", env=env)
                 report["events_sent"].append({"click": action, "seconds": round(now, 3), "exit": rc})
+            if stages and not clicks and now >= next_probe:
+                next_probe = now + 1.0
+                stage = stages[0]
+                probe = "/tmp/screen-probe.png"
+                if obs.command(["/usr/bin/ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-f", "x11grab",
+                                "-video_size", "1280x960", "-i", ":91", "-frames:v", "1", probe],
+                               "/scratch/screen-probe.log", 8, env) == 0:
+                    crop = np.asarray(Image.open(probe).convert("L").crop(stage["box"]), dtype=float)
+                    diff = float(np.abs(crop - stage["ref_pixels"]).mean())
+                    report.setdefault("screen_probes", []).append(
+                        {"stage": stage["name"], "seconds": round(now, 2), "mean_abs_diff": round(diff, 2)})
+                    if diff < stage["threshold"]:
+                        report[stage["name"] + "_ready_seconds"] = round(now, 3)
+                        clicks = [(now + dt, *rest) for dt, *rest in stage["clicks"]]
+                        stages.pop(0)
+                        next_probe = clicks[-1][0] + 10
             if sampler is None and now >= 22:
                 sampler = subprocess.Popen(["/usr/bin/wine", r"Z:\sampler.exe"], env=env,
                                            stdout=open("/scratch/sampler.log", "wb"), stderr=subprocess.STDOUT)
@@ -184,6 +226,8 @@ def inside(args):
                     p.kill()
                     p.wait()
         obs.save("/scratch/run.json", report)
+        for p in audio:
+            p.terminate()
         xvfb.terminate()
         try:
             xvfb.wait(timeout=5)
@@ -196,12 +240,15 @@ def main():
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--duration", type=int, default=260)
-    parser.add_argument("--menu-offset", type=int, default=60)
+    parser.add_argument("--menu-ref", type=Path, default=ROOT / "work/verification/handling-001/ref/main-menu-crop.png",
+                        help="240x200 grey crop (520,420)-(760,620) of the original main menu")
+    parser.add_argument("--launcher-ref", type=Path, default=ROOT / "work/verification/handling-001/ref/launcher-crop.png",
+                        help="200x240 grey crop (700,370)-(900,610) of the original launcher main screen")
     parser.add_argument("--capture-interval", type=float, default=2.0)
     parser.add_argument("--lp-threads", type=int, default=6)
     parser.add_argument("--sampler", type=Path, default=ROOT / "work/verification/handling-001/bin/handling_sampler.exe")
-    parser.add_argument("--prefix-template", type=Path, default=ROOT / "work/verification/handling-001/prefix-template")
-    parser.add_argument("--save-prefix-template", action="store_true")
+    parser.add_argument("--no-audio", action="store_true",
+                        help="no audio device (snd_playing() always 0; latches audio-coupled flags)")
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--host-netns", default="", help=argparse.SUPPRESS)
     parser.add_argument("--private-path", default="", help=argparse.SUPPRESS)
@@ -221,25 +268,23 @@ def main():
                "--ro-bind", str(Path(__file__).resolve()), "/harness.py",
                "--ro-bind", str(ROOT / "tools/observe_original.py"), "/observer.py",
                "--ro-bind", str(args.sampler.resolve(strict=True)), "/sampler.exe",
-               "--ro-bind", str(args.plan.resolve()), "/plan.json"]
+               "--ro-bind", str(args.plan.resolve()), "/plan.json",
+               "--ro-bind", str(args.menu_ref.resolve(strict=True)), "/menu-ref.png",
+               "--ro-bind", str(args.launcher_ref.resolve(strict=True)), "/launcher-ref.png",
+               "--ro-bind", str(Path(__file__).resolve().parent / "pipewire-null.conf"), "/pipewire-null.conf"]
     for path in ["/etc/fonts", "/etc/ld.so.cache"]:
         if Path(path).exists():
             sandbox += ["--ro-bind", path, path]
-    if args.prefix_template.is_dir() and not args.save_prefix_template:
-        sandbox += ["--ro-bind", str(args.prefix_template.resolve()), "/prefix-template"]
     sandbox += ["--setenv", "PATH", "/usr/bin", "--setenv", "LANG", "C.UTF-8", "--chdir", "/scratch", "--",
                 "/usr/bin/python3", "/harness.py", "--inside", "--plan", "/plan.json", "--output", "/scratch",
-                "--duration", str(args.duration), "--menu-offset", str(args.menu_offset),
+                "--duration", str(args.duration), *(["--no-audio"] if args.no_audio else []),
                 "--capture-interval", str(args.capture_interval), "--lp-threads", str(args.lp_threads),
-                *(["--save-prefix-template"] if args.save_prefix_template else []),
                 "--host-netns", os.readlink("/proc/self/ns/net"), "--private-path", str(Path.home())]
     (output / "invocation.json").write_text(json.dumps({"command": sandbox, "original_read_only": True,
                                                         "host_display_used": False}, indent=1) + "\n")
     with open(output / "sandbox.log", "wb") as log:
         rc = subprocess.run(sandbox, stdout=log, stderr=subprocess.STDOUT, timeout=args.duration + 200).returncode
-    if args.save_prefix_template and (output / "prefix-snapshot").is_dir() and not args.prefix_template.exists():
-        shutil.move(output / "prefix-snapshot", args.prefix_template)
-    for name in ["prefix", "prefix-snapshot", "home", "app"]:
+    for name in ["prefix", "home", "app"]:
         path = output / name
         if path.exists():
             shutil.rmtree(path)

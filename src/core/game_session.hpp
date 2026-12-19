@@ -45,6 +45,8 @@ public:
     const game::SharedState& state() const;
     const game::ComponentIds& ids() const;
     const physics::PhysicsWorld& physics() const;
+    // Mutable bodies for --validate-physics probes (e.g. lifting the car to test the source gravity).
+    physics::PhysicsWorld& physics();
     const std::vector<game::VisualState>& visuals() const;
     // Called with each source SOUND name started from now on (empty function clears).
     void observe_sounds(std::function<void(std::string_view)> observer);

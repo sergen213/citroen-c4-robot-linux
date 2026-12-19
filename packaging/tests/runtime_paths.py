@@ -799,6 +799,10 @@ def cached_source_component_notices():
     import tarfile
 
     original_root = Path(__file__).resolve().parents[2] / "work/tools/dependency-sources"
+    if not (original_root / "provenance.json").exists():
+        # Clean checkouts (CI) have no acquired dependency-source cache; a broken cache still fails.
+        print(f"SKIP cached_source_component_notices: {original_root}/provenance.json absent")
+        return
     inventory = json.loads((original_root / "provenance.json").read_text(encoding="utf-8"))
     record = next(item for item in inventory["packages"] if item["package"] == "libasyncns")
     version = "1:0.8+r3+g68cd5af-3.2"

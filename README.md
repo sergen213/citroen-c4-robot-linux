@@ -4,6 +4,8 @@
 
 A C++20 native Linux reconstruction project for a legally owned copy of Citroën C4 Robot, with a separate Qt6 launcher and signed versioned native updates. The target is original gameplay preservation, standalone OpenGL compatibility, and an optional separate Vulkan/RT remaster—not a Wine wrapper.
 
+**Next release — 0.1.5 (unreleased):** headless runs, a 22-step gameplay self-test, input record/replay, JSON asset tools, an in-game Settings menu, optional frame interpolation and an opt-in Enhanced UI pack. Full CTest 38/38 passed at git commit `5f810c5` ([log](work/verification/integration-ctest-001.log)). Usage is in [Native runtime and explicit inspection](#native-runtime-and-explicit-inspection); changes are in [CHANGELOG.md](CHANGELOG.md); open items are in [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md), "0.1.5 (unreleased)".
+
 **Current repair — native0.1.4 UI restored, authored STQ3 shadows GPU-verified, car blob repaired:** [fidelity ledger](work/verification/original-ui-shadow-fidelity-001.json) records all73 original files matching reference paths/sizes/SHA-256, all13 archives/1913 members listed and all1287 BMP/TGA/DDS payloads decoded. The missing speed/gear root was Digital8 glyph indexing, not lost assets or texture-depth/keying damage. A host reboot wiped tmpfs `/tmp`: earlier `/tmp` evidence/helpers cited in these docs are gone; helpers were recovered byte-exact into `work/verification/tools-v014`, and ledger key `post_reboot_v014_final` roots new evidence at `work/verification/original-ui-shadow-fidelity-v014-final-001`. A hot-plug `SDL_OpenGamepad` failure in `src/platform/runtime.cpp` was fatal (exit1) and is now logged and skipped (uinput pad flapper: before exit1; after84 flaps/14 ignored/320/320 frames/exit0). The car blob `arac_golge` is repaired from source: original MDL UVs are scaled into the NPOT skin domain, and transparent instances draw after opaque and sky, farthest-first. Release binary SHA-256 `03c5fdac86de373cb3488fbd1a49388743e4747f9a856d48e05a219be5aa9df3` passes full Release **28/28 CTest15.90s** (load ~33); warnings remain. Release AMD RADV Ultra moving source640/CGM3 GL+Vulkan at STQ3 and STQ0 all exit0/640/640/Race, Vulkan validation0; STQ3 runs authored mode with0 supplemental raster shadow draws, and STQ3 versus STQ0 changes GL8.37%/Vulkan7.75% of pixels. On that release binary, a real-pointer Original UI flow (private Xvfb/llvmpipe,2560×1440, every2s held press first time) reaches Race HUD `0`/`N`, pause/resume and F1 help, then ends with ICCCM normal close (exit0, reaped,6522 source frames). 0.1.4 packaging comes next and needed refreshed license/source pins after the Oct15 host upgrade changed bundled curl, freetype2, libarchive, python, qt6-base and zstd; no package is claimed. `work/verification/test-signing-v014` is a regenerated TEST-ONLY identity. Production publisher/repository/trusted key (awaiting user input), Original High semantic-NULL/shader/GPU/numeric/pixel and full Goal gates remain open.
 
 **POST-RESULT handoff note — outside the signed0.1.4 documentation snapshot (`frozen-docs.json`):** the0.1.4 package now exists and is verified (ledger `post_reboot_v014_final.package_v014`, output `work/verification/original-ui-shadow-fidelity-v014-001`, AppImage SHA-256 `e75eff8f787fa5aed24e037aa5557145c39de7ea9a5fe835f36f8070d7b2c3ad`). A scratch build was byte-identical for all8 artifacts. The Oct15 host-upgrade refresh added libarchive3.8.10 pins from authenticated sources and qt6-base/zstd provenance; OpenSSL and other unknown license terms remain fatal. Consumer PASS: 3 test-key signatures, frozen docs equal packaged docs, inventories equal, real FUSE-mounted Home Play (stale path replaced, native normal exit0, 150 frames, Menu, effective Ultra STQ3/CGM3), user config unchanged. Packaged GL/Vulkan STQ3/STQ0 hardware matrix all pass (640/640, Race, Vulkan validation0) with framebuffers byte-identical to the release-binary run. TEST-ONLY signing; production publisher repository/key still await user input.
@@ -28,6 +30,12 @@ A C++20 native Linux reconstruction project for a legally owned copy of Citroën
 - [Complete graphics roadmap](docs/GRAPHICS_ROADMAP.md)
 - [Known issues and limitations](docs/KNOWN_ISSUES.md)
 - [Milestone ledger and complete acceptance scope](docs/PROGRESS.md)
+- [Building from source](BUILDING.md)
+- [Changelog](CHANGELOG.md)
+- [Original file formats](docs/file-formats.md)
+- [Physics, timing and vehicle model](docs/physics.md)
+- [Animation and the car-to-robot conversion](docs/animation.md)
+- [Compatibility and tested environments](docs/compatibility.md)
 
 Confidence labels: **CONFIRMED**, **HIGH CONFIDENCE**, **HYPOTHESIS**, **UNKNOWN**. Implementation, compilation, smoke tests and original behavioral parity are different claims.
 
@@ -269,6 +277,118 @@ Headless decoder inspection commands actually exercised by the parent:
 
 `work/reports/native-asset-smoke.json` records exit0:3,954 split MDL vertices/3,778 triangles, DDS256×256 RGBA, and20-vertex/12-triangle static bmesh geometry. Full bmesh material/secondary-UV/lightmap/level semantics remain open. The three native applications were identified as Linux x86-64 ELF binaries; this is not ARM64 or clean-machine portability evidence.
 
+### In-game Settings menu (0.1.5)
+
+Click the white **AYARLAR / Settings** button on the original settings screen or the pause screen. The menu has 7 tabs, in Turkish and English:
+
+1. **Display:** window mode (windowed, borderless, exclusive), resolution, refresh rate (exclusive only), VSync, frame limit, motion smoothing.
+2. **Graphics:** preset and every quality option. Changing one option turns the preset into Custom.
+3. **Effects:** ray-tracing effects, denoising and the 7 original selectors. The original selectors apply on next start.
+4. **Audio:** master volume (the same value as the original volume screen), music volume and effects volume.
+5. **Controls:** rebind the 8 original keys, Original or WASD layout, restore original keys, gamepad on/off, dead zone, vibration.
+6. **Interface:** menu language and the Enhanced UI pack (applies after restart).
+7. **Status:** what the renderer actually runs and the last Apply error.
+
+Display, Graphics and Effects need **Apply**. Audio, Controls and Interface change at once. After a display change you have 15 s to keep it; otherwise it goes back.
+Settings are saved in `runtime.conf` version 2 ([docs/file-formats.md](docs/file-formats.md#runtimeconf-native-not-original)).
+
+Not yet tested: a real gamepad, and choosing fullscreen from this menu on a desktop with a window manager ([KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md), "0.1.5 (unreleased)").
+
+### Frame interpolation (0.1.5)
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app --frame-interpolation on
+```
+
+The game logic runs at 32 ticks per second. With interpolation on, each presented frame blends the camera and moving objects between the last two ticks. It never changes game state.
+`auto` (the default) is off for the Original preset and on for Enhanced, Ultra and Custom. `off` shows each tick as it is. The same choice is the "Motion smoothing" row on the Display tab.
+Details and measurements: [docs/physics.md](docs/physics.md#frame-interpolation-optional-015).
+
+### Enhanced UI pack (opt-in, 0.1.5)
+
+The Enhanced UI pack replaces original menu and HUD images with 4× restorations. The project does **not** ship one: you build it from your own game files with the scripts in `tools/ui_pack/` (steps are in the header of `tools/ui_pack/ui_pack.py`).
+
+```bash
+C4_UI_PACK=/path/to/pack ./build/citroen-c4-robot --game-dir work/original/app
+```
+
+You can also set `ui_pack` in `runtime.conf` or use the Interface tab. `C4_UI_PACK` wins over both.
+The folder must contain `manifest.json`. An image is replaced only when the SHA-256 of your original image matches the manifest; otherwise the original is kept and a log line says why. Only the GPU texture changes: sizes, hit boxes and layout stay original.
+Verified on OpenGL at 3840×2160. Not run on Vulkan yet.
+
+### Headless runs, self-test, record and replay (0.1.5)
+
+These options are never saved to `runtime.conf`.
+
+**Headless run.** No window, GPU or audio device. It needs something that tells it when to stop:
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app --headless \
+  --input-script tests/source_backend_compare.input --source-frames 320
+```
+
+320 ticks take about 2 s. The game state matches a windowed run.
+
+**Self-test.** 22 scripted checks on your own game files: loading, menus, countdown, driving, steering, braking, boost, transformation, collisions, checkpoints, a full two-lap race, camera, audio, HUD, restart, saving, ghost playback, frame-rate independence and shutdown.
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app --self-test /tmp/c4-self-test.json
+```
+
+- It runs headless with private temporary settings folders, so your own settings and ghost file are not touched.
+- It writes a JSON report with measured values for each step. It never overwrites an existing file.
+- Exit code 0 means every step passed. It takes about 3 minutes (170 s in the reference run).
+
+**Validation and benchmark.** Each prints one JSON report on stdout (logs go to stderr) and exits 0 only when every measured check passes.
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app --validate-physics    # headless, about 2 minutes
+./build/citroen-c4-robot --game-dir work/original/app --validate-animation  # headless, about 8 s
+./build/citroen-c4-robot --game-dir work/original/app --validate-renderer --renderer vulkan
+./build/citroen-c4-robot --game-dir work/original/app --benchmark --renderer opengl --width 1920 --height 1080
+./build/citroen-c4-robot --game-dir work/original/app --soak /tmp/c4-soak.json
+```
+
+- `--validate-physics`: the car dropped 400 units lands on the real road with accelerating fall; full throttle into a real wall never passes through it; two identical runs end byte-identical; every body stays finite over the whole two-lap race.
+- `--validate-animation`: every clip of every world model gives finite poses that stay inside the clip and move forward with the percentage; the robot's car→robot and robot→car clip order is checked in the running game.
+- `--validate-renderer`: opens a normal window on the current display, plays to the race start and checks the backend, backend errors, Khronos validation counts (`C4_VULKAN_VALIDATION=1`) and that the final frame is not a flat colour. Without a display it fails and says so.
+- `--benchmark`: plays the standard 640-tick script windowed with vsync off and no frame limit at your resolution, and reports average FPS, median/p95/p99 frame time and 1%/0.1% lows from every presented frame. For preset and backend matrices use `tools/benchmark_native.py`.
+- `--soak FILE.json [--soak-restarts N] [--soak-menu-cycles N]`: headless restart soak (default 50 restarts and 20 Menu→Play round trips). It records memory, open files, threads and object/voice counts after every cycle and fails on growth.
+- Sanitizer runs: build with `-fsanitize=address,undefined` and run with `ASAN_OPTIONS=detect_leaks=1:fast_unwind_on_malloc=0 LSAN_OPTIONS=suppressions=$PWD/tests/sanitizers/lsan.supp`. The suppression file documents the two Mesa driver leaks it hides.
+
+**Record and replay.**
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app --record /tmp/run.input
+./build/citroen-c4-robot --game-dir work/original/app --headless --replay /tmp/run.input
+```
+
+- `--record` needs a window. It writes the input for each tick to the file, and the final game state to `/tmp/run.input.state.json`.
+- `--replay` exit codes: **0** the final state matches, **1** it differs (the first differing value is printed), **2** the `.state.json` file is missing.
+- Menu clicks and menu keys are not recorded, only the game command they trigger (for example Play). The game prints what was dropped.
+- A replay starts from your current ghost file. If the recorded session set a new best time, the replay reports a mismatch.
+
+### Asset tools (0.1.5)
+
+Each tool prints JSON to stdout and needs `--game-dir`:
+
+| Option | What it prints |
+|---|---|
+| `--list-assets` | every archive member and loose file |
+| `--validate-assets` | decodes everything; loaded / unsupported / malformed / missing counts and the SHA-256 manifest check; exit 1 on a problem |
+| `--inspect-asset PATH` | one file or `archive::member` |
+| `--dump-scene` | world entities and models |
+| `--dump-materials` | world materials |
+| `--dump-skeleton PATH` | a model's structure (original models have 0 bones) |
+| `--dump-animations PATH` | a model's animation clips |
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app --validate-assets > validate.json
+```
+
+On the reference install: 1988 assets, 1947 loaded, 41 unsupported (no decoder), 0 malformed, 73 of 73 files match the manifest, about 2.8 s ([evidence](work/verification/asset-validate-015/validate-assets.json)).
+"Unsupported" means the port has no decoder for that file, for example Windows executables. Details: [docs/file-formats.md](docs/file-formats.md#checking-your-own-files).
+
 ### GPU source views and explicit runtime-upload diagnostics (source stage)
 
 `gpu-image`, `gpu-overlay`, `gpu-cubemap` and `gpu-skin` report owned authored/default upload bytes and level ranges, not the CPU RGBA diagnostic or a final original GPU capture. Optional `GpuImageUploadOptions.runtime` adds explicit `GpuImageRuntimeContext{bitmap_flags, minimum_dimension, maximum_dimension, requested_mip_levels, automatic_transparency, palette_is_global}`; minimum defaults to the recovered8, automatic transparency to true and global-palette provenance to false, but **maximum must be positive and supplied by the caller's actual context**, never inferred from a filename or quality preset. General mutable original TEXLIMIT has no universal4096 ceiling. Direct DDS views retain all original bytes, including the header, in `texels`; only a changed derived upload moves that immutable original storage into `authored_dds`, without a second copy. `GpuImage.width/height` and `levels` describe physical native storage; optional runtime metadata keeps source/logical dimensions, nominal ceil-power-of-two dimensions **before caps**, written extent, authored/preserved/generated counts, filter literals and padding/postfilter knownness distinct. Actual loaded sprite dimensions, nominal UI sampling dimensions and capped physical dimensions are not interchangeable.
@@ -478,6 +598,8 @@ Those environment variables are the explicit **source-build** opt-in and previou
 The Settings offline-release directory uses the same production signature/activation verifier, not an alternate trust path. “Restart activated launcher” invokes `--verify-current` before launching its immutable version path. Desktop shortcuts use `$XDG_DATA_HOME/applications`. Newly bundled interpreter/extractor preference and AppImage/runtime distribution remain separately documented only once their final provenance/artifacts are verified.
 
 The separate `--smoke` path exercises shown **offscreen** widgets, tabs, English/Turkish strings, temporary-XDG save/reload and a synthetic validator fixture; it is not installation or live-host screenshot proof. The new `--integration` uses the actual installer or raw original directory and native signed packages, with corrupted package copies only as negative checks. Launcher settings use atomic Qt `AppConfigLocation` (`CitroenC4Robot/c4-launcher/launcher.json`); runtime config is separate. Import/Repair creates fresh UUID asset roots and preserves the prior validated root on failure. Empty repository/key fails closed; host-compatible native ELF selection prefers signed updater `current/bin` when configured.
+
+**Launcher additions (0.1.5):** the launcher can run **Validate assets** on the selected game folder and shows the real exit code and counts. Each game launch writes `game-*.log` to `$XDG_STATE_HOME/citroen-c4-robot/logs` (or `~/.local/state/citroen-c4-robot/logs`); the newest 20 are kept and shown on the **Logs** tab. You can also add extra launch arguments, and the launcher detects an existing installation and offers a first-time setup guide and resolution presets. `launcher-smoke` and `launcher-validate-original` passed in the 38/38 run ([log](work/verification/integration-ctest-001.log)). The integration scenario above was not re-run after the `runtime.conf` version 2 change.
 
 ### Recovered source-logic diagnostics
 

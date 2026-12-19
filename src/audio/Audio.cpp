@@ -11,6 +11,7 @@
 #include <limits>
 #include <mutex>
 #include <stdexcept>
+#include <utility>
 
 namespace c4::audio {
 namespace {
@@ -83,13 +84,21 @@ std::shared_ptr<const Clip> load_clip(const std::filesystem::path& resource) {
 }
 
 struct Audio::Impl {
+    // state is the deterministic source-clock voice that playing()/state() report; it advances
+    // only with the game's ticks (render in offline mode, advance in device mode). The audible
+    // cursor follows the device callback's wall clock and never feeds gameplay.
     struct Voice {
         Handle handle = 0;
         std::shared_ptr<const Clip> clip;
         State state;
         Category category = Category::Effects;
+        bool audible = false;
+        double audible_frame = 0;
     };
-    std::array<Voice, 32> voices;
+    // Acknex voice limit applies to source-clock voices; spare slots let a device-mode
+    // voice finish its audible tail after its source clock ended without being cut.
+    static constexpr std::size_t source_voices = 32;
+    std::array<Voice, source_voices * 2> voices;
     mutable std::mutex mutex;
     Handle next_handle = 1;
     int output_rate;
@@ -99,9 +108,12 @@ struct Audio::Impl {
     std::string driver_name;
     std::string device_name;
     std::array<char, 256> failure{};
-    std::uint64_t frames = 0;
+    std::uint64_t frames = 0; // mixed output frames
+    std::uint64_t clock = 0;  // source-clock output frames
     float master = 100;
     std::array<float, 2> category_volume{100, 100};
+    bool recording = false;
+    std::vector<Event> events;
 
     Impl(int rate, Mode selected) : output_rate(rate), mode(selected) {}
     ~Impl() {
@@ -113,36 +125,65 @@ struct Audio::Impl {
         for (auto& voice : voices) if (voice.handle == handle) return &voice;
         return nullptr;
     }
+    void note(Event::Kind kind, const Voice& voice, std::uint64_t frame) {
+        if (recording) events.push_back({kind, voice.handle, voice.clip.get(), frame, voice.state, voice.category});
+    }
+    double step(const Voice& voice) const {
+        return static_cast<double>(voice.clip->sample_rate) / output_rate * voice.state.frequency / 100.;
+    }
+    // Source clock: the same per-output-frame cursor arithmetic as mix(), so offline
+    // rendering and device-mode ticks end each one-shot on the identical output frame.
+    void advance(std::uint64_t count) {
+        for (auto& voice : voices) {
+            auto& state = voice.state;
+            if (!state.playing) continue;
+            const auto source_frames = voice.clip->frames();
+            const double increment = step(voice);
+            for (std::uint64_t frame = 0; frame < count; ++frame) {
+                state.frame += increment;
+                if (state.frame < source_frames) continue;
+                if (state.loop) state.frame = std::fmod(state.frame, static_cast<double>(source_frames));
+                else {
+                    state.frame = static_cast<double>(source_frames);
+                    state.playing = false;
+                    note(Event::Kind::end, voice, clock + frame + 1);
+                    break;
+                }
+            }
+        }
+        clock += count;
+    }
     void mix(std::span<float> stereo) {
         std::fill(stereo.begin(), stereo.end(), 0.f);
         const std::size_t count = stereo.size() / 2;
         for (auto& voice : voices) {
-            auto& state = voice.state;
-            if (!state.playing) continue;
+            if (!voice.audible) continue;
+            const auto& state = voice.state;
+            auto& position = voice.audible_frame;
             const auto& clip = *voice.clip;
             const auto source_frames = clip.frames();
-            const double step = static_cast<double>(clip.sample_rate) / output_rate * state.frequency / 100.;
+            const double step = this->step(voice);
             // x * 1.0f is exact, so a 100% group gain keeps the mixed samples bit-identical.
             const float gain = state.volume / 100.f *
                 (category_volume[static_cast<std::size_t>(voice.category)] / 100.f);
             const float left = gain * (state.balance > 0 ? 1 - state.balance / 100.f : 1);
             const float right = gain * (state.balance < 0 ? 1 + state.balance / 100.f : 1);
             for (std::size_t frame = 0; frame < count; ++frame) {
-                const auto index = static_cast<std::uint64_t>(state.frame);
+                const auto index = static_cast<std::uint64_t>(position);
                 const auto next = index + 1 < source_frames ? index + 1 : (state.loop ? 0 : index);
-                const float fraction = static_cast<float>(state.frame - index);
+                const float fraction = static_cast<float>(position - index);
                 for (int channel = 0; channel < 2; ++channel) {
                     const int source_channel = clip.channels == 1 ? 0 : channel;
                     const float a = clip.samples[index * clip.channels + source_channel];
                     const float b = clip.samples[next * clip.channels + source_channel];
                     stereo[frame * 2 + channel] += (a + (b - a) * fraction) * (channel ? right : left);
                 }
-                state.frame += step;
-                if (state.frame >= source_frames) {
-                    if (state.loop) state.frame = std::fmod(state.frame, static_cast<double>(source_frames));
+                position += step;
+                if (position >= source_frames) {
+                    if (state.loop) position = std::fmod(position, static_cast<double>(source_frames));
                     else {
-                        state.frame = static_cast<double>(source_frames);
-                        state.playing = false;
+                        position = static_cast<double>(source_frames);
+                        voice.audible = false;
                         break;
                     }
                 }
@@ -163,7 +204,7 @@ struct Audio::Impl {
             const auto bytes = static_cast<int>(sample_count * sizeof(float));
             if (!SDL_PutAudioStreamData(destination, buffer.data(), bytes)) {
                 SDL_strlcpy(self.failure.data(), SDL_GetError(), self.failure.size());
-                for (auto& voice : self.voices) voice.state.playing = false;
+                for (auto& voice : self.voices) voice.state.playing = voice.audible = false;
                 return;
             }
             additional -= bytes;
@@ -198,15 +239,28 @@ Handle Audio::play(std::shared_ptr<const Clip> clip, float volume, float balance
     if (impl_->failure[0]) throw AudioDeviceError(std::string("audio output: ") + impl_->failure.data());
     if (!impl_->next_handle) throw std::runtime_error("audio handle space exhausted");
     const Handle handle = impl_->next_handle++;
-    for (auto& voice : impl_->voices) {
-        if (voice.state.playing) continue;
-        voice.handle = handle;
-        voice.clip = std::move(clip);
-        voice.state = {true, loop, 0, volume, 100, balance};
-        voice.category = category;
-        return voice.handle;
+    const auto live = std::count_if(impl_->voices.begin(), impl_->voices.end(),
+                                    [](const Impl::Voice& voice) { return voice.state.playing; });
+    if (static_cast<std::size_t>(live) >= Impl::source_voices) {
+        if (impl_->recording)
+            impl_->events.push_back({Event::Kind::play, 0, clip.get(), impl_->clock, {false, loop, 0, volume, 100, balance}, category});
+        return 0;
     }
-    return 0;
+    // Prefer a fully silent slot; otherwise cut the first device-mode tail.
+    auto found = std::find_if(impl_->voices.begin(), impl_->voices.end(),
+                              [](const Impl::Voice& voice) { return !voice.state.playing && !voice.audible; });
+    if (found == impl_->voices.end())
+        found = std::find_if(impl_->voices.begin(), impl_->voices.end(),
+                             [](const Impl::Voice& voice) { return !voice.state.playing; });
+    auto* slot = &*found;
+    slot->handle = handle;
+    slot->clip = std::move(clip);
+    slot->state = {true, loop, 0, volume, 100, balance};
+    slot->category = category;
+    slot->audible = true;
+    slot->audible_frame = 0;
+    impl_->note(Event::Kind::play, *slot, impl_->clock);
+    return handle;
 }
 void Audio::tune(Handle handle, float volume, float frequency, float balance) {
     range(volume, 0, 100, "volume"); range(balance, -100, 100, "balance");
@@ -217,6 +271,7 @@ void Audio::tune(Handle handle, float volume, float frequency, float balance) {
     if (volume) voice->state.volume = volume;
     if (frequency) voice->state.frequency = frequency;
     if (balance) voice->state.balance = balance;
+    impl_->note(Event::Kind::tune, *voice, impl_->clock);
 }
 bool Audio::playing(Handle handle) const { return state(handle).playing; }
 std::uint32_t Audio::active_voices() const {
@@ -233,11 +288,21 @@ State Audio::state(Handle handle) const {
 }
 void Audio::stop(Handle handle) {
     std::lock_guard lock(impl_->mutex);
-    if (auto* voice = impl_->find(handle)) voice->state.playing = false;
+    auto* voice = impl_->find(handle);
+    if (!voice || !voice->state.playing) return;
+    voice->state.playing = voice->audible = false;
+    impl_->note(Event::Kind::stop, *voice, impl_->clock);
 }
 void Audio::stop_all() {
     std::lock_guard lock(impl_->mutex);
-    for (auto& voice : impl_->voices) voice.state.playing = false;
+    for (auto& voice : impl_->voices) {
+        if (!voice.state.playing) {
+            voice.audible = false; // ended source voices still sounding their device tail
+            continue;
+        }
+        voice.state.playing = voice.audible = false;
+        impl_->note(Event::Kind::stop, voice, impl_->clock);
+    }
 }
 void Audio::set_master_volume(float volume) {
     range(volume, 0, 100, "master volume");
@@ -262,6 +327,16 @@ void Audio::render(std::span<float> stereo) {
     if (stereo.size() % 2) throw std::runtime_error("audio output requires complete stereo frames");
     std::lock_guard lock(impl_->mutex);
     impl_->mix(stereo);
+    impl_->advance(stereo.size() / 2);
+}
+void Audio::advance(std::uint64_t frames) {
+    if (impl_->mode != Mode::Device) throw std::runtime_error("offline audio advances its source clock in render");
+    std::lock_guard lock(impl_->mutex);
+    impl_->advance(frames);
+}
+std::uint64_t Audio::source_frames() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->clock;
 }
 std::string Audio::driver() const { return impl_->driver_name; }
 std::string Audio::device() const { return impl_->device_name; }
@@ -272,5 +347,13 @@ std::string Audio::error() const {
 std::uint64_t Audio::rendered_frames() const {
     std::lock_guard lock(impl_->mutex);
     return impl_->frames;
+}
+void Audio::record_events(bool enabled) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->recording = enabled;
+}
+std::vector<Event> Audio::take_events() {
+    std::lock_guard lock(impl_->mutex);
+    return std::exchange(impl_->events, {});
 }
 } // namespace c4::audio

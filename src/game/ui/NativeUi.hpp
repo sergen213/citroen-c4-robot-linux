@@ -126,6 +126,9 @@ public:
     void apply_callbacks(game::GameContext& context);
     // Advance Menu source SCRIPT continuations once and drain only their deferred command.
     game::UiCommand advance_continuations(game::GameContext& context, game::FrameTiming timing);
+    // Scripted commands (input scenarios, replays, the pad's Start-resume) first run the
+    // live button callback they stand for and apply its effects, then get dispatched.
+    void script(game::UiCommand command, game::GameContext& context);
     // Synchronize post-SIM bindings; tick HUD/media once, without resuming Menu continuations.
     void update(game::GameContext& context, game::FrameTiming timing);
     // Rebuild final overlays after UI2 without ticking logic or issuing callback effects.

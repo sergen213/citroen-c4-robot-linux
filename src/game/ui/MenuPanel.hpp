@@ -52,6 +52,12 @@ public:
     bool take_menu_return_view_flags() noexcept;
     bool take_results_hud_restore() noexcept;
     void set_selected_ghost(int preference);
+    // A scripted command names the continuation that a live button callback resumes.
+    // Runs that button's callback (Action::start/local, resume, yes, quit) and
+    // fast-forwards its waits, leaving the same requests, cues and screen as the live
+    // press; the caller drains them and dispatches the command. False when no live
+    // button offers the command on the current screen (nothing changes then).
+    bool script(game::UiCommand command);
     // Native settings panel: same master_vol the original volume arrows edit, saved to mat.rc4.
     void set_volume(int volume);
 private:
@@ -159,6 +165,7 @@ private:
     int loading_wait_frames_{};
     bool result_backdrop_visible_{};
     bool graphics_open_request_{};
+    bool scripting_{}; // A scripted command fast-forwards a live callback; it never saves the player's settings.
     bool video_stop_request_{};
     bool music_stop_request_{};
     bool menu_return_view_flags_{};

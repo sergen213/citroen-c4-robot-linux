@@ -1,7 +1,9 @@
 #include "RaceCamera.hpp"
 #include "Ghost.hpp"
+#include "Leaderboard.hpp"
 #include "RaceLifecycle.hpp"
 #include "SourceTime.hpp"
+#include <ctime>
 #include <sstream>
 #include <stdexcept>
 
@@ -79,6 +81,7 @@ struct RaceCamera::Impl {
     std::optional<GhostTrack> local;
     physics::Var clock{},last_sample{},intro_angle{},intro_pan{};
     bool intro_started{},camera_started{},camera_done{},record_started{},capacity_exceeded{},archive_pending{};
+    bool local_unreadable{}; // bhlt.rc4 exists but failed to load: it is reported and never overwritten.
     std::uint64_t camera_start_frame{},finish_frame{};
     physics::Var finish_fade{};
     double finish_deadline{};
@@ -341,6 +344,8 @@ struct RaceCamera::Impl {
                     if(recording.records.size()>ghost_import_capacity||capacity_exceeded) {
                         save_ghost_archive(recording);
                         s.record_error="Record retained in native-recording.rc4; original ghost format allows only 4998 samples";
+                    } else if(local_unreadable) {
+                        s.record_error="Unreadable bhlt.rc4 left unchanged; this race is kept in the local ghost library";
                     } else {
                         save_local_ghost(recording);local=recording;
                         s.local_ghost_available=true;s.local_ghost_ticks=local->record_ticks;
@@ -350,6 +355,14 @@ struct RaceCamera::Impl {
                     s.record_error=e.what();
                     try {save_ghost_archive(recording);}
                     catch(const GhostSaveError& archive_error){s.record_error+="; native recording archive: ";s.record_error+=archive_error.what();archive_pending=true;}
+                }
+            }
+            if(c.persist_ghosts) {
+                // Native local leaderboard and attempt library; the authentic best ghost above is unchanged.
+                try {record_finished_race(recording,s.c4_texture_rengi.raw/1024,s.selected_ghost.raw/1024,std::time(nullptr));}
+                catch(const std::exception& e) {
+                    if(!s.record_error.empty())s.record_error+="; ";
+                    s.record_error+="Local leaderboard: ";s.record_error+=e.what();
                 }
             }
             finish_stage=3;finish_frame=timing.frame_index;
@@ -371,8 +384,13 @@ void RaceCamera::initialize(GameContext& c) {
     static constexpr std::array<int,4> source_clip_far{55000,112500,280000,280000};
     c.state.camera_clip_far=v(source_clip_far.at(c.world.source_profile.cgm));
     impl_->lifecycle.initialize(c);impl_->recording.records.reserve(ghost_capacity);
-    try{impl_->local=load_ghost(local_ghost_path());if(!impl_->local)impl_->local=load_ghost(c.asset_root/"bhlt.rc4");}
-    catch(const std::exception& e){c.state.record_error=e.what();impl_->local.reset();}
+    impl_->local.reset();impl_->local_unreadable=false;
+    try{impl_->local=load_ghost(local_ghost_path());}
+    catch(const std::exception& e){c.state.record_error=e.what();impl_->local_unreadable=true;}
+    if(!impl_->local&&!impl_->local_unreadable) {
+        try{impl_->local=load_ghost(c.asset_root/"bhlt.rc4");}
+        catch(const std::exception& e){c.state.record_error=e.what();impl_->local.reset();}
+    }
     c.state.local_ghost_available=impl_->local.has_value();if(impl_->local){c.state.local_ghost_ticks=impl_->local->record_ticks;c.state.local_ghost_name=impl_->local->name;}
 }
 void RaceCamera::reset(GameContext& c) {

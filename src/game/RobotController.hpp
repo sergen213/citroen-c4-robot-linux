@@ -17,6 +17,8 @@ public:
     Phase phase() const noexcept { return phase_; }
     Var percentage() const noexcept { return i_; }
     static bool hanging_dismount_allowed(Var y) noexcept;
+    // Stops the robot slide loop (robot_fizik.wdl kayma_ses_handle) if it plays.
+    void stop_skid(GameContext&);
 private:
     SourceMotion contact_;
     Phase phase_{Phase::inactive};
@@ -41,7 +43,6 @@ private:
     void move(GameContext&, Var time, Var yaw={}, Vec3 relative={}, bool slip=false, bool ground_done=false);
     void ghost_run(GameContext&, Var time, bool advance=true);
     void skid(GameContext&, bool rail=false);
-    void stop_skid(GameContext&);
     enum class PathAngleDestination { target, tip, anchor };
     void path_pose(GameContext&, PathAngleDestination destination=PathAngleDestination::target);
     void advance_path(Var time);

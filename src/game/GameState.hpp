@@ -135,6 +135,10 @@ struct SharedState {
     Var car_settling_frame{Var::literal(27.273)}, car_settling_speed{Var::literal(1)};
     audio::Handle music_handle{};
     audio::Handle ses_sokakhandle{};
+    // tekrarLevel_yukle's street loop (ana_menu.wdl:3032-3033). The original keeps it in a
+    // function-local var that shadows C4.wdl:207, so game_over.wdl:1082/1695 never stop it and
+    // every Menu->Play stacks one more loop. Native deviation: owned here, stopped on menu return.
+    audio::Handle reload_sokakhandle{};
     audio::Handle turbo_ses_handle1{}, turbo_ses_handle2{};
     audio::Handle helikopter_handle{};
     audio::Handle ses_loadhandle{};

@@ -8,6 +8,23 @@ Labels follow [ENGINE_ARCHITECTURE.md](ENGINE_ARCHITECTURE.md#scope-and-evidence
 
 All readers throw `std::runtime_error` on malformed input. They never fall back to substitute data ([Assets.hpp](../src/assets/Assets.hpp), comment above `load_image`).
 
+## Checking your own files
+
+The game binary can list and check every original file. Each tool prints JSON ([src/core/asset_tools.cpp](../src/core/asset_tools.cpp)):
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app --validate-assets
+./build/citroen-c4-robot --game-dir work/original/app --inspect-asset 'C4.wrs::bos.wmb'
+```
+
+On the imported 0.1.5 test install, `--validate-assets` reports ([evidence](../work/verification/asset-validate-015/validate-assets.json)):
+
+- 1988 assets: 14 WRS3 archives with 1915 members, plus 73 loose files.
+- 1947 loaded, 41 unsupported, 0 malformed, 0 missing.
+- 73 of 73 files match the SHA-256 manifest `tools/original-assets.json`.
+
+"Unsupported" means the port has no decoder for that file. It does not mean the file is damaged. Damaged or cut files count as malformed.
+
 ## Shipped files at a glance
 
 The imported game directory (`work/original/app`, 73 files per [KNOWN_ISSUES.md](KNOWN_ISSUES.md) I-03) contains:
@@ -15,6 +32,7 @@ The imported game directory (`work/original/app`, 73 files per [KNOWN_ISSUES.md]
 | File or pattern | Format | Read by the port |
 |---|---|---|
 | `C4.wrs`, `kaynak_*.rc4`, `rca0.rc4`, `rca1.rc4` | WRS3 archive | Yes |
+| `dsw/com_info.wrs` | WRS3 archive, 2 members (`com_info.wdl`, `com_output.txt`) | Listed and decoded by the asset tools only |
 | `sh_*.rc4` | WRS3 archive or loose `bmesh` file (checked by signature) | Yes |
 | `bogazici.wmb` (inside `kaynak_kap.rc4`) | WMB7 world | Yes |
 | `*.mdl` (inside archives) | MDL7 or MDL4 model | Yes |
@@ -56,27 +74,70 @@ The `atq`/`stq`/`mtq`/`rca` digit is chosen by the source quality selectors (`se
 `C4.wrs` is a WRS3 archive. It is mounted first as the "engine host bundle" (`World.cpp`, `source_archive_rank`).
 The native game resolves bootstrap resources and sounds through the catalog built around it ([src/game/Bootstrap.cpp:217](../src/game/Bootstrap.cpp), [src/game/GameState.cpp:172](../src/game/GameState.cpp)). The real-asset runtime test finds `bogazici.wmb` the same way ([src/game/GameRuntimeTest.cpp:91](../src/game/GameRuntimeTest.cpp)).
 
-**UNKNOWN:** a full member-by-member description of `C4.wrs` is not documented. Use `--list-assets` on your own copy when it is available.
+**Two members worth knowing:**
+
+- `bos.wmb` is the original menu level. See [Menu level `bos.wmb`](#menu-level-boswmb-block-level).
+- `twhlt.rc4` (54,943 bytes) is the online server's best ghost as it was when the game shipped, in the **web** ghost format (`game_start.wdl:166–331`). `twhlt.rc4` is the name the game gave a ghost downloaded from the server (`game_start.wdl:564–565`). Offline the original never opens it. See [Web ghost file](#web-ghost-file-whltrc4-twhltrc4).
+
+**UNKNOWN:** a full member-by-member description of `C4.wrs` is not documented. Run `--list-assets` on your own copy to see every member.
 
 ## WMB7 world (`bogazici.wmb`)
 
-Reader: `parse_world` in [src/assets/World.cpp:376–495](../src/assets/World.cpp).
+Reader: `parse_world` in [src/assets/World.cpp:427–515](../src/assets/World.cpp). Header checks are shared with the block-level reader (`read_sections`, `World.cpp:380–405`).
 
 **CONFIRMED:**
 
-- Signature `WMB7` (`World.cpp:378`).
-- 19 section descriptors of (offset, length), little-endian, starting at byte 4. The first section must start at byte 156. The later 20-list dialect is rejected (`World.cpp:380–398`).
-- The race world has **no** BSP blocks, embedded textures or lightmaps. The reader rejects any non-empty geometry or material section (`World.cpp:399–404`).
-- Section 0, if present, is 784 bytes; a 768-byte RGB palette starts at byte 16 (`World.cpp:407`).
-- Section 15 is the object list: a count, then one offset per object (`World.cpp:411–429`).
-- Object type 5 is the level INFO record (60 bytes): sun azimuth/elevation, info flags (+24), compiler version (+28), gamma, lightmap size code, sun, ambient and four fog colours (`World.cpp:431–445`).
-- Object type 7 is a 372-byte entity: position, angles, scale, name, resource, action, 20 skills, flags, ambient, albedo, path, attached entity, material and two strings (`World.cpp:456–469`).
-- Object type 3 is a 136-byte older entity record with 8 skills. Albedo is set to 50, as the original decoder does (`World.cpp:470–485`).
+- Signature `WMB7` (`World.cpp:382–383`).
+- 19 section descriptors of (offset, length), little-endian, starting at byte 4. The first section must start at byte 156. The later 20-list dialect is rejected (`World.cpp:385–404`).
+- The race world has **no** BSP blocks, embedded textures or lightmaps. `parse_world` rejects any non-empty geometry or material section (`World.cpp:430–435`).
+- Section 0, if present, is 784 bytes; a 768-byte RGB palette starts at byte 16 (`World.cpp:406–412`).
+- Section 15 is the object list: a count, then one offset per object (`World.cpp:438–450`).
+- Object type 5 is the level INFO record (60 bytes): sun azimuth/elevation, info flags (+24), compiler version (+28), gamma, lightmap size code, sun, ambient and four fog colours (`read_level_info`, `World.cpp:414–425`).
+- Object type 7 is a 372-byte entity: position, angles, scale, name, resource, action, 20 skills, flags, ambient, albedo, path, attached entity, material and two strings (`World.cpp:467–488`).
+- Object type 3 is a 136-byte older entity record with 8 skills. Albedo is set to 50, as the original decoder does (`World.cpp:489–500`).
 - The original INFO record has flags DWORD `0x26` and compiler version 7.010000228881836 ([ENGINE_ARCHITECTURE.md](ENGINE_ARCHITECTURE.md), paragraph citing `work/reports/world-info-plus24-evidence.json`).
 
-**CONFIRMED consequence:** the empty lists leave the original world collision root empty (`World.cpp:490–493`). Native collision therefore uses entity model triangles only ([physics.md](physics.md#collision-and-queries)). This does **not** prove that the original has no other collision source.
+**CONFIRMED consequence:** the empty lists leave the original world collision root empty for worlds of this kind (`World.cpp:508–513`). Native collision therefore uses entity model triangles only ([physics.md](physics.md#collision-and-queries)). This does **not** prove that the original has no other collision source. It also does not apply to block levels such as `bos.wmb`, which has a non-empty list 11.
 
 **UNKNOWN:** meanings of unnamed INFO bytes and of skills/flags beyond the bits the game code uses.
+
+## Menu level `bos.wmb` (block level)
+
+Reader: `inspect_block_level` in [src/assets/World.cpp](../src/assets/World.cpp) (from line 517). It only checks the file. Nothing draws it.
+
+**What the original does with it (CONFIRMED):**
+
+- `C4.wdl:8` sets `levelname_menu = <bos.wmb>`.
+- `C4.wdl:307` loads it once at startup, then `game_main_start` opens full-screen menu panels.
+- The race is the only other level load (`ana_menu.wdl:3278`).
+- The menu covers the level completely. In the original Wine capture (`work/reference/original-menu-activation/frame-042.46.png`) the uncovered window columns are black. The native menu is black there too.
+
+**Contents (CONFIRMED, `--inspect-asset`):** one solid 64-unit cube with texture `#default` (128×128) and no entities.
+18 planes, 26 vertices, 24 faces, 49 edges, 96 face edges, 6 nodes, 7 leafs, 24 leaf faces, 18 hull nodes, 4 texinfo, 1 model, 6 visibility bytes. Bounds ±32. INFO flags 35 (`0x23`). Palette present. No lightmaps.
+
+**List layout (CONFIRMED from the original loaders behind `acknex.dll 0x10060440`, WMB version 3 and up):**
+
+| List | Contents | Loader | Record size (bytes) |
+|---|---|---|---|
+| 1 | planes | `1005e420` | 20 |
+| 2 | textures | `1005be20` | count + offsets; 40-byte header, pixels at +0x28 |
+| 3 | vertices | `1005d130` | 12 |
+| 4 | visibility bytes | `1005d0e0` | raw |
+| 5 | nodes | `1005dbb0` | 40 |
+| 6 | texinfo | `1005d330` | 64 |
+| 7 | faces | `1005d900` | 24 |
+| 9 | hull nodes | `1005e0e0` | 16 |
+| 10 | leafs | `1005de40` | 36 |
+| 11 | leaf faces | `1005e290` | 4 |
+| 12 | edges | `1005d690` | 8 |
+| 13 | face edges (signed) | `1005e3a0`, read by `1005d4d0` | 4 |
+| 14 | models | `1005d220` | 160 |
+
+The reader checks every record size and every cross-reference these loaders prove (edge → vertex, face → texinfo/plane/edge range, leaf → face list, and so on).
+It refuses lists 8, 16, 17 and 18 and entity objects, because there is no evidence for their layout.
+
+`parse_world` still refuses `bos.wmb` on purpose ("unsupported nonempty geometry/material section"). The asset tools fall back to `inspect_block_level` and report the file as loaded, with kind `world (block level, not drawn by original)`.
+Race state and native menu pixels did not change with this reader (MenuLevelBos report; proof in `work/build-agent-bos/_proof/`).
 
 ## MDL7 models
 
@@ -139,8 +200,9 @@ Reader: [src/assets/Images.cpp](../src/assets/Images.cpp). Output is top-left RG
 | TGA | Types 2 and 10 (RLE), 24/32-bit (`Images.cpp:76–136`) | Colour-mapped and other types |
 | BMP | 8-bit palette, 16/24/32-bit; compression 0 (none) or 3 (bit fields, 16/32-bit only) (`Images.cpp:365–410`) | RLE compression |
 | PCX | Not implemented | — |
+| PNG | Not implemented (only the 12 help-file images use it) | — |
 
-PCX is not needed: no original model uses it ([REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md)).
+PCX is not needed: no original model uses it ([REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md)). The only PCX file is `palette.pcx`; the asset tools list it as unsupported.
 Cubemaps are built from a six-face horizontal strip without resampling (`Assets.hpp`, `load_cubemap`).
 
 ## Audio (WAV, Ogg Vorbis)
@@ -186,14 +248,75 @@ Longer native recordings go to a separate `native-recording.rc4` (`Ghost.cpp:305
 
 **UNKNOWN:** no ghost file saved by the original game was available. Codec tests use authored fixtures ([PROGRESS.md](PROGRESS.md)).
 
+`C4.wrs::twhlt.rc4` is a different file. It is not in this ghost format (see [`C4.wrs`](#c4wrs)).
+
+**Unreadable `bhlt.rc4`:** the game reports it and never overwrites it, even after a faster finish. The race still goes into the leaderboard and ghost library below.
+
+**Not idempotent:** printing a value with the engine's `str_for_num` (`%.3f`) and reading it back (`atof`, Q10 truncation) can drop one raw unit, e.g. 81903 → "79.983" → 81902. The original only ever writes a fresh recording once. The port therefore copies ghost files byte-for-byte and never re-encodes them.
+
+## Web ghost file (`whlt.rc4`, `twhlt.rc4`)
+
+Decoder: `parse_web_ghost` in [src/game/Ghost.cpp](../src/game/Ghost.cpp). This is the format the online server sent (`game_start.wdl:166–331`) and received (`game_over.wdl:331–600`).
+
+**CONFIRMED (recovered WDL):**
+
+- Same token layout as `bhlt.rc4`, but two filler tokens, not three, before the key. Encoded bytes are 44–125 and wrap by 82. Each character steps by 6, not 7.
+- Name offset: `key + 17·(i+1) + 13 + (key·681) mod 129`. Number offset: `key + 6·(i+1) + 341 + name·17 + (key·87) mod 43 + (name·61) mod 156 + (n·7) mod 53`.
+- Signature 37854, then time, 9 checkpoint times and the same 10-field records as `bhlt.rc4`. `ghost_car.wdl:392–426` copies web and local records into the same playback array, so the fields mean the same.
+- The loader stops at the −666 record; nothing after it is read.
+
+**Shipped `C4.wrs::twhlt.rc4` (measured on the original files):** name `n.a.n.o`, time 3,565,104 raw (3481.546875 ticks, 03:37.597), 810 records (507 car, 303 robot), key `C` (67). The end record repeats the last record except its time. After it come two bytes, `20 0a` (space, line feed); they are kept raw and not used. The filler tokens are kept raw too.
+
+**Conversion to `bhlt.rc4`:** `local_ghost_from_web` re-encodes the file's own decimal texts with the local alphabet. Every decoded value parses back identical (name, time, splits, all 8,100 record fields; the end record's texts are carried unchanged). Only the filler, the key and the two trailing bytes differ; the original loader ignores all three. Re-printing the values with `str_for_num` instead would lose raw units (see above), so that is not done.
+
+The launcher's "Add historical server #1 ghost" stores this conversion as `ghosts/shipped-server-1.rc4`. It is an offline copy, not a ranking. It is raced only if you choose "Race this ghost next"; the in-game server button stays blank.
+
+## Local leaderboard and ghost library (native, not original)
+
+Code: [src/game/Leaderboard.cpp](../src/game/Leaderboard.cpp), API in [src/game/Leaderboard.hpp](../src/game/Leaderboard.hpp).
+The original kept only `bhlt.rc4` on the PC; rankings lived on the online server (`http://77.92.136.178/oyun_sunucu/c4_sfx_*.php`, `ana_menu.wdl:202`, `game_over.wdl:607–801`), which is gone. These files are native additions in `$XDG_DATA_HOME/citroen-c4-robot/`. They are written only when ghost saving is on (not in `--headless`, `--replay` or validation runs). All writes use fsync and atomic rename.
+
+`leaderboard.txt`, one line per finished race:
+
+```
+C4ROBOT-LEADERBOARD<TAB>1
+id  unix_seconds  time_q10  split1_q10,…,split9_q10  colour  ghost_mode  ghost_file|-  player  fnv1a32
+```
+
+- Fields are tab-separated. Times are raw Q10 game ticks (1/16 s × 1024), exactly as the game measured them.
+- `colour` is `c4_texture_rengi` 0–9. `ghost_mode` is `hedef_ghost_car`: 0 no ghost, 1 local, 2 server.
+- `player` follows the native identity rule (bytes 36–125, at most 128).
+- The last field is the FNV-1a checksum of the line before it, in hex.
+- Ids must increase. Any bad line, a missing final newline or another version makes the whole file "corrupted". It is then reported and left unchanged, and new races are not added until it is fixed.
+- At most 10,000 races are kept; past that, the oldest race goes first, but never the best.
+
+`ghosts/race-<id>.rc4`: the ghost of a race, in the original `bhlt.rc4` format. The 20 newest races and the best race keep their ghost; older ones are deleted and their `ghost_file` becomes `-`. Races over 4,998 samples are ranked without a library ghost.
+
+`ghosts/import-<n>.rc4`: imported ghost files, stored byte-for-byte after validation (at most 50).
+
+`bhlt.rc4.bak`: the previous `bhlt.rc4`, written when the launcher makes another ghost active.
+
+Import, export and activation accept only files the original loader accepts. Files are copied byte-for-byte; an export is read back and must match exactly.
+
+`ghosts/shipped-server-1.rc4`: the historical server #1 ghost, converted from your own `C4.wrs::twhlt.rc4` (see [Web ghost file](#web-ghost-file-whltrc4-twhltrc4)).
+
 ## `runtime.conf` (native, not original)
 
 Reader/writer: [src/core/settings.cpp](../src/core/settings.cpp).
-Path: `$XDG_CONFIG_HOME/citroen-c4-robot/runtime.conf`, else `~/.config/citroen-c4-robot/runtime.conf` (`settings.cpp:293–302`).
+Path: `$XDG_CONFIG_HOME/citroen-c4-robot/runtime.conf`, else `~/.config/citroen-c4-robot/runtime.conf` (`config_path`, `settings.cpp:377`).
 
-Format: one `key value` pair per line. `game_dir`, `renderer` and `material_override` values are quoted strings (`settings.cpp:370–399`).
-The first line is `version 1`. 29 keys are allowed; unknown or duplicate keys are errors (`settings.cpp:316–333`).
-Writes use a temporary file, fsync and rename (`settings.cpp:422–426`).
+Format: one `key value` pair per line. `game_dir`, `ui_pack`, `renderer` and `material_override` values are quoted strings (`settings.cpp:419–436`).
+The first line is the version. Since 0.1.5 the game writes `version 2` (`settings.cpp:485`).
+Version 2 allows 48 fixed keys plus repeatable `material_override` lines. Unknown or duplicate keys are errors (`settings.cpp:401–472`).
 
-Validation and developer options (for example `--headless`, `--record`, `--source-frames`) are never saved (`settings.cpp:660`, `:691`).
+- Version 1 files (the first 29 keys) still load. They are upgraded on the next save.
+- A version 1 file that contains a version 2 key is rejected.
+- New version 2 keys: `fullscreen_mode`, `refresh_rate`, `language`, `music_volume`, `effects_volume`, `gamepad`, `gamepad_deadzone`, `vibration`, `ui_pack`, `ui_pack_enabled`, eight `bind_*` keys and `frame_interpolation`.
+- New keys are written only when they differ from the default.
+
+Writes use a temporary file, fsync and rename (`settings.cpp:555–559`).
+
+`ui_pack` holds a folder path. It is used only when `ui_pack_enabled` is set. The `C4_UI_PACK` environment variable overrides both (`selected_ui_pack`, `settings.cpp:370–375`).
+
+Validation and developer options (for example `--headless`, `--self-test`, `--record`, `--replay`, `--source-frames` and the asset tools) are never saved (`--help`, "Validation and developer tools").
 The Qt launcher keeps its own separate JSON settings ([README.md](../README.md), "Native runtime and explicit inspection").

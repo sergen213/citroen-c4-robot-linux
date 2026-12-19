@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -35,6 +36,9 @@ class OriginalMaterialProgram {
     bool incomplete_source_state_{};
     std::array<std::array<GLint, 7>, 8> light_locations_{};
     std::array<GLint, 13> lighting_locations_{};
+    // Last lighting values set on program_ (only bind_lighting writes these uniforms):
+    // 69 glUniform calls per draw were the main OpenGL driver-thread cost at 4K.
+    mutable std::optional<rendering::SourceLightingUniforms> bound_lighting_;
     static constexpr std::array<const char*, 13> lighting_names_{
         "worldToView", "viewPosition", "globalAmbient", "fogColor", "fogParams",
         "diffuse", "ambient", "specular", "emissive", "materialParams", "controls", "status", "options"
@@ -75,22 +79,37 @@ class OriginalMaterialProgram {
             &rendering::SourceLight::direction_type, &rendering::SourceLight::attenuation_falloff,
             &rendering::SourceLight::cone_enabled
         };
+        // Bitwise comparison: a skipped upload must leave exactly the same bits bound.
+        const auto* previous = bound_lighting_ ? &*bound_lighting_ : nullptr;
+        const auto changed = [previous](const auto& value, const auto& before) {
+            return !previous || std::memcmp(value.data(), before.data(), sizeof(value)) != 0;
+        };
         for (std::size_t light = 0; light < state.lights.size(); ++light)
-            for (std::size_t field = 0; field < members.size(); ++field)
-                gl_.glUniform4fv(light_locations_[light][field], 1, (state.lights[light].*members[field]).data());
-        gl_.glUniformMatrix4fv(lighting_locations_[0], 1, GL_FALSE, state.world_to_view.data());
-        const std::array vectors{&state.view_position, &state.global_ambient, &state.fog_color,
-            &state.fog_params, &state.diffuse, &state.ambient, &state.specular, &state.emissive,
-            &state.material_params};
+            for (std::size_t field = 0; field < members.size(); ++field) {
+                const auto& value = state.lights[light].*members[field];
+                if (changed(value, previous ? previous->lights[light].*members[field] : value))
+                    gl_.glUniform4fv(light_locations_[light][field], 1, value.data());
+            }
+        if (changed(state.world_to_view, previous ? previous->world_to_view : state.world_to_view))
+            gl_.glUniformMatrix4fv(lighting_locations_[0], 1, GL_FALSE, state.world_to_view.data());
+        constexpr std::array vectors{&rendering::SourceLightingUniforms::view_position,
+            &rendering::SourceLightingUniforms::global_ambient, &rendering::SourceLightingUniforms::fog_color,
+            &rendering::SourceLightingUniforms::fog_params, &rendering::SourceLightingUniforms::diffuse,
+            &rendering::SourceLightingUniforms::ambient, &rendering::SourceLightingUniforms::specular,
+            &rendering::SourceLightingUniforms::emissive, &rendering::SourceLightingUniforms::material_params};
         for (std::size_t i = 0; i < vectors.size(); ++i)
-            gl_.glUniform4fv(lighting_locations_[i + 1], 1, vectors[i]->data());
-        const std::array flags{&state.controls, &state.status, &state.options};
+            if (changed(state.*vectors[i], previous ? previous->*vectors[i] : state.*vectors[i]))
+                gl_.glUniform4fv(lighting_locations_[i + 1], 1, (state.*vectors[i]).data());
+        constexpr std::array flags{&rendering::SourceLightingUniforms::controls,
+            &rendering::SourceLightingUniforms::status, &rendering::SourceLightingUniforms::options};
         for (std::size_t i = 0; i < flags.size(); ++i) {
+            if (!changed(state.*flags[i], previous ? previous->*flags[i] : state.*flags[i])) continue;
             std::array<float, 4> values{};
             for (unsigned channel = 0; channel < 4; ++channel)
-                values[channel] = static_cast<float>((*flags[i])[channel]);
+                values[channel] = static_cast<float>((state.*flags[i])[channel]);
             gl_.glUniform4fv(lighting_locations_[i + 10], 1, values.data());
         }
+        bound_lighting_ = state;
     }
 
     static std::string vertex_source() {

@@ -165,9 +165,11 @@ void GraphicsPanel::configure(const c4::Settings& active,
     refresh_status();
     refresh_rows();
 }
-void GraphicsPanel::set_gamepad(bool connected, bool rumble) noexcept {
+void GraphicsPanel::set_gamepad(bool connected, bool rumble) {
+    if (gamepad_connected_ == connected && rumble_ == rumble) return;
     gamepad_connected_ = connected;
     rumble_ = rumble;
+    if (open_ && tab() == Tab::Controls) refresh_rows();
 }
 void GraphicsPanel::set_master_volume(int volume) noexcept {
     if (master_volume_ == volume) return;
@@ -435,8 +437,8 @@ void GraphicsPanel::refresh_rows() {
              "Kurtarılan orijinal klavye kontrollerini geri getirir (orijinal F1 yardımı da bunları gösterir)."});
         add(Control::Gamepad, {"Gamepad", "Oyun kolu"}, on_off(draft_.gamepad),
             std::string(gamepad_connected_ ? t({"Connected", "Bağlı"}) : t({"Not connected", "Bağlı değil"})),
-            {"RT/LT drive, stick steers, A jump, B hand brake, X camera, Y car/robot, Start pause, Back help.",
-             "RT/LT sür, çubuk döner, A zıpla, B el freni, X kamera, Y araç/robot, Start duraklat, Back yardım."});
+            {"RT/LT drive, stick steers, A jump, B hand brake, X camera, Y car/robot, Start pause/resume, Back help.",
+             "RT/LT sür, çubuk döner, A zıpla, B el freni, X kamera, Y araç/robot, Start duraklat/devam, Back yardım."});
         add(Control::Deadzone, {"Stick dead zone", "Çubuk ölü bölge"}, format("%d %%", draft_.gamepad_deadzone),
             format("%d %%", active_.gamepad_deadzone),
             {"Stick and trigger travel ignored before steering or throttle registers.",
@@ -661,7 +663,7 @@ void GraphicsPanel::change(Control control, int direction) {
         break;
     case Control::ResetKeys: draft_.key_bindings = original_key_bindings; live_changed(); return;
     case Control::Gamepad: draft_.gamepad = !draft_.gamepad; live_changed(); return;
-    case Control::Deadzone: draft_.gamepad_deadzone = std::clamp(draft_.gamepad_deadzone + direction * 5, 5, 50); live_changed(); return;
+    case Control::Deadzone: draft_.gamepad_deadzone = std::clamp(draft_.gamepad_deadzone + direction * 5, 5, 90); live_changed(); return;
     case Control::Vibration: draft_.vibration = !draft_.vibration; live_changed(); return;
     case Control::Language:
         draft_.language = draft_.language == "tr" ? "en" : "tr";

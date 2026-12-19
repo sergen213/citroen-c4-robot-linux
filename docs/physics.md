@@ -25,8 +25,9 @@ Example: the car-to-robot `donus` animation uses `d = 0.7` and later `d = 0.925`
 
 **What the code does:**
 
-1. The runtime schedules one source tick every `1'000'000'000 / 32` ns of wall-clock time ([src/platform/runtime.cpp:774](../src/platform/runtime.cpp)).
-2. Before drawing a frame, it runs every tick that is due (`while (next_source_tick <= now)`, `runtime.cpp:1052–1067`).
+1. `SourceClock` schedules one source tick every `1'000'000'000 / 32` ns ([src/core/source_clock.hpp](../src/core/source_clock.hpp)). Tick *n* is due at start time + *n* × interval.
+2. In a window, before drawing a frame, the runtime runs every tick that is due (`while (!quit && source_clock.due(now))`, [src/platform/runtime.cpp:1240–1262](../src/platform/runtime.cpp)).
+   With `--headless` there is no clock: ticks run one after another as fast as the CPU allows.
 3. Each tick passes `FrameTiming{0.5, …}` to the game ([src/core/game_session.cpp:216](../src/core/game_session.cpp)). The default is also 0.5 ([src/game/GameState.hpp:40](../src/game/GameState.hpp)).
 4. The game rejects any other step size: "Native source runtime requires one half-tick per update" ([src/game/GameState.cpp:328](../src/game/GameState.cpp)).
 
@@ -39,14 +40,29 @@ The 32 Hz tick is a **native design choice**. It "is not proof of original caden
 
 The game logic does not depend on the render rate:
 
-- Render options (`--frame-limit`, VSync, renderer) only change how often frames are drawn. The source comment states "render FPS never enters" the tick input (`runtime.cpp:1063`).
+- Render options (`--frame-limit`, VSync, renderer) only change how often frames are drawn. The source comment states "render FPS never enters" the tick input (`runtime.cpp:1258`).
 - Every tick uses the same step (0.5 original ticks), so the same input sequence gives the same game state.
 - Tests compare saved game state between OpenGL and Vulkan at two frame caps (30 and 165). The limited state tuples matched ([KNOWN_ISSUES.md](KNOWN_ISSUES.md) I-10).
+- The self-test step `framerate_independence` runs the same input at 30, 60, 90, 120, 144, 165, 240 and 1000 Hz and with random 1–50 ms gaps. The final game state is identical in every case (`work/build-agent-harness/self-test.json`).
+- A headless run of 320 ticks gives the same four game-state dictionaries as a windowed OpenGL run (GameplayHarness report).
+
+### Frame interpolation (optional, 0.1.5)
+
+Without it, the screen shows the latest completed tick. Between ticks the picture does not move.
+
+`--frame-interpolation on` (or "Motion smoothing" in Settings) blends each presented frame between the last two ticks ([src/core/frame_interpolation.cpp](../src/core/frame_interpolation.cpp)):
+
+- Positions and scale are blended in a straight line. Rotations take the short way round.
+- It works on copies only. The game logic never sees blended values.
+- It snaps instead of blending at resets, restarts, camera cuts, intro and menu changes, and when an object appears, disappears or changes model.
+- Character and vertex animation still step at 32 Hz.
+- `auto` (the default) is off for the Original preset and on for Enhanced, Ultra and Custom.
+
+Measured on hardware Vulkan in a private KWin (RenderInterpolation report): with it on, the camera moved a mean 1.40 units per presented frame inside a tick. With it off, it moved 0.000 inside a tick and 7.62 on average at the tick boundary. Captures and game state with it off, on and default matched the baseline binary byte for byte (software GL, 420 ticks).
 
 Limits of this design:
 
-- No render-side interpolation between ticks was found in `src/core` or `src/platform`. The screen shows the latest completed tick. [INFERENCE: motion may look less smooth on high-refresh displays; not measured.]
-- The catch-up loop has no maximum. After a long stall, all missed ticks run before the next frame (`runtime.cpp:1052–1067`).
+- The catch-up loop has no maximum. After a long stall, all missed ticks run before the next frame (`runtime.cpp:1240–1262`).
 - Attained frame rates, frame pacing and input latency are **unmeasured** ([KNOWN_ISSUES.md](KNOWN_ISSUES.md) I-10).
 
 ## Q10 fixed-point numbers (`Var`)
@@ -113,6 +129,38 @@ All state uses `Var`. The code keeps the original operation order where it chang
 
 Units are original source units. Gravity and trace lengths are **not** metres or m/s² ([FUNCTION_MAP.md](FUNCTION_MAP.md)).
 
+## World collision audit (0.1.5)
+
+Tool: `c4-world-audit` ([tools/world_audit/WorldAudit.cpp](../tools/world_audit/WorldAudit.cpp), summary script `tools/world_audit/report.py`).
+Evidence: [work/verification/world-audit-001/](../work/verification/world-audit-001/) (`summary.json`, `report.json`, `gates.tsv`, `walls.tsv`, `ghost-floor-parity.tsv`, `ghost-segment-sweeps.tsv`).
+
+**What it does.** It builds the world the way the race does at load. Then it probes it the way the car does:
+
+- floor: the gravity box trace (`arac_fizik.wdl:904`), which ignores FLAG2 entities;
+- walls: the car hull swept like `c_move` (`arac_fizik.wdl:1513`), which does not ignore FLAG2;
+- wheels: point traces;
+- render: point rays against every visible model.
+
+It samples the native two-lap route every 40 units (15,940 samples), walks sideways ±600 units at each sample, and compares all 810 records of the decoded original ghost.
+
+**Result: no native collision defects (CONFIRMED within the sampled route).**
+
+| Check | Result |
+|---|---|
+| Floor holes on the route | 0 |
+| Sudden height steps | 0 (largest 10.8 units over 41, on a slope) |
+| Visible floor with no collision | 0 |
+| Original ghost records on the native floor | 791 of 810; the other 19 are real airtime (5 valley jump, 14 robot jumps in the tube) |
+| Original ghost moves blocked by native walls | 6 of 492; in every case the original car was touching the wall there, within 0.43 units |
+| Checkpoint gates | all 5 gates cover their whole corridor; no lane gets around a gate |
+
+**Invisible walls are original data.** Every invisible wall hit is the same object, `sinir_line.MDL`. Its WMB flags are `0x4000102` (polygon, invisible, FLAG2). The car's move call does not ignore FLAG2 entities, but the gravity trace does. So the car hits these boundaries and drives over nothing. This matches the original script logic; it is not a native defect.
+They were found at 2 forward spots (start chute 27706, −32801; main road 27286, −18526) and at 65 side samples in 23 places (tube, main road, expressway, tunnel, sand road).
+
+**Three turbo pickups are buried in the original data.** Pickups 777, 1136 and 1255 sit 45–284 units under the road. At load, pickups snap down onto the road with a downward trace (`c4_effects.wdl:652-658`). For these three the trace starts below the road and misses, so they stay buried. The other 34 of 37 snap onto the road. [INFERENCE: they are probably out of reach in the original game too; not checked in the original.]
+
+**Spawn.** The only reset point (27685.279, −32348.588, −53.770) rests 1.0 unit above the start floor with no overlap (`arac_fizik.wdl:2025`).
+
 ## Robot
 
 The robot shares `SourceMotion` for collision and gravity. Its phases are described in [animation.md](animation.md#robot-conversion).
@@ -128,6 +176,9 @@ From [FUNCTION_MAP.md](FUNCTION_MAP.md) and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) I
 ## Tests
 
 - `native-physics-behavior` ([src/physics/PhysicsBehaviorTest.cpp](../src/physics/PhysicsBehaviorTest.cpp)) — query behaviour.
-- `c4_vehicle_source_boundary` — car logic on real assets ([src/game/CMakeLists.txt:62](../src/game/CMakeLists.txt)).
+- `c4_vehicle_source_boundary` — car logic on real assets ([src/game/CMakeLists.txt:67](../src/game/CMakeLists.txt)).
+- `frame-interpolation` — blending maths and every snap rule ([src/core/frame_interpolation_test.cpp](../src/core/frame_interpolation_test.cpp)).
+- `c4_self_test` — 22 gameplay checks on real assets, including `framerate_independence` and `collision_response` (`--self-test`).
+- `c4-world-audit` — not a CTest; run it by hand (see above).
 
 Asset-backed tests need `C4_ORIGINAL_ASSET_ROOT`. See [BUILDING.md](../BUILDING.md#tests).

@@ -431,8 +431,10 @@ void check_authentic_tiers(const std::filesystem::path& root) {
         assert(new_game.rect[0] == x(354) && new_game.rect[1] == y(290));
         const auto& car = image("menu_arac_gri.tga");
         const auto& car_image = resources.image(car.image_index);
-        assert(car.rect[0]+car.rect[2] == widths[tier]-1);
-        assert(car.rect[1]+car.rect[3] == heights[tier]-1);
+        // pos=size-1 with negative scale covers the pos pixel: the mirrored car reaches the
+        // canvas edge (original Wine menu frames, work/verification/ui-diff-001 menu-car-zoom).
+        assert(car.rect[0]+car.rect[2] == widths[tier]);
+        assert(car.rect[1]+car.rect[3] == heights[tier]);
         assert(car.rect[2] == car_image.width*static_cast<float>(number(v(resources.scale_x()))));
         assert(click(x(354)+5,y(340)+5) == c4::game::UiCommand::none);
         assert(menu.ready() && menu.screen() == Screen::main); // Layer-19 robot2 covers this button edge.

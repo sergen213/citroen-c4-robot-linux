@@ -250,13 +250,15 @@ void GameSession::update(game::InputSnapshot input, const ui::MenuInput& menu, d
         timing.originaltime_frame_ticks);
     auto& context = session.runtime.context();
     session.dispatch_ui_command(session.ui.advance_continuations(context, timing), input, timing);
-    // These scenario commands name resumed source-script bodies, not the
-    // physical menu callbacks that start their fades and waits.
+    // These scenario commands name resumed source-script bodies: script() first runs
+    // the live button callback and its fades/waits, then the body is dispatched here
+    // in the same continuation slot as the live command.
     switch (scripted_command) {
     case game::UiCommand::play:
     case game::UiCommand::restart:
     case game::UiCommand::menu:
     case game::UiCommand::quit:
+        session.ui.script(scripted_command, context);
         session.dispatch_ui_command(scripted_command, input, timing);
         scripted_command = game::UiCommand::none;
         break;
@@ -270,6 +272,7 @@ void GameSession::update(game::InputSnapshot input, const ui::MenuInput& menu, d
     pass_input.pointer_enabled = session.state.mouse_mode != physics::v(0);
     const auto before_world = session.ui.input(pass_input, ui::UiPass::BeforeWorld);
     if (session.ui.captures_game_input()) scripted_command = game::UiCommand::none;
+    session.ui.script(scripted_command, context); // Same slot as a live button's command.
     session.dispatch_ui_command(scripted_command == game::UiCommand::none ? before_world : scripted_command,
                                 input, timing);
     session.ui.apply_callbacks(context);
@@ -316,6 +319,7 @@ std::span<const game::UiCommand> GameSession::ui_commands() const {
 const game::SharedState& GameSession::state() const { return impl_->state; }
 const game::ComponentIds& GameSession::ids() const { return impl_->ids; }
 const physics::PhysicsWorld& GameSession::physics() const { return impl_->physics; }
+physics::PhysicsWorld& GameSession::physics() { return impl_->physics; }
 const std::vector<game::VisualState>& GameSession::visuals() const { return impl_->actor_visuals; }
 void GameSession::observe_sounds(std::function<void(std::string_view)> observer) {
     impl_->runtime.context().sound_started = std::move(observer);

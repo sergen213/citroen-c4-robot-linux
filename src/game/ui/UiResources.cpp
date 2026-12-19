@@ -214,7 +214,11 @@ void Painter::image(std::uint32_t id, float x, float y, float sx, float sy, floa
     const auto& image = resources.image(id);
     const float width = static_cast<float>(image.width) * sx;
     const float height = static_cast<float>(image.height) * sy;
-    Quad quad{id, {x + std::min(width, 0.0f), y + std::min(height, 0.0f),
+    // A mirrored (negative-scale) original PANEL covers its pos pixel as the last column/row:
+    // pos_x=screen_x-1 with scale_x<0 reaches the right edge. Measured against the original
+    // Wine captures (TV frame, right menu base, car, HUD time/speed panels): 1 px.
+    Quad quad{id, {x + std::min(width, 0.0f) + (sx < 0 ? 1.0f : 0.0f),
+                   y + std::min(height, 0.0f) + (sy < 0 ? 1.0f : 0.0f),
                    std::abs(width), std::abs(height)},
               {sx < 0 ? 1.0f : 0.0f, sy < 0 ? 1.0f : 0.0f,
                sx < 0 ? 0.0f : 1.0f, sy < 0 ? 0.0f : 1.0f}, {1,1,1,alpha}};

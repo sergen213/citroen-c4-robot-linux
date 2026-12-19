@@ -82,6 +82,7 @@ static const Var vars[] = {
     {"fe_max_donmehiz", 1, 0, 0}, {"fe_hiz_donmeazal", 1, 0, 0}, {"fe_yol_tutusmik", 1, 0, 0},
     {"fe_donmeivme_time", 1, 0, 0}, {"fe_toparlaivme_time", 1, 0, 0}, {"fe_hiz_tutusazal", 1, 0, 0},
     {"fe_hiz_gazbirak", 1, 0, 0}, {"yercekimi_gucu", 1, 0, 0},
+    {"arac_pati_aktif", 1, 0, 0}, {"camera_tip_no", 1, 0, 0},
     {"p_aracgovde", 6, 1, 0},
 };
 #define VAR_COUNT (sizeof(vars) / sizeof(vars[0]))

@@ -18,7 +18,9 @@ if(BUILD_TESTING)
     endif()
     find_program(C4_MATERIAL_XVFB_RUN NAMES xvfb-run)
     if(C4_MATERIAL_XVFB_RUN)
-        add_test(NAME original-material-behavior COMMAND "${C4_MATERIAL_XVFB_RUN}" -a "$<TARGET_FILE:c4-material-test>")
+        # Force the private Xvfb: an inherited WAYLAND_DISPLAY would otherwise reach the user's desktop.
+        add_test(NAME original-material-behavior COMMAND "${CMAKE_COMMAND}" -E env --unset=WAYLAND_DISPLAY
+            SDL_VIDEODRIVER=x11 "${C4_MATERIAL_XVFB_RUN}" -a "$<TARGET_FILE:c4-material-test>")
     else()
         add_test(NAME original-material-behavior COMMAND c4-material-test)
     endif()

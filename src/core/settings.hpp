@@ -76,6 +76,7 @@ struct Settings {
     std::filesystem::path soak;             // JSON report path of the restart soak; implies headless
     int soak_restarts = 50;                 // --soak race restarts (Pause -> Restart)
     int soak_menu_cycles = 20;              // --soak Pause -> Menu -> Play round trips
+    std::string validation;                 // validate-physics/-animation/-renderer or benchmark
     std::filesystem::path record;           // live source-frame input, InputScenario text
     std::filesystem::path replay;           // recorded InputScenario to replay and verify
     std::string asset_tool;                 // list-assets, validate-assets, inspect-asset, dump-*

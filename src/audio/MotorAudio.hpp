@@ -62,6 +62,8 @@ struct MotorState {
 struct MotorEvents {
     bool gear_flame_animation = false; // Source arac_animate_fx(1,0,0), not physics.
     Handle flame = 0; // This update's one-shot, or zero.
+    // Lines 580-592 entry: the caller stops kayma_ses_handle then carp_loop_handle (591-592).
+    bool suppression_entered = false;
 };
 
 // ingame_panels.wdl:496-503,537-763: only motor/road sound behavior.

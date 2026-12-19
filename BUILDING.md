@@ -13,6 +13,26 @@ ctest --test-dir build --output-on-failure
 
 If configure fails, a dependency below is missing.
 
+Or use the two helper scripts, which do the same thing:
+
+```bash
+scripts/install-deps.sh   # install build and test dependencies (apt, dnf or pacman)
+scripts/build.sh          # configure, build and run ctest
+```
+
+`scripts/build.sh` options:
+
+| Option | Meaning |
+|---|---|
+| `--no-vulkan` | OpenGL only (`-DC4_ENABLE_VULKAN=OFF`); no `glslc` needed |
+| `--asset-root DIR` | Imported original game folder for the asset-backed tests (`-DC4_ORIGINAL_ASSET_ROOT`) |
+| `--ffmpeg-prefix DIR` | Use the pinned FFmpeg build (default: `$C4_FFMPEG_PREFIX` if set, else the system FFmpeg) |
+| `--build-dir DIR`, `--build-type TYPE`, `--jobs N` | Build directory (default `build`), `CMAKE_BUILD_TYPE` (default `Release`), parallel jobs |
+| `--no-test` | Skip ctest |
+| `-- ARGS` | Pass extra arguments to the CMake configure step |
+
+Run either script with `--help` for the full list.
+
 ## Dependencies
 
 All are found by CMake. Source: the `find_package` / `pkg_check_modules` calls in the listed files.
@@ -36,23 +56,34 @@ All are found by CMake. Source: the `find_package` / `pkg_check_modules` calls i
 
 Optional: `Xvfb` and `xvfb-run`. When found, CMake adds window and material tests that run on a private X server ([CMakeLists.txt](CMakeLists.txt), [src/rendering/CMakeLists.txt](src/rendering/CMakeLists.txt)).
 
-### Ubuntu 24.04 packages
+### Installing dependencies
 
-The CI workflow installs these ([.github/workflows/native.yml](.github/workflows/native.yml), step "Install native dependencies"):
+[scripts/install-deps.sh](scripts/install-deps.sh) detects the distribution and installs the packages with sudo:
 
-```bash
-sudo apt-get install -y build-essential cmake ninja-build pkg-config curl patchelf file \
-  desktop-file-utils nasm qt6-base-dev qt6-wayland libqt6opengl6-dev libvulkan-dev \
-  libgl1-mesa-dev glslc libssl-dev libarchive-dev libsndfile1-dev libglm-dev openssl \
-  libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev \
-  libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libasound2-dev libpulse-dev \
-  libudev-dev libxcb-cursor0
-```
+| Distribution | Package manager | Tested in a clean container |
+|---|---|---|
+| Ubuntu 24.04 or newer, Debian 12 or newer | apt | Ubuntu 24.04 |
+| Fedora 41 or newer | dnf | Fedora 45 |
+| Arch Linux and derivatives | pacman | Arch (rolling) |
 
-Ubuntu 24.04 may not ship SDL3 ≥ 3.2.0. The workflow then builds SDL 3.4.18 from its official release tarball into a private prefix.
-The workflow does not install FFmpeg from apt. It builds its own (next section).
+What it does:
 
-On other distributions, install the same libraries with your package manager. Package names differ.
+- Installs the compiler, CMake, Ninja, SDL3, Qt 6, Vulkan headers and `glslc`, libsndfile, OpenSSL, libarchive, the system FFmpeg development files, and Xvfb (for the window and material tests). The exact package names per distribution are in the script.
+- If the distribution has no SDL3 3.2.0 or newer (Ubuntu 24.04 does not), it builds SDL 3.4.18 from the official tarball, checks its SHA-256, and installs it to `work/deps/sdl3`. `scripts/build.sh` finds it there.
+
+Options:
+
+| Option | Meaning |
+|---|---|
+| `--no-system-ffmpeg` | Skip the distribution FFmpeg; use the pinned build (next section). CI uses this |
+| `--packaging` | Also install AppImage and release tools (patchelf, nasm, gpg, desktop-file-utils, …) |
+| `--sdl-prefix DIR` | Where to build SDL3 if needed (default `work/deps/sdl3`) |
+| `--no-xvfb` | Skip Xvfb; the window and material tests are then not registered |
+| `--dry-run` | Print the package manager commands only |
+
+Fedora's `ffmpeg-free-devel` has no WMV3 decoder, so the intro video does not play with it. Use the pinned FFmpeg build or RPM Fusion's `ffmpeg-devel`.
+
+CI runs `scripts/install-deps.sh --sdl-prefix "$RUNNER_TEMP/c4-prefix" --no-system-ffmpeg --packaging` on Ubuntu 24.04 ([.github/workflows/native.yml](.github/workflows/native.yml)).
 
 ### FFmpeg: system copy or pinned LGPL build
 
@@ -158,6 +189,18 @@ Rules ([README.md](README.md#native-packaging-and-release-checks)):
 - Build with the pinned FFmpeg prefix, not the system FFmpeg.
 
 The CI release job runs the same script ([.github/workflows/native.yml](.github/workflows/native.yml)).
+
+## Continuous integration
+
+[.github/workflows/native.yml](.github/workflows/native.yml) runs on every push and pull request:
+
+| Job | Runs on | What it does |
+|---|---|---|
+| `build` | Ubuntu 24.04 | `scripts/install-deps.sh`, pinned FFmpeg, `scripts/build.sh`, Python unit tests, `ctest`. On `v*` tags it also builds, signs and checks the tarball and AppImage twice to prove the output is reproducible |
+| `packaging` | `archlinux:latest` container | Packaging checks under `packaging/tests` and `packaging/appimage`. They need Arch's pacman metadata and the `licenses` package |
+| `release` | Ubuntu 24.04, `v*` tags only | Publishes the signed artifacts after `build` and `packaging` pass |
+
+CI has no original game assets, so the asset-backed tests are not registered there. Branch builds cache the SDL3 and pinned FFmpeg prefixes. Tag builds always rebuild them. If a test fails, the logs are uploaded as the `test-logs` artifact.
 
 ## Troubleshooting
 

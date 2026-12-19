@@ -632,7 +632,11 @@ struct Backend {
     Backend& operator=(const Backend&) = delete;
 };
 
+std::function<void(std::uint64_t)> present_observer;
+
 } // namespace
+
+void set_present_observer(std::function<void(std::uint64_t)> observer) { present_observer = std::move(observer); }
 
 int run_runtime(Settings& settings) {
     const bool requested_vulkan = settings.renderer == "vulkan";
@@ -736,7 +740,10 @@ int run_runtime(Settings& settings) {
                              : "F11 fullscreen; V vsync; Escape quit; F5 relaunch inspection (ignored for finite --frames)");
 
     std::unordered_map<SDL_JoystickID, Gamepad> gamepads;
-    bool pad_back_escape = false;
+    bool pad_back_escape = false, pad_start_escape = false, pad_resume = false;
+    // Buttons pressed in a menu stay out of gameplay until released: A on DEVAM ET must not jump.
+    std::uint32_t pad_menu_buttons = 0;
+    std::vector<Uint8> pad_menu_presses;
     const auto update_gamepad_status = [&] {
         if (!game) return;
         bool rumble = false;
@@ -753,7 +760,9 @@ int run_runtime(Settings& settings) {
         for (const auto& [id, gamepad] : gamepads) {
             auto* pad = gamepad.get();
             const auto axis = [&](SDL_GamepadAxis value) { return SDL_GetGamepadAxis(pad, value); };
-            const auto button = [&](SDL_GamepadButton value) { return SDL_GetGamepadButton(pad, value); };
+            const auto button = [&](SDL_GamepadButton value) {
+                return !(pad_menu_buttons & (1u << value)) && SDL_GetGamepadButton(pad, value);
+            };
             set(InputAction::Accelerate, axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > threshold || button(SDL_GAMEPAD_BUTTON_DPAD_UP));
             set(InputAction::Brake, axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > threshold || button(SDL_GAMEPAD_BUTTON_DPAD_DOWN));
             set(InputAction::Left, axis(SDL_GAMEPAD_AXIS_LEFTX) < -threshold || button(SDL_GAMEPAD_BUTTON_DPAD_LEFT));
@@ -773,10 +782,17 @@ int run_runtime(Settings& settings) {
         const auto shake_id = state.bombacam_salla_id.raw;
         const bool impact = shake_id != last_shake_id && state.bombacam_salla_m.raw > 0;
         last_shake_id = shake_id;
-        if (!impact || !settings.gamepad || !settings.vibration) return;
+        if (!impact || gamepads.empty()) return;
         const double strength = std::clamp(physics::number(state.bombacam_salla_m) / 0.5, 0.15, 1.0);
         const auto amplitude = static_cast<Uint16>(strength * 0xffff);
-        for (const auto& [id, pad] : gamepads) SDL_RumbleGamepad(pad.get(), amplitude, amplitude / 2, 250);
+        const bool rumble = settings.gamepad && settings.vibration;
+        SDL_Log("Crash shake at source frame %llu: amplitude %u, rumble %s",
+                static_cast<unsigned long long>(game->source_frames()), static_cast<unsigned>(amplitude),
+                rumble ? "requested" : "off in settings");
+        if (!rumble) return;
+        for (const auto& [id, pad] : gamepads)
+            if (!SDL_RumbleGamepad(pad.get(), amplitude, amplitude / 2, 250))
+                SDL_Log("Gamepad %u rumble failed: %s", static_cast<unsigned>(id), SDL_GetError());
     };
     const auto configure_graphics = [&](std::string_view apply_error = {}) {
         if (!game) return;
@@ -1001,6 +1017,10 @@ int run_runtime(Settings& settings) {
             require_sdl(SDL_ShowWindow(window.get()), "Restore window after graphics Apply failure");
             SDL_SyncWindow(window.get());
             require_sdl(SDL_RaiseWindow(window.get()), "Restore focus after graphics Apply failure");
+            // Keys released while the candidate window had focus must not stay held.
+            SDL_PumpEvents();
+            source_input.synchronize_keyboard();
+            configure_source_mouse();
             viewport_dirty = true;
             configure_graphics(error);
             return;
@@ -1030,6 +1050,34 @@ int run_runtime(Settings& settings) {
         frame_cpu_start = SDL_GetTicksNS();
     };
 
+
+    // Menus: A select, D-pad move/change, LB/RB switch settings tabs (B is Escape above).
+    // One press per source tick: presses queued during a stall (Apply rebuild) are not merged.
+    const auto apply_pad_menu_press = [&] {
+        if (pad_menu_presses.empty()) return;
+        if (!game->ui().menu_navigation()) { pad_menu_presses.clear(); return; }
+        const auto button = pad_menu_presses.front();
+        pad_menu_presses.erase(pad_menu_presses.begin());
+        auto& menu = source_input.menu;
+        switch (button) {
+        case SDL_GAMEPAD_BUTTON_SOUTH: menu.enter = true; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: menu.left = true; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: menu.right = true; break;
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: menu.page_left = true; break;
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: menu.page_right = true; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_UP:
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: {
+            const bool up = button == SDL_GAMEPAD_BUTTON_DPAD_UP;
+            if (game->ui().captures_game_input()) (up ? menu.up : menu.down) = true;
+            else { // Original menus move focus with Tab / Shift+Tab.
+                menu.tab = true;
+                if (up) { menu.shift = true; source_input.pad_shift = true; }
+            }
+            break;
+        }
+        default: break;
+        }
+    };
 
     const auto handle_event = [&](const SDL_Event& event) {
         // After the final tick, only window lifecycle events may affect presentation.
@@ -1186,14 +1234,25 @@ int run_runtime(Settings& settings) {
             break;
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         case SDL_EVENT_GAMEPAD_BUTTON_UP: {
-            SDL_Log("Gamepad %u button %s: %s", static_cast<unsigned>(event.gbutton.which),
+            SDL_Log("Gamepad %u button %s: %s (source frame %llu)", static_cast<unsigned>(event.gbutton.which),
                     event.gbutton.down ? "down" : "up",
-                    printable(SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(event.gbutton.button))));
+                    printable(SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(event.gbutton.button))),
+                    static_cast<unsigned long long>(game ? game->source_frames() : 0));
             if (!game || !settings.gamepad || !gamepads.contains(event.gbutton.which)) break;
             const bool down = event.gbutton.down;
-            auto& menu = source_input.menu;
+            const auto bit = 1u << event.gbutton.button;
+            if (!down) pad_menu_buttons &= ~bit;
+            else if (game->ui().menu_navigation()) pad_menu_buttons |= bit;
             switch (event.gbutton.button) {
-            case SDL_GAMEPAD_BUTTON_START: source_input.key(SDL_SCANCODE_ESCAPE, down); break;
+            case SDL_GAMEPAD_BUTTON_START:
+                // Start pauses like Escape; on the pause menu it resumes (original Escape does not).
+                if (down && game->state().phase == game::GamePhase::paused && !game->ui().captures_game_input())
+                    pad_resume = true;
+                else if (down || pad_start_escape) {
+                    pad_start_escape = down;
+                    source_input.key(SDL_SCANCODE_ESCAPE, down);
+                }
+                break;
             case SDL_GAMEPAD_BUTTON_BACK: source_input.key(SDL_SCANCODE_F1, down); break;
             case SDL_GAMEPAD_BUTTON_EAST: // B is Escape in menus (hand brake in races).
                 if (down ? game->ui().menu_navigation() : pad_back_escape) {
@@ -1203,27 +1262,12 @@ int run_runtime(Settings& settings) {
                 break;
             default: break;
             }
-            if (!down || !game->ui().menu_navigation()) break;
-            // Menus: A select, B back, D-pad move/change, LB/RB switch settings tabs.
-            const bool panel = game->ui().captures_game_input();
-            switch (event.gbutton.button) {
-            case SDL_GAMEPAD_BUTTON_SOUTH: menu.enter = true; break;
-            case SDL_GAMEPAD_BUTTON_DPAD_LEFT: menu.left = true; break;
-            case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: menu.right = true; break;
-            case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: menu.page_left = true; break;
-            case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: menu.page_right = true; break;
-            case SDL_GAMEPAD_BUTTON_DPAD_UP:
-            case SDL_GAMEPAD_BUTTON_DPAD_DOWN: {
-                const bool up = event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_UP;
-                if (panel) (up ? menu.up : menu.down) = true;
-                else { // Original menus move focus with Tab / Shift+Tab.
-                    menu.tab = true;
-                    if (up) { menu.shift = true; source_input.pad_shift = true; }
-                }
-                break;
-            }
-            default: break;
-            }
+            constexpr auto menu_buttons = 1u << SDL_GAMEPAD_BUTTON_SOUTH | 1u << SDL_GAMEPAD_BUTTON_DPAD_UP |
+                1u << SDL_GAMEPAD_BUTTON_DPAD_DOWN | 1u << SDL_GAMEPAD_BUTTON_DPAD_LEFT |
+                1u << SDL_GAMEPAD_BUTTON_DPAD_RIGHT | 1u << SDL_GAMEPAD_BUTTON_LEFT_SHOULDER |
+                1u << SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER;
+            if (down && (bit & menu_buttons) && game->ui().menu_navigation() && pad_menu_presses.size() < 16)
+                pad_menu_presses.push_back(event.gbutton.button);
             break;
         }
         default:
@@ -1241,12 +1285,14 @@ int run_runtime(Settings& settings) {
             SDL_Event source_event;
             while (SDL_PollEvent(&source_event)) handle_event(source_event);
             if (quit) break;
+            apply_pad_menu_press();
             configure_source_mouse();
             source_input.held.mouse_force_x = source_mouse.sample();
             source_input.sample_pointer(SDL_GetMouseState(nullptr, nullptr), source_mouse.focused);
             source_input.pad = gamepad_actions();
             source_input.update_actions();
-            const auto published = source_input.published();
+            auto published = source_input.published();
+            if (std::exchange(pad_resume, false)) published.ui_command = game::UiCommand::resume;
             game->update(published, source_input.menu, source_clock.next_tick_seconds());
             frame_interpolator.record(game->frame(std::max(width, 1), std::max(height, 1)));
             rumble_impacts();
@@ -1401,6 +1447,7 @@ int run_runtime(Settings& settings) {
             if (previous_present_return)
                 present_return_interval.observe(present_return - *previous_present_return);
             previous_present_return = present_return;
+            if (present_observer) present_observer(present_return);
         }
         if (presented) ++rendered_frames;
         else viewport_dirty = true;

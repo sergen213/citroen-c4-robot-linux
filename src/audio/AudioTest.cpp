@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -277,6 +279,36 @@ void handles(const std::shared_ptr<const c4::audio::Clip>& clip) {
     silence(render(audio, 1), "all stopped voices must be silent");
 }
 
+// snd_playing follows the source clock (render offline, advance on a device), never the
+// device's wall-clock consumption: windowed and headless sessions end one-shots on the
+// same output frame. Uses SDL's non-audible dummy driver.
+void source_clock(const std::shared_ptr<const c4::audio::Clip>& clip) {
+    using namespace c4::audio;
+    Audio offline(48000, Mode::Offline);
+    const auto reference = offline.play(clip);
+    std::uint64_t end = 0;
+    std::array<float, 2> frame{};
+    while (offline.playing(reference)) { offline.render(frame); ++end; }
+    // 16 frames at 8000 Hz advance 1/6 per output frame: about 96 output frames.
+    require(end >= 96 && end <= 97 && offline.source_frames() == end, "offline one-shot length differs");
+    rejects([&] { offline.advance(1); }, "offline advance must be rejected");
+
+    ::setenv("SDL_AUDIODRIVER", "dummy", 1);
+    Audio device(48000, Mode::Device);
+    const auto handle = device.play(clip);
+    const auto first = std::chrono::steady_clock::now();
+    while (device.rendered_frames() <= 4 * end && std::chrono::steady_clock::now() - first < std::chrono::seconds(5))
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    require(device.rendered_frames() > 4 * end, "dummy device must consume output in real time");
+    require(device.playing(handle) && device.state(handle).frame == 0,
+            "device wall clock must not end or move a source-clock voice");
+    device.advance(end - 1);
+    require(device.playing(handle), "device one-shot ended before its source-clock end");
+    device.advance(1);
+    require(!device.playing(handle) && device.source_frames() == end,
+            "device one-shot must end on the same output frame as offline rendering");
+}
+
 } // namespace
 
 int main() {
@@ -312,6 +344,7 @@ int main() {
         playback(clip);
         tuning(clip);
         handles(clip);
+        source_clock(clip);
         std::cout << "audio behavior checks passed\n";
         return 0;
     } catch (const std::exception& error) {
