@@ -63,11 +63,11 @@ target_compile_definitions(citroen-c4-robot PRIVATE C4_VERSION="${C4_VERSION}")
 install(TARGETS citroen-c4-robot RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(PROGRAMS tools/import_assets.py DESTINATION "${CMAKE_INSTALL_DATADIR}/citroen-c4-robot/tools")
 install(FILES tools/original-assets.json DESTINATION "${CMAKE_INSTALL_DATADIR}/citroen-c4-robot/tools")
-install(FILES README.md BUILDING.md CHANGELOG.md DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/citroen-c4-robot")
+# Installed docs stay the set the 0.1.4 updater accepts; the other docs ship in the source and release.
+install(FILES README.md DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/citroen-c4-robot")
 install(FILES
     docs/PROGRESS.md docs/REVERSE_ENGINEERING.md docs/ENGINE_ARCHITECTURE.md
     docs/GRAPHICS_ROADMAP.md docs/KNOWN_ISSUES.md docs/FUNCTION_MAP.md
-    docs/file-formats.md docs/physics.md docs/animation.md docs/compatibility.md
     DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/citroen-c4-robot/docs")
 
 # These directories supply independently owned native targets and test hooks.

@@ -1,4 +1,5 @@
 #include "raytracing.hpp"
+#include "ShaderStore.hpp"
 #include "game/ui/NativeUi.hpp"
 
 #include <algorithm>
@@ -499,9 +500,9 @@ struct RayTracing::Impl {
             check(vkCreateSampler(context.device, &sampler_info, nullptr, &sampler), "RT history sampler");
             fallback_environment = image(VK_FORMAT_R16G16B16A16_SFLOAT, true);
             create_descriptors();
-            rt_pipeline = pipeline(shaders / "rt.comp.spv", rt_layout, sizeof(RtPush), rt_pipeline_layout);
-            temporal_pipeline = pipeline(shaders / "temporal.comp.spv", temporal_layout, sizeof(TemporalPush), temporal_pipeline_layout);
-            upsample_pipeline = pipeline(shaders / "rt_upsample.comp.spv", temporal_layout, sizeof(UpsamplePush), upsample_pipeline_layout);
+            rt_pipeline = pipeline(shaders, "rt.comp.spv", rt_layout, sizeof(RtPush), rt_pipeline_layout);
+            temporal_pipeline = pipeline(shaders, "temporal.comp.spv", temporal_layout, sizeof(TemporalPush), temporal_pipeline_layout);
+            upsample_pipeline = pipeline(shaders, "rt_upsample.comp.spv", temporal_layout, sizeof(UpsamplePush), upsample_pipeline_layout);
         } catch (const std::runtime_error& error) {
             reason = std::string("Raster fallback: ray-query/denoising pipeline resources unavailable: ") + error.what();
             return;
@@ -633,15 +634,9 @@ struct RayTracing::Impl {
         flush();
         return upload_barrier_recorded;
     }
-    VkPipeline pipeline(const std::filesystem::path& path, VkDescriptorSetLayout layout,
+    VkPipeline pipeline(const std::filesystem::path& shaders, const char* name, VkDescriptorSetLayout layout,
                         std::uint32_t push_size, VkPipelineLayout& pipeline_layout) {
-        std::ifstream input(path, std::ios::binary | std::ios::ate);
-        if (!input) throw std::runtime_error("Missing installed Vulkan shader: " + path.string());
-        const auto length = input.tellg();
-        if (length <= 0 || static_cast<std::uint64_t>(length) % 4) throw std::runtime_error("Invalid SPIR-V shader: " + path.string());
-        std::vector<std::uint32_t> words(static_cast<std::size_t>(length) / 4);
-        input.seekg(0); input.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(length));
-        if (!input) throw std::runtime_error("Unreadable SPIR-V shader: " + path.string());
+        const auto words = shader_store::load(shaders, name);
         VkShaderModuleCreateInfo module_info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         module_info.codeSize = words.size() * 4; module_info.pCode = words.data();
         VkShaderModule module{}; check(vkCreateShaderModule(context.device, &module_info, nullptr, &module), "RT shader module");

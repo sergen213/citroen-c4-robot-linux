@@ -81,6 +81,7 @@ Details: [PROGRESS.md](docs/PROGRESS.md), "0.1.5". Open items: [KNOWN_ISSUES.md]
 - `playing()` for sounds now follows game ticks in windowed and headless runs alike, so a windowed recording replays exactly. What you hear is unchanged.
 - Scripted `Play`, `Restart`, `Menu`, `Quit` and `Resume` commands now press the real menu button, so recordings replay like live input.
 - Vulkan validation is honest: if you request it, the Khronos layer must be active or the game stops. When it is off, the error and warning counts are `null`, not `0`.
+- In-app update from 0.1.4 works: the five Vulkan shaders new in 0.1.5 are built into the game instead of installed as files, and the installed package keeps only the docs 0.1.4 knows (`BUILDING.md`, `CHANGELOG.md` and the four new `docs/` pages stay in the repository and the release's source archive). `c4-updater` now accepts new `.spv` shaders and `.md` docs by a strict file-name pattern, so later releases can add them without breaking updates.
 - CI: GitHub Actions on Node 24, a new Arch packaging job, and `scripts/install-deps.sh` / `scripts/build.sh` for apt, dnf and pacman. Tests that need the original game files register only when the files are present.
 
 ### Fixed

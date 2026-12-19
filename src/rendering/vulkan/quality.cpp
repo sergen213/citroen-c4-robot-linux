@@ -1,4 +1,5 @@
 #include "quality.hpp"
+#include "ShaderStore.hpp"
 #include "rendering/quality/ShadowCascades.hpp"
 #include "rendering/VehicleShadowScene.hpp"
 #include <algorithm>
@@ -165,12 +166,7 @@ struct QualityPasses::Impl {
         VkRenderPass output{}; check(vkCreateRenderPass(device,&info,nullptr,&output),"create quality render pass"); return output;
     }
     VkShaderModule shader(const char* name) {
-        std::ifstream input(context.shader_directory/name,std::ios::binary|std::ios::ate);
-        if(!input)throw std::runtime_error(std::string("Missing signed Vulkan quality shader: ")+name);
-        const auto length=input.tellg();
-        if(length<20 || length%4!=0)throw std::runtime_error("Invalid Vulkan shader byte length");
-        std::vector<std::uint32_t> words(static_cast<std::size_t>(length)/4); input.seekg(0);
-        if(!input.read(reinterpret_cast<char*>(words.data()),length) || words.front()!=0x07230203u)throw std::runtime_error("Invalid Vulkan SPIR-V");
+        const auto words=shader_store::load(context.shader_directory,name);
         VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; info.codeSize=words.size()*4; info.pCode=words.data();
         VkShaderModule output{}; check(vkCreateShaderModule(device,&info,nullptr,&output),"create quality shader"); return output;
     }

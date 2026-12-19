@@ -434,12 +434,12 @@ def versioned_component_notices():
 
 def kerberos_component_notices():
     """The complete NOTICE and all three authentic supplemental files are mandatory."""
-    version = "1.22.2-1.1"
-    expected = "LicenseRef-Kerberos-1.22.2-LibraryNotices"
-    commit = "8570e77819563e036027e1da789d08ec9333ed4d"
+    version = "1.22.4-1.1"
+    expected = "LicenseRef-Kerberos-1.22.4-LibraryNotices"
+    commit = "c0453c4a4c0e543d95e903646ca02e31144ae0bb"
     origin = f"https://raw.githubusercontent.com/krb5/krb5/{commit}/"
     materials = (
-        ("NOTICE", "d37fcb886de2ad1c602f61c99c6893bcbd9a1949f54d9a6bb40d191204eb605e",
+        ("NOTICE", "a11085f3471c71bead67a61038d45cb60b306434ccaaaeef2f59ffb4b474077e",
          "complete unchanged release notice; conditional grants retained conservatively"),
         ("src/include/k5-queue.h", "6074ee76bdde96dfcf2a57134676baf7ae37fac7644ff349d3996b748a82d0bb",
          "actual UCB queue-header attribution incorporated by library support hashtab"),
@@ -449,7 +449,7 @@ def kerberos_component_notices():
          "complete Sun GSSAPI permission and provenance"),
     )
     records = [{"source": "/usr/share/licenses/krb5/LICENSE", "sha256": materials[0][1]}]
-    records += [{"source": f"dependency-sources/notices/krb5-1.22.2/{path}", "sha256": checksum}
+    records += [{"source": f"dependency-sources/notices/krb5-1.22.4/{path}", "sha256": checksum}
                 for path, checksum, _ in materials[1:]]
     original = copy.deepcopy(records)
     libraries = ("libgssapi_krb5.so.2.2", "libkrb5.so.3.3", "libk5crypto.so.3.1", "libkrb5support.so.0.1")
@@ -494,7 +494,7 @@ def kerberos_component_notices():
                     raise AssertionError(f"incomplete Kerberos material accepted: {library}/{index}")
     rejected_scopes = [
         ("krb5", candidate, libraries[0], "custom")
-        for candidate in (None, "", "1.22.2-1", "1.22.3-1.1")
+        for candidate in (None, "", "1.22.4-1", "1.22.2-1.1")
     ] + [
         ("krb5", version, candidate, "custom")
         for candidate in ("libkrb5.so.3", "libkrb5.so.3.4", "libkadm5clnt_mit.so.12.0",
@@ -529,22 +529,22 @@ def kerberos_component_notices():
 
 def libarchive_component_notices():
     """Exact notices require the authenticated recipe and selected binary member."""
-    version = "3.8.10-1.1"
-    library = "libarchive.so.13.8.10"
+    version = "3.8.11-2.1"
+    library = "libarchive.so.13.8.11"
     source = Path("/usr/lib") / library
     raw = "(BSD-2-Clause) AND (BSD-4-Clause-UC) AND (Apache-2.0 OR CC0-1.0 OR OpenSSL)"
-    expected = "LicenseRef-libarchive-3.8.10-LibraryNotices-CC0"
-    recipe = "f97910d09d390608ef7177d48f39fdb1e0f340b265c00f557d1d9cb076c8019d"
-    elf = "08960c60b44bb280e84eb35c54350829cd69bd27190b844da6a54ffa227583f0"
-    mtree = "750920fa31a04b7c24fbbe845a500075f879faacb0b42e5f37153b593ca68447"
-    commit = "0c48412be2d94afe1859a807ea7896a18d8900bd"
+    expected = "LicenseRef-libarchive-3.8.11-LibraryNotices-CC0"
+    recipe = "b83952782c7dc56495483e79e281954030ca57034c66817a803ea07d44c991ea"
+    elf = "f4483e37053d5322132793f5badde9a08c0877f72b1044a107efe39d3644db13"
+    mtree = "214da029a4bf521d1821a56fa137a80ff5df645a76a5790a83cb4715c405d83a"
+    commit = "03036ffa409a2aa1c5bbad35be2202641a040fda"
     materials = (
         ("COPYING", "30e556b3959e3985d66efefec5eaac51d4995053caa1d3cffe6eb916f146f229"),
         ("cc0-1.0.txt", "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"),
-        ("library-notices.txt", "34c7c75c7410b42a9e556b77ae6a23729d23031301b0b1354c4aee65d6562ee2"),
+        ("library-notices.txt", "5589d17305ff51e5a615447e635db7c348c954da5ec06267b4fba7c436efaef3"),
     )
     # These are the authentic aggregation receipts, not substitute notice templates.
-    records = [{"source": f"dependency-sources/notices/libarchive-3.8.10/{name}",
+    records = [{"source": f"dependency-sources/notices/libarchive-3.8.11/{name}",
                 "sha256": checksum} for name, checksum in materials]
     provenance = {
         "manager": "pacman", "package": "libarchive", "version": version,
@@ -585,11 +585,11 @@ def libarchive_component_notices():
     notice_source = evidence["notice_source"]
     assert notice_source["commit"] == commit
     assert notice_source["archive_url"] == f"https://codeload.github.com/libarchive/libarchive/tar.gz/{commit}"
-    assert notice_source["archive_sha256"] == "391daa6bbb2d0d8315a8dea5dc741f071e759cfeca2fe0bb90999b42979743f1"
-    assert notice_source["archive_size"] == 6829745
+    assert notice_source["archive_sha256"] == "87d05df74305b7f16b784852e49f434e09ce2b3bb29423461f717fc988742a78"
+    assert notice_source["archive_size"] == 6848443
     assert notice_source["pkgbuild_sha256"] == recipe
     assert notice_source["library_sha256"] == elf
-    assert notice_source["collector"] == "libarchive-3.8.10-library-comment-corpus-v1"
+    assert notice_source["collector"] == "libarchive-3.8.11-library-comment-corpus-v1"
     assert notice_source["cc0_files"] == [
         "libarchive/archive_blake2.h", "libarchive/archive_blake2_impl.h",
         "libarchive/archive_blake2s_ref.c", "libarchive/archive_blake2sp_ref.c",
@@ -632,12 +632,12 @@ def libarchive_component_notices():
             else:
                 incomplete[index]["sha256"] = checksum
             rejected(notices=incomplete)
-    for release in (None, "", "3.8.10-1", "3.8.9-1.1"):
+    for release in (None, "", "3.8.11-2", "3.8.10-1.1"):
         rejected(release=release)
     for package in (None, "", "unrelated-package", "libarchive-tools"):
         rejected(package=package)
-    for name in ("", "libarchive.so", "libarchive.so.13", "libarchive.so.13.8.9",
-                 "libarchive.so.13.8.11", library + ".debug", "bsdtar", "libunrelated.so.1"):
+    for name in ("", "libarchive.so", "libarchive.so.13", "libarchive.so.13.8.10",
+                 "libarchive.so.13.8.12", library + ".debug", "bsdtar", "libunrelated.so.1"):
         rejected(name=name)
     for declaration in (
         "(BSD-2-Clause) OR (BSD-4-Clause-UC) AND (Apache-2.0 OR CC0-1.0 OR OpenSSL)",
@@ -659,7 +659,7 @@ def libarchive_component_notices():
             bad[field] = value
             rejected(proof=bad)
     for field, values in (
-        ("path", (None, "", "usr/lib/libarchive.so.13", "usr/lib/libarchive.so.13.8.9")),
+        ("path", (None, "", "usr/lib/libarchive.so.13", "usr/lib/libarchive.so.13.8.10")),
         ("sha256", (None, "", "0" * 64)),
         ("mtree_sha256", (None, "", "invalid", "A" * 64)),
     ):
@@ -674,8 +674,8 @@ def libarchive_component_notices():
     # Exercise the actual binding helper and its real MTREE member comparison.
     invalid_provenances = []
     for field, value in (
-        ("manager", "dpkg"), ("package", "libarchive-tools"), ("version", "3.8.10-1"),
-        ("source_version", "3.8.9-1.1"),
+        ("manager", "dpkg"), ("package", "libarchive-tools"), ("version", "3.8.11-2"),
+        ("source_version", "3.8.10-1.1"),
         ("pkgbuild_sha256", "0" * 64), ("original_sha256", "0" * 64),
         ("binary_package", {}),
     ):
@@ -736,8 +736,8 @@ def libarchive_component_notices():
 def libarchive_notice_collector():
     """Compare byte output independently, including lexer exclusions and raw offsets."""
     preamble = (
-        b"libarchive 3.8.10 library source notices\n"
-        b"Derived from primary upstream commit 0c48412be2d94afe1859a807ea7896a18d8900bd.\n"
+        b"libarchive 3.8.11 library source notices\n"
+        b"Derived from primary upstream commit 03036ffa409a2aa1c5bbad35be2202641a040fda.\n"
         b"Scope: all versioned top-level libarchive/*.c, *.h and *.h.in; all conditional platforms included.\n"
         b"The preamble and labeled separators are derived metadata; source comment blocks are verbatim bytes.\n"
         b"Individual source notices control; unchanged upstream COPYING supplies its stated default where needed.\n"

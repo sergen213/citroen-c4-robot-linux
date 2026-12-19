@@ -53,6 +53,14 @@ def main():
             'unauthorized-runtime': 'runtime/lib/evil.py',
             'unauthorized-catalog-neighbor': 'share/citroen-c4-robot/tools/evil.json',
             'unauthorized-gpu-icd': 'share/vulkan/icd.d/evil.json',
+            'pattern-shader-extension': 'share/citroen-c4-robot/shaders/vulkan/evil.spv.so',
+            'pattern-shader-subdirectory': 'share/citroen-c4-robot/shaders/vulkan/sub/evil.spv',
+            'pattern-shader-charset': 'share/citroen-c4-robot/shaders/vulkan/evil$x.spv',
+            'pattern-shader-empty-segment': 'share/citroen-c4-robot/shaders/vulkan/evil..spv',
+            'pattern-doc-extension': 'share/doc/citroen-c4-robot/evil.sh',
+            'pattern-doc-depth': 'share/doc/citroen-c4-robot/docs/sub/evil.md',
+            'pattern-doc-leading-dash': 'share/doc/citroen-c4-robot/-evil.md',
+            'pattern-doc-other-root': 'share/doc/other/evil.md',
         }
         for group in sorted({str(Path(name).parent) for name in policy['plugins']}):
             unauthorized_paths['unauthorized-' + Path(group).name] = group + '/evil.so'
@@ -60,6 +68,12 @@ def main():
         runtime_payload.update({
             shader_prefix + name: b'not executed: signed shader fixture ' + name.encode() + b'\n'
             for name in ('raster.vert.spv', 'raster.frag.spv', 'fullscreen.vert.spv', 'compose.frag.spv', 'rt.comp.spv', 'temporal.comp.spv')
+        })
+        # Files added after a release are accepted by name pattern, not by an updater-side list.
+        runtime_payload.update({
+            shader_prefix + 'future_pass.frag.spv': b'not executed: future signed shader fixture\n',
+            'share/doc/citroen-c4-robot/NEW-GUIDE.md': b'# future top-level doc\n',
+            'share/doc/citroen-c4-robot/docs/new.topic.md': b'# future docs/ page\n',
         })
         executable_paths = set(payload) | {'tools/innoextract', 'runtime/bin/python3'}
 

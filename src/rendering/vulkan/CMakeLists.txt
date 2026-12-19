@@ -78,8 +78,37 @@ foreach(shader IN ITEMS raster.vert raster.frag compose.frag rt.comp temporal.co
 endforeach()
 add_custom_target(c4_vulkan_shaders DEPENDS ${C4_VULKAN_SHADER_BINARIES})
 
+# Shaders added after 0.1.4 are compiled into the executable instead of installed: the 0.1.4 updater
+# accepts only the six original shader files (ShaderStore.hpp).
+set(C4_VULKAN_EMBEDDED_SHADERS
+    raster_temporal.vert.spv raster_shadow.frag.spv raster_color.frag.spv post_temporal.frag.spv rt_upsample.comp.spv)
+set(C4_VULKAN_INSTALLED_SHADERS)
+set(C4_VULKAN_EMBEDDED_BINARIES)
+foreach(binary IN LISTS C4_VULKAN_SHADER_BINARIES)
+    get_filename_component(name "${binary}" NAME)
+    if(name IN_LIST C4_VULKAN_EMBEDDED_SHADERS)
+        list(APPEND C4_VULKAN_EMBEDDED_BINARIES "${binary}")
+    else()
+        list(APPEND C4_VULKAN_INSTALLED_SHADERS "${binary}")
+    endif()
+endforeach()
+list(LENGTH C4_VULKAN_EMBEDDED_BINARIES embedded_count)
+list(LENGTH C4_VULKAN_EMBEDDED_SHADERS embedded_expected)
+if(NOT embedded_count EQUAL embedded_expected)
+    message(FATAL_ERROR "Every embedded Vulkan shader must be a built shader")
+endif()
+set(C4_VULKAN_EMBEDDED_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/embedded_shaders.cpp")
+string(REPLACE ";" "|" embedded_names "${C4_VULKAN_EMBEDDED_SHADERS}")
+add_custom_command(
+    OUTPUT "${C4_VULKAN_EMBEDDED_SOURCE}"
+    COMMAND "${CMAKE_COMMAND}" "-DDIRECTORY=${C4_VULKAN_SHADER_BUILD_DIR}" "-DNAMES=${embedded_names}"
+        "-DOUTPUT=${C4_VULKAN_EMBEDDED_SOURCE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
+    DEPENDS ${C4_VULKAN_EMBEDDED_BINARIES} "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
+    VERBATIM)
+
 add_library(citroen_vulkan STATIC
-    VulkanScene.cpp raytracing.cpp VulkanRasterTarget.cpp SourceComposite.cpp quality.cpp VulkanDispatch.cpp)
+    VulkanScene.cpp raytracing.cpp VulkanRasterTarget.cpp SourceComposite.cpp quality.cpp VulkanDispatch.cpp
+    ShaderStore.cpp "${C4_VULKAN_EMBEDDED_SOURCE}")
 add_dependencies(citroen_vulkan c4_vulkan_shaders)
 target_include_directories(citroen_vulkan PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_include_directories(citroen_vulkan SYSTEM PUBLIC ${Vulkan_INCLUDE_DIRS})
@@ -89,5 +118,5 @@ target_link_libraries(citroen_vulkan PRIVATE
 target_compile_definitions(citroen_vulkan PRIVATE
     C4_VULKAN_SHADER_BUILD_DIR="${C4_VULKAN_SHADER_BUILD_DIR}")
 
-install(FILES ${C4_VULKAN_SHADER_BINARIES}
+install(FILES ${C4_VULKAN_INSTALLED_SHADERS}
     DESTINATION "${CMAKE_INSTALL_DATADIR}/citroen-c4-robot/shaders/vulkan")

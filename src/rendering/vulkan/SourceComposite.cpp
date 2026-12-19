@@ -1,4 +1,5 @@
 #include "SourceComposite.hpp"
+#include "ShaderStore.hpp"
 #include "VulkanDispatch.hpp"
 #include "VulkanShaderData.hpp"
 #include "rendering/SourceLighting.hpp"
@@ -600,16 +601,9 @@ struct SourceComposite::Impl {
         } catch (...) { destroy(cache); ui_image_counts = previous_counts; throw; }
     }
     VkShaderModule shader(const char* name) {
-        const auto path = c.shader_directory / name;
-        std::ifstream file(path,std::ios::binary | std::ios::ate);
-        if (!file) throw std::runtime_error("Cannot load source Vulkan shader " + path.string());
-        const auto bytes = file.tellg();
-        if (bytes <= 0 || bytes % 4 != 0) throw std::runtime_error("Invalid source SPIR-V shader");
-        std::vector<std::uint32_t> code(std::size_t(bytes)/4);
-        file.seekg(0); file.read(reinterpret_cast<char*>(code.data()),bytes);
-        if (!file) throw std::runtime_error("Cannot read source SPIR-V shader");
+        const auto code = shader_store::load(c.shader_directory, name);
         VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        info.codeSize = std::size_t(bytes); info.pCode = code.data();
+        info.codeSize = code.size() * 4; info.pCode = code.data();
         VkShaderModule result{}; check(vkCreateShaderModule(c.device,&info,nullptr,&result),"create source shader module");
         return result;
     }

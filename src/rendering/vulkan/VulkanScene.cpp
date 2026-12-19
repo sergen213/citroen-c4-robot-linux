@@ -6,6 +6,7 @@
 #include "SourceComposite.hpp"
 #include "quality.hpp"
 #include "VulkanPipelineCache.hpp"
+#include "ShaderStore.hpp"
 #include "rendering/quality/ModernEnvironment.hpp"
 #include "rendering/quality/QualityDiagnostics.hpp"
 #include "rendering/SourceLighting.hpp"
@@ -728,9 +729,7 @@ void VulkanScene::Impl::create_device() {
     source_mipmaps_supported=source_image_result==VK_SUCCESS&&source_image_properties.maxMipLevels>=2&&(texture_features[0]&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)!=0;
     std::array<std::span<const std::uint32_t>,shader_names.size()> shader_spans{};
     for(std::size_t i=0;i<shader_names.size();++i){
-        std::ifstream file(shaders/shader_names[i],std::ios::binary|std::ios::ate);if(!file)throw std::runtime_error("Cannot load Vulkan shader "+(shaders/shader_names[i]).string());
-        const auto bytes=file.tellg();if(bytes<=0||bytes%4!=0||bytes>32*1024*1024)throw std::runtime_error("Invalid SPIR-V shader");
-        auto& code=shader_words[i];code.resize(std::size_t(bytes)/4);file.seekg(0);file.read(reinterpret_cast<char*>(code.data()),bytes);if(!file)throw std::runtime_error("Cannot read SPIR-V shader");shader_spans[i]=code;
+        shader_words[i]=shader_store::load(shaders,shader_names[i]);shader_spans[i]=shader_words[i];
     }
     const auto cache_start=std::chrono::steady_clock::now();
     cache_storage=::c4::rendering::pipeline_cache::prepare(properties.properties,shader_spans);

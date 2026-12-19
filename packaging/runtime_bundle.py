@@ -412,8 +412,8 @@ def _source_required(expression):
         "X11-distribute-modifications-variant", "CC0-1.0", "CC-BY-4.0", "NAIST-2003", "SMLNJ",
         "LicenseRef-MIT-SIPB", "LicenseRef-Public-Domain", "LicenseRef-PublicDomain",
         "LicenseRef-libXext-1.3.7",
-        "LicenseRef-Kerberos-1.22.2-LibraryNotices",
-        "LicenseRef-libarchive-3.8.10-LibraryNotices-CC0",
+        "LicenseRef-Kerberos-1.22.4-LibraryNotices",
+        "LicenseRef-libarchive-3.8.11-LibraryNotices-CC0",
     }
     tokens = re.findall(r"[A-Za-z0-9.+_-]+|[()]", expression)
     if "".join(tokens) != re.sub(r"\s+", "", expression):
@@ -527,27 +527,25 @@ def _debian_expression(text):
     return None
 
 _LIBARCHIVE_NOTICE_SOURCE = {
-    "version": "3.8.10",
-    "commit": "0c48412be2d94afe1859a807ea7896a18d8900bd",
-    "archive_url": "https://codeload.github.com/libarchive/libarchive/tar.gz/0c48412be2d94afe1859a807ea7896a18d8900bd",
-    "archive_sha256": "391daa6bbb2d0d8315a8dea5dc741f071e759cfeca2fe0bb90999b42979743f1",
-    "archive_size": 6829745,
-    "manifest_sha256": "d97e9d1e314e76430f4d44a054c7e6fe0a5fef88505d5e8fef46e5d7b6a22362",
-    "manifest_size": 79897,
+    "version": "3.8.11",
+    "commit": "03036ffa409a2aa1c5bbad35be2202641a040fda",
+    "archive_url": "https://codeload.github.com/libarchive/libarchive/tar.gz/03036ffa409a2aa1c5bbad35be2202641a040fda",
+    "archive_sha256": "87d05df74305b7f16b784852e49f434e09ce2b3bb29423461f717fc988742a78",
+    "archive_size": 6848443,
+    "manifest_sha256": "5f7057cbd5ad77a3aecef8fb4385f01a5a227a6b4bae02f51f596e7958025b85",
+    "manifest_size": 81303,
     "source_count": 176,
-    "declared_source": "git+https://github.com/libarchive/libarchive.git?signed#tag=v3.8.10",
-    "recipe_scope": ("exact signed-package BUILDINFO recipe hash; no downstream patches or backports; "
-                     "one revert of upstream commit fafe82e3502e8e75a6c4146ec977f77244787c6d "
-                     "(xar XML library detection), whose only legal-comment change is adding "
-                     "libarchive/archive_xml_private.h, so the tag-tree corpus is a notice superset"),
-    "reverts": ["fafe82e3502e8e75a6c4146ec977f77244787c6d"],
+    "declared_source": "git+https://github.com/libarchive/libarchive.git?signed#tag=v3.8.11",
+    "recipe_scope": ("exact signed-package BUILDINFO recipe hash; no downstream patches, "
+                     "backports or reverts, so the tag-tree corpus equals the compiled tree's notice scope"),
+    "reverts": [],
     "cc0_license": "CC0-1.0",
-    "pkgbuild_sha256": "f97910d09d390608ef7177d48f39fdb1e0f340b265c00f557d1d9cb076c8019d",
-    "library_sha256": "08960c60b44bb280e84eb35c54350829cd69bd27190b844da6a54ffa227583f0",
-    "collector": "libarchive-3.8.10-library-comment-corpus-v1",
+    "pkgbuild_sha256": "b83952782c7dc56495483e79e281954030ca57034c66817a803ea07d44c991ea",
+    "library_sha256": "f4483e37053d5322132793f5badde9a08c0877f72b1044a107efe39d3644db13",
+    "collector": "libarchive-3.8.11-library-comment-corpus-v1",
     "cc0_files": ["libarchive/archive_blake2.h", "libarchive/archive_blake2_impl.h",
                   "libarchive/archive_blake2s_ref.c", "libarchive/archive_blake2sp_ref.c"],
-    "qualification": ("Conservative all-platform notice retention from the signed v3.8.10 tag tree, "
+    "qualification": ("Conservative all-platform notice retention from the signed v3.8.11 tag tree, "
                       "not compiled-object or legal certification; tag signature locally verified "
                       "(validpgpkeys 659C84C0E23EA1FA97E0B58CC040B508D63D2B36)"),
 }
@@ -589,42 +587,42 @@ _COMPONENT_NOTICES = {
     },
     "krb5": {
         "library": r"(?:libgssapi_krb5\.so\.2\.2|libkrb5\.so\.3\.3|libk5crypto\.so\.3\.1|libkrb5support\.so\.0\.1)",
-        "source_version": "1.22.2-1.1",
+        "source_version": "1.22.4-1.1",
         "declared_expression": "custom",
         # Full retained permissions, not a standard SPDX mapping or legal certification.
-        "license_expression": "LicenseRef-Kerberos-1.22.2-LibraryNotices",
-        "origin": "https://raw.githubusercontent.com/krb5/krb5/8570e77819563e036027e1da789d08ec9333ed4d/NOTICE",
-        "sha256": "d37fcb886de2ad1c602f61c99c6893bcbd9a1949f54d9a6bb40d191204eb605e",
+        "license_expression": "LicenseRef-Kerberos-1.22.4-LibraryNotices",
+        "origin": "https://raw.githubusercontent.com/krb5/krb5/c0453c4a4c0e543d95e903646ca02e31144ae0bb/NOTICE",
+        "sha256": "a11085f3471c71bead67a61038d45cb60b306434ccaaaeef2f59ffb4b474077e",
         "scope": "complete unchanged release notice; conditional grants retained conservatively",
-        "notice_cache": "krb5-1.22.2",
+        "notice_cache": "krb5-1.22.4",
         "supplemental_notices": {
             "src/include/k5-queue.h": {
                 "sha256": "6074ee76bdde96dfcf2a57134676baf7ae37fac7644ff349d3996b748a82d0bb",
-                "origin": "https://raw.githubusercontent.com/krb5/krb5/8570e77819563e036027e1da789d08ec9333ed4d/src/include/k5-queue.h",
+                "origin": "https://raw.githubusercontent.com/krb5/krb5/c0453c4a4c0e543d95e903646ca02e31144ae0bb/src/include/k5-queue.h",
                 "scope": "actual UCB queue-header attribution incorporated by library support hashtab",
             },
             "src/include/copyright.h": {
                 "sha256": "435ef19645770fbb3e9cdd2bead820307768ce1981e5d164622f6faca5333f2d",
-                "origin": "https://raw.githubusercontent.com/krb5/krb5/8570e77819563e036027e1da789d08ec9333ed4d/src/include/copyright.h",
+                "origin": "https://raw.githubusercontent.com/krb5/krb5/c0453c4a4c0e543d95e903646ca02e31144ae0bb/src/include/copyright.h",
                 "scope": "complete legacy MIT permission and retained conditions",
             },
             "src/lib/gssapi/LICENSE": {
                 "sha256": "c4ab82b506f53b97e7bf7ee2b71152da792e0d5578da4089ed17b4dd8798aedf",
-                "origin": "https://raw.githubusercontent.com/krb5/krb5/8570e77819563e036027e1da789d08ec9333ed4d/src/lib/gssapi/LICENSE",
+                "origin": "https://raw.githubusercontent.com/krb5/krb5/c0453c4a4c0e543d95e903646ca02e31144ae0bb/src/lib/gssapi/LICENSE",
                 "scope": "complete Sun GSSAPI permission and provenance",
             },
         },
     },
     "libarchive": {
-        "library": r"libarchive\.so\.13\.8\.10",
-        "source_version": "3.8.10-1.1",
+        "library": r"libarchive\.so\.13\.8\.11",
+        "source_version": "3.8.11-2.1",
         "declared_expression": "(BSD-2-Clause) AND (BSD-4-Clause-UC) AND (Apache-2.0 OR CC0-1.0 OR OpenSSL)",
-        "license_expression": "LicenseRef-libarchive-3.8.10-LibraryNotices-CC0",
-        "origin": "https://raw.githubusercontent.com/libarchive/libarchive/0c48412be2d94afe1859a807ea7896a18d8900bd/COPYING",
+        "license_expression": "LicenseRef-libarchive-3.8.11-LibraryNotices-CC0",
+        "origin": "https://raw.githubusercontent.com/libarchive/libarchive/03036ffa409a2aa1c5bbad35be2202641a040fda/COPYING",
         "sha256": "30e556b3959e3985d66efefec5eaac51d4995053caa1d3cffe6eb916f146f229",
         "size": 3089,
         "scope": "unchanged upstream COPYING default; individual source notices control",
-        "notice_cache": "libarchive-3.8.10",
+        "notice_cache": "libarchive-3.8.11",
         "notice_source": _LIBARCHIVE_NOTICE_SOURCE,
         "supplemental_notices": {
             "cc0-1.0.txt": {
@@ -635,7 +633,7 @@ _COMPONENT_NOTICES = {
             },
             "library-notices.txt": {
                 "origin": _LIBARCHIVE_NOTICE_SOURCE["archive_url"],
-                "sha256": "34c7c75c7410b42a9e556b77ae6a23729d23031301b0b1354c4aee65d6562ee2",
+                "sha256": "5589d17305ff51e5a615447e635db7c348c954da5ec06267b4fba7c436efaef3",
                 "size": 292117,
                 "scope": "verbatim legal comments from all 176 top-level library source/header files; conditional platforms retained",
             },

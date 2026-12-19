@@ -150,25 +150,22 @@ const QSet<QString> &authoredShaders() {
         "share/citroen-c4-robot/shaders/vulkan/temporal.comp.spv"};
     return paths;
 }
+// Further SPIR-V files and Markdown docs are accepted by a strict single-component name, so a release that
+// adds one still installs with this updater. Names: ASCII letters, digits, '_' and '-', dot-separated,
+// starting with a letter or digit (no hidden files, no traversal, no subdirectories, no other extensions).
+bool patternFile(const QString &path) {
+    static const QRegularExpression pattern(QStringLiteral(
+        "^(?:share/citroen-c4-robot/shaders/vulkan/[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?:\\.[A-Za-z0-9_-]{1,32}){0,3}\\.spv"
+        "|share/doc/citroen-c4-robot/(?:docs/)?[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?:\\.[A-Za-z0-9_-]{1,32}){0,3}\\.md)$"));
+    return pattern.match(path).hasMatch();
+}
 bool payloadPath(const QString &path) {
     if (!safePath(path)) return false;
     if (path == "bin/citroen-c4-robot" || path == "bin/c4-launcher" || path == "bin/c4-updater") return true;
     static const QSet<QString> projectFiles{"share/citroen-c4-robot/tools/import_assets.py",
-                      "share/citroen-c4-robot/tools/original-assets.json",
-                      "share/doc/citroen-c4-robot/README.md",
-                      "share/doc/citroen-c4-robot/BUILDING.md",
-                      "share/doc/citroen-c4-robot/CHANGELOG.md",
-                      "share/doc/citroen-c4-robot/docs/file-formats.md",
-                      "share/doc/citroen-c4-robot/docs/physics.md",
-                      "share/doc/citroen-c4-robot/docs/animation.md",
-                      "share/doc/citroen-c4-robot/docs/compatibility.md",
-                      "share/doc/citroen-c4-robot/docs/PROGRESS.md",
-                      "share/doc/citroen-c4-robot/docs/REVERSE_ENGINEERING.md",
-                      "share/doc/citroen-c4-robot/docs/ENGINE_ARCHITECTURE.md",
-                      "share/doc/citroen-c4-robot/docs/GRAPHICS_ROADMAP.md",
-                      "share/doc/citroen-c4-robot/docs/KNOWN_ISSUES.md",
-                      "share/doc/citroen-c4-robot/docs/FUNCTION_MAP.md"};
-    return projectFiles.contains(path) || authoredShaders().contains(path) || c4_update::authorizedRuntimePath(path);
+                      "share/citroen-c4-robot/tools/original-assets.json"};
+    return projectFiles.contains(path) || authoredShaders().contains(path) || patternFile(path) ||
+           c4_update::authorizedRuntimePath(path);
 }
 bool executablePath(const QString &path) {
     return path == "bin/citroen-c4-robot" || path == "bin/c4-launcher" ||

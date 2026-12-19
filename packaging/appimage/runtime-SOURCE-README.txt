@@ -685,6 +685,27 @@ or original assets. No helper execution, dependency rebuild or ABI replacement
 was performed for closure. Earlier AppImage-runtime zstd1.5.6 reference scope
 above remains separate from this deployed native dependency.
 
+Host upgrade source records for native0.1.5
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A later host upgrade replaced glib2 2.90.1-1.1->2.90.2-1.1, libpulse
+17.0+r98+gb096704c0-1.1->17.0+r134+g77d25a1e6-2.1, libunistring 1.4.2-1.1->1.5-1.1,
+lz4 1:1.10.0-3->1:1.11.1-3, mpg123 1.33.7-1.1->1.34.1-1.1, qt6-base 6.12.0-3.1->
+6.12.1-2.1, systemd-libs 262-1->262.2-1, zstd 1.5.7-4->1.6.0-2, krb5 1.22.2-1.1->
+1.22.4-1.1 and libarchive 3.8.10-1.1->3.8.11-2.1. Each source-required package
+received a new exact record (older records stay in the inventory, unselected):
+signed binary archive verified with gpgv and the installed pacman keyring ->
+.BUILDINFO pkgbuild_sha256sum -> retained exact PKGBUILD -> every .SRCINFO source
+checked against the recipe's strong checksums (git sources as the makepkg
+canonical archive, with info/attributes "* -export-subst -export-ignore").
+Recipes: Arch packaging tags glib2 2.90.2-1, pulseaudio 17.0+r134+g77d25a1e6-2,
+libunistring 1.5-1, mpg123 1.34.1-1, qt6-base 6.12.1-2 (pkgrel N -> N.1 only)
+and systemd 262.2-1 (unchanged); CachyOS-PKGBUILDS commit
+d08500f7430605a2f942999508a621e54f7a52be lz4/PKGBUILD and commit
+38859400ebaa90a5c403d282c6e4d60a40ea9613 zstd/zstd-pgo/PKGBUILD (unchanged).
+qt6-base prepare() cherry-picks upstream 11155d6187f823c091e67d388bf049401069aef0,
+retained as its code.qt.io patch. glib2's gvdb submodule is pinned by the glib
+2.90.2 tree gitlink. krb5 and libarchive notice pins are listed below.
+
 Host upgrade source records for native0.1.4
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The host upgrade replaced curl8.22.0-1.1->8.23.0-1, freetype2 2.14.3-1.2->
@@ -766,32 +787,30 @@ Xext 1.3.7-1.1: only libXext.so.6.4.0.
   Whole COPYING SHA-256:
   fd62910be4b13829d94e76c1447cf840953f0e225c4dc6c79349c84dd0557f22
   Private LicenseRef-libXext-1.3.7 represents the complete notice bundle, not MIT.
-Kerberos 1.22.2-1.1: only libgssapi_krb5.so.2.2, libkrb5.so.3.3,
+Kerberos 1.22.4-1.1: only libgssapi_krb5.so.2.2, libkrb5.so.3.3,
   libk5crypto.so.3.1 and libkrb5support.so.0.1.
-  Private LicenseRef-Kerberos-1.22.2-LibraryNotices requires unchanged authentic
+  Private LicenseRef-Kerberos-1.22.4-LibraryNotices requires unchanged authentic
   NOTICE plus complete src/include/k5-queue.h, src/include/copyright.h and
   src/lib/gssapi/LICENSE. The UCB attribution gap is closed by retaining the
   actual queue header, not overwriting NOTICE. SHA-256 pins, respectively:
-  d37fcb886de2ad1c602f61c99c6893bcbd9a1949f54d9a6bb40d191204eb605e
+  a11085f3471c71bead67a61038d45cb60b306434ccaaaeef2f59ffb4b474077e
   6074ee76bdde96dfcf2a57134676baf7ae37fac7644ff349d3996b748a82d0bb
   435ef19645770fbb3e9cdd2bead820307768ce1981e5d164622f6faca5333f2d
   c4ab82b506f53b97e7bf7ee2b71152da792e0d5578da4089ed17b4dd8798aedf
 
-Libarchive 3.8.10-1.1: only libarchive.so.13.8.10.
-  Private LicenseRef-libarchive-3.8.10-LibraryNotices-CC0 binds the exact recovered
-  recipe and upstream commit 0c48412be2d94afe1859a807ea7896a18d8900bd (signed tag
-  v3.8.10, locally verified against validpgpkeys 659C84C0E23EA1FA97E0B58CC040B508D63D2B36).
-  No downstream patches/backports; the recipe reverts upstream commit
-  fafe82e3502e8e75a6c4146ec977f77244787c6d (xar XML detection). That revert's only
-  legal-comment change removes libarchive/archive_xml_private.h, so the tag-tree
-  corpus below is a notice superset of the compiled tree. Whole recipe SHA-256:
-  f97910d09d390608ef7177d48f39fdb1e0f340b265c00f557d1d9cb076c8019d
+Libarchive 3.8.11-2.1: only libarchive.so.13.8.11.
+  Private LicenseRef-libarchive-3.8.11-LibraryNotices-CC0 binds the exact recovered
+  recipe and upstream commit 03036ffa409a2aa1c5bbad35be2202641a040fda (signed tag
+  v3.8.11, locally verified against validpgpkeys 659C84C0E23EA1FA97E0B58CC040B508D63D2B36).
+  No downstream patches, backports or reverts, so the tag-tree corpus below is the
+  compiled tree's notice scope. Whole recipe SHA-256:
+  b83952782c7dc56495483e79e281954030ca57034c66817a803ea07d44c991ea
   Signed package, authenticated MTREE and installed ELF SHA-256:
-  08960c60b44bb280e84eb35c54350829cd69bd27190b844da6a54ffa227583f0
+  f4483e37053d5322132793f5badde9a08c0877f72b1044a107efe39d3644db13
   All three complete materials below are mandatory, not interchangeable:
     library-notices.txt: 176 manifest-concordant library source/header files,
       199 complete verbatim legal comments, 292117 bytes; SHA-256:
-      34c7c75c7410b42a9e556b77ae6a23729d23031301b0b1354c4aee65d6562ee2
+      5589d17305ff51e5a615447e635db7c348c954da5ec06267b4fba7c436efaef3
     unchanged upstream COPYING: 3089 bytes; SHA-256:
       30e556b3959e3985d66efefec5eaac51d4995053caa1d3cffe6eb916f146f229
     complete CC0-1.0 legalcode: 7048 bytes; SHA-256:
@@ -805,18 +824,18 @@ Libarchive 3.8.10-1.1: only libarchive.so.13.8.10.
 
 The source-derived notice producer reads this immutable source archive
 ephemerally, without executing source or retaining a source tree:
-  https://codeload.github.com/libarchive/libarchive/tar.gz/0c48412be2d94afe1859a807ea7896a18d8900bd
-  6829745 bytes; SHA-256:
-  391daa6bbb2d0d8315a8dea5dc741f071e759cfeca2fe0bb90999b42979743f1
+  https://codeload.github.com/libarchive/libarchive/tar.gz/03036ffa409a2aa1c5bbad35be2202641a040fda
+  6848443 bytes; SHA-256:
+  87d05df74305b7f16b784852e49f434e09ce2b3bb29423461f717fc988742a78
 Exact Makefile.am/library manifest membership, comment offsets/full-byte format
 and final corpus size/hash are enforced. Existing output mismatch is fatal;
 missing output is published atomically. The official immutable Creative Commons
 byte-equivalent CC0 endpoint uses the unchanged shared downloader.
 Authentic acquisition/recipe/corpus receipts in the repository:
-  work/tools/dependency-sources/notices/krb5-1.22.2/acquisition-receipt.json
-  work/tools/dependency-sources/libarchive/3.8.10-1.1/recipe-binding-proof.json
+  work/tools/dependency-sources/notices/krb5-1.22.4/acquisition-receipt.json
+  work/tools/dependency-sources/libarchive/3.8.11-2.1/recipe-binding-proof.json
   work/tools/dependency-sources/notices/libarchive-3.8.9/copyright-provenance.json
-    (collector algorithm receipt; the 3.8.10 corpus reuses it with the new
+    (collector algorithm receipt; the 3.8.11 corpus reuses it with the new
     version/commit preamble, 176-file manifest and pins above)
 
 Strict regular-file default and bounded empty stdlib ZIP sources
