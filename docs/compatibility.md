@@ -13,6 +13,9 @@ This page lists where the native port has actually been run, what it needs, and 
 | Tested GPU (hardware) | AMD Radeon RX 7900 XTX, RADV driver |
 | Tested GPU (software) | Mesa llvmpipe (OpenGL) under Xvfb |
 | NVIDIA, Intel GPUs | **Untested** ([KNOWN_ISSUES.md](KNOWN_ISSUES.md) I-09) |
+| Gamepad | Virtual Xbox 360 pad (uinput) only; **no real controller tested** |
+| Monitor | Hardware 1920×1080 only; exclusive fullscreen tested against Xwayland's emulated modes |
+| Vulkan-only features | TAA, render scale, motion blur, ray tracing (OpenGL has no motion vectors or ray queries) |
 | Sessions | Wayland (desktop and private KWin), X11 (Xvfb and forced X11) |
 | Clean-machine release | **Not reached yet** ([KNOWN_ISSUES.md](KNOWN_ISSUES.md) I-14) |
 
@@ -28,7 +31,8 @@ This page lists where the native port has actually been run, what it needs, and 
 ### Developer workstation (hardware)
 
 - Tool versions recorded: CMake 4.4.4, GCC 16.2.1, SDL 3.4.18, Qt 6.12.0, Vulkan loader 1.4.363, RADV device API 1.4.354 ([README.md](../README.md), "Prerequisites"; [GRAPHICS_ROADMAP.md](GRAPHICS_ROADMAP.md#evidence-baseline)).
-- GPU: AMD RX 7900 XTX, RADV/Mesa 26.2.4 ([KNOWN_ISSUES.md](KNOWN_ISSUES.md) I-07).
+- GPU: AMD RX 7900 XTX, RADV/Mesa 26.2.4 ([KNOWN_ISSUES.md](KNOWN_ISSUES.md) I-07). CPU: AMD Ryzen 9 9950X3D (`work/verification/perf-001/step2-profile-and-fix.md`).
+- Performance at 3840×2160 on this machine (0.1.5): Original 691 FPS on OpenGL, 938 on Vulkan; Enhanced 271 on OpenGL, 233 on Vulkan; Ultra 13 ([README.md](../README.md#performance-015)).
 - Session: real Wayland desktop. OpenGL and Vulkan game runs completed 320 source ticks at 30 and 165 FPS caps, with 0 Vulkan validation errors ([KNOWN_ISSUES.md](KNOWN_ISSUES.md) I-01, I-07).
 - Display: hardware 1920×1080 was tested. 2560×1377 was compositor-limited. Ultrawide 3440×1440 was tested only in software Xvfb ([KNOWN_ISSUES.md](KNOWN_ISSUES.md) I-10).
 
@@ -40,7 +44,8 @@ The docs record tool versions, not a distribution name. Packaging records refer 
 - **Private Xvfb + llvmpipe (X11, software OpenGL):** real-pointer UI flow on the 0.1.4 release binary ([PROGRESS.md](PROGRESS.md), "Real-pointer UI flow on the release binary"). The `native-x11-window` CTest also runs under `xvfb-run` when available ([CMakeLists.txt](../CMakeLists.txt)).
 - **Private Xvfb, 0.1.5 checks:** the in-game Settings menu with real mouse and keyboard (`work/verification/settings-agent/`), Turkish text screens (`work/verification/turkish-text/`) and the Enhanced UI pack at 3840×2160 on OpenGL. Vulkan does not run on Xvfb here (no DRI3).
 - **Private KWin, hardware Vulkan (0.1.5):** frame interpolation was measured there at 320×240 with a 240 fps cap (RenderInterpolation report). Starting fullscreen also worked there: borderless gave 2560×1440, exclusive gave 1920×1080 (InGameSettings report).
-- **No display at all (0.1.5):** `--headless` and `--self-test` need no window, GPU or audio device. `c4_self_test` passed in the 38/38 CTest run ([log](../work/verification/integration-ctest-001.log)).
+- **Private KWin with Xwayland, window modes and virtual gamepad (0.1.5):** windowed, borderless and exclusive Apply → Keep, timeout and revert: 18/18 checks. Virtual Xbox 360 pad driving, menus, Settings and rumble: 21/21 checks (`work/agent-pad/wm2/`, `work/agent-pad/flow3/`).
+- **No display at all (0.1.5):** `--headless` and `--self-test` need no window, GPU or audio device. `c4_self_test` passed in the 45-test CTest run ([log](../work/verification/integration-ctest-005.log)).
 
 ### Clean container fixture
 
@@ -51,8 +56,17 @@ This is **not** bare-metal, **not** Ubuntu 24.04 and **not** universal portabili
 
 ### CI build
 
-[.github/workflows/native.yml](../.github/workflows/native.yml) builds and tests on `ubuntu-24.04`.
-The workflow file alone is not proof of a successful CI or release run ([KNOWN_ISSUES.md](KNOWN_ISSUES.md) I-14).
+[.github/workflows/native.yml](../.github/workflows/native.yml) builds and tests on `ubuntu-24.04` and runs the packaging checks in an `archlinux:latest` container.
+`scripts/install-deps.sh` (apt, dnf or pacman) and `scripts/build.sh` do the same on a developer machine ([BUILDING.md](../BUILDING.md)).
+
+| Clean local container (0.1.5) | Result |
+|---|---|
+| Ubuntu 24.04, exact CI `build` job | exit 0; 19 tests passed, 1 skipped (no game files) |
+| Arch, exact CI `packaging` job | exit 0; all six packaging checks pass |
+| Arch, `install-deps.sh` + `build.sh` (system FFmpeg and SDL) | exit 0; 19 passed, 1 skipped |
+| Fedora 45, `install-deps.sh` + `build.sh` | exit 0; 19 passed, 1 skipped |
+
+Source: CiWorkflow report. A real GitHub Actions run of this workflow was not observed when this was written ([KNOWN_ISSUES.md](KNOWN_ISSUES.md) I-14).
 
 ## Runtime requirements
 
@@ -69,8 +83,8 @@ Notes:
 - Vulkan is optional at run time: the game and launcher have no hard `DT_NEEDED` dependency on `libvulkan` ([README.md](../README.md)). Vulkan shaders target Vulkan 1.3.
 - The AppImage runs without FUSE using `--appimage-extract-and-run` or `--appimage-extract` ([README.md](../README.md), "Native packaging and release checks").
 - A gamepad that fails to open while hot-plugging no longer ends the game (fixed in 0.1.4, [PROGRESS.md](PROGRESS.md), "Gamepad hot-plug fix").
-- Gamepad driving, menu navigation and rumble (0.1.5) were built but **never tried with a real controller**. Layout: RT accelerate, LT brake, stick or d-pad steer, A jump, B hand brake, X camera, Y car/robot, Start pause, Back help.
-- Choosing fullscreen from inside the Settings menu was not tested on a desktop with a window manager. On Xvfb (no window manager) Apply refuses it and keeps the old window.
+- Gamepad driving, menu navigation and rumble (0.1.5) passed with a virtual Xbox 360 pad but were **never tried with a real controller**. Layout: RT accelerate, LT brake, stick or d-pad steer, A jump, B hand brake, X camera, Y car/robot, Start pause/resume, Back help ([README.md](../README.md#gamepad-015)).
+- Choosing fullscreen from inside the Settings menu works in a private KWin session. On Xvfb (no window manager) Apply refuses it and keeps the old window.
 
 ## Turkish text and encoding
 
@@ -104,10 +118,11 @@ A login name with Turkish letters therefore appears as `uid-<number>`. Names are
 Ranked by impact. Each links to its register entry.
 
 1. **Gameplay parity with the original is not validated** — I-01.
-2. **Display timing and performance are unmeasured**: attained FPS, high refresh, VRR, input latency — I-10.
+2. **Display timing is only partly measured**: 4K FPS is measured on one AMD machine; high refresh, real VRR and input latency are not — I-10.
 3. **No clean-machine release yet**; ARM64 untested; workflow not proven by a run — I-14.
 4. **NVIDIA, Intel and multi-GPU behaviour untested** — I-09.
 5. **Audible audio output is not proven**; tests use SDL's dummy driver ([README.md](../README.md), "Expanded scene/animation/audio interfaces"; [PROGRESS.md](PROGRESS.md)).
-6. **Gamepad support is untested with a real controller** (0.1.5) — [KNOWN_ISSUES.md](KNOWN_ISSUES.md), "0.1.5 (unreleased)".
+6. **Gamepad support is untested with a real controller** (0.1.5; a virtual pad passed) — [KNOWN_ISSUES.md](KNOWN_ISSUES.md), "0.1.5".
+7. **OpenGL lacks TAA, render scale and motion blur**, because it has no motion vectors (0.1.5).
 
 Full list: [KNOWN_ISSUES.md](KNOWN_ISSUES.md).

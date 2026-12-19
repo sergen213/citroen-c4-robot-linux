@@ -37,6 +37,7 @@ The result also carries the engine's `FRAME` value: `(frame + 1) × 1024 + fract
 
 The float steps copy the original x87 sequence, with a float store after each stage (`Animation.cpp:337–342`).
 Vertex blending (`pose_vertex`, `Animation.cpp:252–263`) follows `vec_for_vertex` at `0x100501d0`.
+Since 0.1.5 each source vertex is posed once per sample and then copied to its split vertices. The arithmetic is unchanged; captures and game state stayed byte-identical (`work/verification/perf-002/PerfVK/report.md`).
 
 **UNKNOWN:** the FPU precision mode the original game ran with. Its Direct3D device flags omit `FPU_PRESERVE` and the incoming control word is unresolved (`Animation.cpp:255–257`).
 
@@ -111,6 +112,35 @@ Rail and hang phases use the 23 original MDL4 path resources ([PROGRESS.md](PROG
 The car then finishes with a settling animation from frame 27.273 ([src/game/VehicleController.hpp](../src/game/VehicleController.hpp), `start_settling`).
 
 Some phases deliberately keep original quirks, for example advancing a path twice per loop (`RobotController.cpp:284`).
+
+## Race camera (0.1.5)
+
+Code: [src/game/RaceCamera.cpp](../src/game/RaceCamera.cpp). Script source: `camera_ingame_fx` (`arac_fizik.wdl:2155-3008`).
+
+**The native camera equals the original camera script on every race tick (CONFIRMED).** `c4_audio_event_source_boundary` ([tests/test_audio_events.cpp](../tests/test_audio_events.cpp)) contains an independent copy of the chase-camera script. It is stepped from each tick's recorded inputs and compared with the native camera.
+
+- All 21229 race ticks of the two-lap route match exactly: position, angles and field of view. The camera stays frozen on paused ticks.
+- Before the race-start order fix, 481 ticks were off by up to 1.97 units. The copy now reads the previous tick's GO flag and `start_turbo`, as the original order does ([physics.md](physics.md#race-start-order-015)).
+- The original camera has no collision trace, and neither does the native one.
+
+**Formulas (from the script):**
+
+- Field-of-view target: `60 + robot_arc + max(speed − 100, 0) / 15.625 × (0.5 + 0.5 × cam_path_ivme)`, smoothed by 0.1.
+- Distance: `232.96 + robot_dist + turbo × 8 + squash term`. The squash term runs from −11.4 to +47.6 and depends on how speed changed recently, so it depends on throttle history.
+- The robot camera adds up to +220 distance, tilts up to 50.68°, raises the look point to 123.47 and adds 10° of field of view.
+
+**Measured over 4 race starts (AudioCameraSync report):**
+
+| Situation | Field of view | Original target | Horizontal distance | Height |
+|---|---|---|---|---|
+| Car, speed 0–49 | 60.27 | 60.00 | 227.3 | 48.8 |
+| Car, speed 100–149 | 61.43 | 61.43 | 272.5 | 58.5 |
+| Robot, settled | 71.32 | 71.35 | 300.5 | 181.4 |
+
+The car rows are averages, so field of view and distance lag their targets while they smooth in.
+
+**Against original frames.** Native and original frames taken at the same moment match in scale within 0.06 %, so projection, aspect and camera distance match (`work/camframe/report.json`). Native frames sit about 0.4 px up-left; this fits Direct3D 9's half-pixel rule [INFERENCE] and was left alone.
+At speed on the route the native camera was about 280 units behind the car, against about 233 inferred for the original from the car's size on screen. [INFERENCE] The native script held Up, while the original's reference driver pulsed the throttle, which changes the squash term. A fair comparison needs the same inputs on both sides (SkyBrightness report, `work/agent-sky/`).
 
 ## Transformation test matrix (0.1.5)
 
@@ -196,4 +226,6 @@ To list a model's clips and frames as JSON, without a window:
 - `c4_robot_phase_source_boundary` — robot phases on real assets ([src/game/CMakeLists.txt:69](../src/game/CMakeLists.txt), [RobotPhaseTest.cpp](../src/game/RobotPhaseTest.cpp)).
 - `c4_transform_matrix_source_boundary` — car ↔ robot conversion in many driving states ([src/game/CMakeLists.txt:72](../src/game/CMakeLists.txt), [tests/test_transform_matrix.cpp](../tests/test_transform_matrix.cpp)).
 - `c4_self_test` — includes the `transformation`, `robot_movement` and `return_to_vehicle` steps (`--self-test`).
+- `c4_audio_event_source_boundary` — includes the race camera compared with the original camera script ([tests/test_audio_events.cpp](../tests/test_audio_events.cpp)).
+- `c4_validate_animation` — every clip of every world model gives finite poses inside the clip; car → robot → car clip order in the running game (`--validate-animation`).
 - `native_animation_behavior` ([tests/test_animation.cpp](../tests/test_animation.cpp), registered in [src/assets/CMakeLists.txt](../src/assets/CMakeLists.txt)) — sampling rules.

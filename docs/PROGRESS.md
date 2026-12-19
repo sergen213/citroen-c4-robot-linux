@@ -6,26 +6,72 @@ This is **original-game analysis plus native gameplay/inspection/installation im
 
 Evidence labels are CONFIRMED / HIGH CONFIDENCE / HYPOTHESIS / UNKNOWN. Status uses **implemented; verification pending**, **partially verified**, **not implemented**, or **blocked on evidence/configuration**. Scope remains the complete `Goal`, including the first-class launcher; unknown behavior is investigated rather than replaced with plausible mechanics.
 
-### 0.1.5 (unreleased) — test harness, asset tools, in-game settings
+### 0.1.5 — test tools, settings, Enhanced options, performance, fidelity fixes
 
-Status: landed in git commit `5f810c5`. Not released. Some work is still running; it is listed at the end of this section and in [KNOWN_ISSUES.md](KNOWN_ISSUES.md), "0.1.5 (unreleased)".
-Each claim below names its evidence. Numbers come from the agent reports kept with the session transcripts (GameplayHarness, AssetTools, MenuLevelBos, LauncherParity, TurkishText, UiEnhanceGpt, InGameSettings, RenderInterpolation, WorldCollisionAudit, TransformMatrix) or from files under `work/`.
+Status: release 0.1.5, dated 2026-12-19. Git commits `5f810c5` to `f61ea6a`, plus the final Enhanced work committed with the release.
+Each claim below names its evidence. Numbers come from files under `work/` or from the agent reports kept with the session transcripts (named in brackets).
 
-**Full suite.** CTest 38/38 passed in 181.66 s in `work/build-release-verify` ([log](../work/verification/integration-ctest-001.log)). The slowest test is `c4_self_test` at 177.02 s.
+**Full suite.** At `f61ea6a`: 45 tests, 0 failed, 2 skipped in 64.61 s ([log](../work/verification/integration-ctest-005.log)). The two skipped tests (`native-gamepad-uinput`, `native-window-modes-kwin`) need `C4_UINPUT_TESTS=1`. Earlier checkpoints: 38/38 at `5f810c5` ([log](../work/verification/integration-ctest-001.log)), 44/44 at `b2247cc`, `221b95c` and `2b3644b` (`integration-ctest-002.log` to `-004.log`). Main's final run on the release tree is the authority for the shipped build.
 
-**Headless runner (CONFIRMED within the tested run).**
-- `--headless` runs the game with no window, GPU or audio device. It must be told when to stop (`--source-frames`, `--replay` or `--self-test`).
-- 320 ticks of `tests/source_backend_compare.input` give the same `source_raw`, `source_vector_raw`, `source_array_raw` and `source_state` as a windowed OpenGL run on private Xvfb. Only the audio fields differ: the offline mixer makes exactly 1500 samples per tick.
-- 320 ticks take about 2 s headless and 14.7 s windowed.
-- `src/core/source_clock.hpp` now drives the 32 Hz tick in both modes.
+**The Original preset did not change.** Every Enhanced and performance change was checked with a "before" and "after" build from one source snapshot: 4K captures on OpenGL and Vulkan were byte-identical, and the four source dictionaries (`source_raw`, `source_vector_raw`, `source_array_raw`, `source_state`) were equal. Ultra cannot be checked this way, because ray-tracing noise depends on the number of presented frames.
 
-**Record and replay (CONFIRMED within the tested runs).**
-- `--record FILE` writes input per tick and the final state to `FILE.state.json`. `--replay FILE` compares against it.
-- Exit codes: 0 match, 1 mismatch (the first differing key is printed, for example `source_raw.race_lap: recorded 1025, replayed 1024`), 2 no state file.
-- A 2200-tick windowed recording driven by real input on Xvfb replayed as a match, both headless and windowed. The 20662-tick two-lap route also replayed as a match.
-- Menu clicks, Enter, Tab and menu arrows cannot be stored. Only the game command they trigger (for example `Play`) is recorded; stderr lists what was dropped.
+#### Fidelity fixes
 
-**Self-test (CONFIRMED: 22 of 22 passed).** `--self-test FILE.json` uses private temporary XDG folders, offline audio and your real game files. Report: `work/build-agent-handling/self-test.json` (two-lap route re-derived after the race-start order fix, see `work/verification/handling-001/startboost/route-rederive.md`). Selected measured values:
+| Fix | What was wrong | Evidence | Confidence |
+|---|---|---|---|
+| Race start order | The car got the start boost one tick early. The original's scheduler runs `arac_fizik_fx` before the race-start function every frame, so GO and `start_turbo` are seen one tick later. First Up tick: original +1.44 to +1.46, native before +16.45, after +1.53. | `work/verification/handling-001/startboost/` | CONFIRMED (memory reads of the original) |
+| Two-lap route | Re-derived after the start fix with the same follower, same goals: Results at tick 20615, 10:29.344 (was 20661, 10:30.812). | `work/verification/handling-001/startboost/route-rederive.md` | — |
+| Brightness ramp | The ramp output now uses the top byte of each 16-bit gamma word. Bright levels were one step too dark on GL and Vulkan. | `work/agent-sky/` (SkyBrightness) | CONFIRMED |
+| MDL normals | Normals pointed inward. They are now negated at load. MDL4: the engine's terrain code negates the same normal table (`0x1005e97f`–`0x1005e9bc`). MDL7: no engine code found; supported by measurements only. | `work/agent-sky/` (SkyBrightness) | MDL4 CONFIRMED, MDL7 HYPOTHESIS |
+| Entity back faces | Native drew entity models without culling. The original culls them (`0x10046fb0`, `0x10046280`). The green sides of the bridge toll signs are gone. | `work/agent-sky/` (SkyBrightness) | CONFIRMED |
+| Transparent sprites | A draw-time OVERLAY bit put every alpha sprite in the opaque list, so the sky covered the leaves. They now go to the far-to-near transparent list after the sky, as in `0x100552f0`. | `work/agent-sky/` (SkyBrightness) | CONFIRMED |
+| Original High selectors | SHQ 1/2 and full High stopped on a missing-skin guard. An unassigned material skin now samples black (0,0,0,1), as an empty Direct3D 9 slot does (`0x100480b0`, `0x1004eb30`). Two-lap races pass on GL; Vulkan 640-tick runs have 0 validation errors. | `work/agent-high-runs/` | CONFIRMED for the three cases found; unknown skins still stop |
+| UI screens | Pause dimming 0.300 vs original 0.302 (was almost black). Credits blank lines. Original text centring. Mirrored panels 1 px off. "HATA 45" offline score text. | `work/verification/ui-diff-001/final/report.json` | CONFIRMED against original pixels |
+| Sound loops | Scrape and robot-slide loops kept playing in pause and after a menu return. They now stop in the original order (`ingame_panels.wdl:591-592`). | `tests/test_audio_events.cpp` (AudioCameraSync) | CONFIRMED |
+| Street sound leak | Every Pause → Menu → Play added one looping street sound (voices 6 → 26 over 20 round trips). The original has the same bug (`ana_menu.wdl:3032`). The port stops it on menu return. Intentional difference. | `--soak` runs (SanitizerSweep) | CONFIRMED |
+| Turkish text | Windows-1254 punctuation drew `?`; Ð ð Ý ý Þ þ drew as Turkish letters. | `work/verification/turkish-text/` | CONFIRMED |
+| GL Enhanced distant hills | Stripes came from SSAO normals rebuilt from the 24-bit depth buffer. GL now writes real normals. | `work/verification/perf-002/PerfGL/hill/report.md` | CONFIRMED |
+
+#### Measured against the original game
+
+**Handling (CONFIRMED within measurement noise for every scored metric).** The original ran in a private Wine sandbox with a memory reader; native ran the same key plans. 3 original runs per test. Scores: straight 35/35, robot 13/13, boost and wall 19/19, steering replay 46/50 (the 4 misses are inside one native frame of input timing). Turbo pickups, nitro, the valley jump and full-throttle times also match. Evidence: `work/verification/handling-001/compare/` and `compare-route/`. Details: [physics.md](physics.md#handling-compared-with-the-original-015).
+
+**Camera (CONFIRMED).** An independent copy of the original chase-camera script, stepped from the recorded inputs, matches the native camera exactly on all 21229 race ticks of the two-lap route (`tests/test_audio_events.cpp`). The projection matches original frames within 0.06 % scale (`work/camframe/report.json`). Details: [animation.md](animation.md#race-camera-015).
+
+**Rendering along the route.** Start grid, bridge, tube, tunnel entrance, valley and city match the original within about 3 brightness levels outside the car, after the fixes above. Not reached: the expressway tunnel and water. At speed the native camera sits about 280 units behind the car against about 233 inferred for the original; this comes from the throttle-dependent camera "squash" term and the different driving inputs, not from the camera code (SkyBrightness report, `work/agent-sky/`).
+
+**World collision (CONFIRMED: no native defects).** `c4-world-audit` probed 15,940 route samples and all 810 records of the decoded original ghost: 0 floor holes, 0 sudden height steps, 0 render-only floors. Every invisible wall is the original `sinir_line.MDL` boundary. Evidence: `work/verification/world-audit-001/`. Details: [physics.md](physics.md#world-collision-audit-015).
+
+**Transformation (CONFIRMED: no native defects).** `c4_transform_matrix_source_boundary` drives D/S in 12 conditions. Conversion took 24 ticks in every one; every odd result traced back to original script logic. Details: [animation.md](animation.md#transformation-test-matrix-015).
+
+#### Performance at 3840×2160 (RX 7900 XTX, Ryzen 9 9950X3D)
+
+| Preset | Renderer | Before → after, average FPS | 1 % low after | Evidence |
+|---|---|---|---|---|
+| Original | OpenGL | 196 → 691 | 172 | `work/verification/perf-002/PerfGL/report.md` |
+| Original | Vulkan | 226 → 938 | 331 | `work/verification/perf-002/PerfVK/report.md` |
+| Enhanced | OpenGL | 186 → 271 | 119 | `work/verification/perf-002/PerfGL/report.md` |
+| Enhanced (MSAA + FXAA) | Vulkan | 122 → 233 | 195 | `work/verification/perf-002/PerfVK/r2/report.md` |
+| Ultra, RT 100 % / 75 % / 50 % | Vulkan | 13 / 19 / 28 | 11–12 / 17 / 25 | `work/verification/perf-002/PerfVK/r3/report.md` |
+
+- Game tick: about 2.4 → 1.1 ms (headless two-lap route, identical game state, `work/verification/perf-002/PerfGL/tick/report.md`).
+- Main causes found: per-draw GL state calls, Vulkan shaders spilling to scratch memory, readback of GPU-mapped memory, per-vertex skinning searches. Round 1 write-up: `work/verification/perf-001/step2-profile-and-fix.md`.
+- With TAA (now the Vulkan Enhanced default) the GPU time per frame fell from 4.0 to about 3.2 ms (`work/agent-postdisplay/perf/`). FPS for that setup was not recorded.
+- The host was shared with other work during these runs (load 4–15).
+
+#### Validation and sanitizers
+
+- **Long Vulkan validation.** A two-lap Vulkan race at Original quality with validation on: 20662 ticks, Results at lap 2, 0 errors, 305 warnings of one harmless kind (`work/verification/vkval-001/race-original`). Those warnings were removed later; short validation runs of Original, Enhanced and Ultra now show 0 errors and 0 warnings (`work/verification/perf-002/PerfVK/validation-final-*`). The long run at Enhanced quality was not done.
+- **Sanitizers.** ASan + UBSan over 40 CTests, headless runs, the self-test, the soak and the four validation flags: no reports in our code. Two Mesa driver leaks are suppressed in `tests/sanitizers/lsan.supp` (SanitizerSweep report, `work/build-agent-asan`).
+- **Soak.** 50 restarts and 20 Menu → Play round trips: memory, files, threads and object counts flat after the street sound fix.
+
+#### Test tools
+
+**Headless runner (CONFIRMED within the tested run).** `--headless` runs with no window, GPU or audio device. 320 ticks give the same four dictionaries as a windowed OpenGL run on private Xvfb; only the audio fields differ. 320 ticks take about 2 s headless and 14.7 s windowed.
+
+**Record and replay (CONFIRMED within the tested runs).** Exit codes: 0 match, 1 mismatch (first differing key printed), 2 no state file. A 2200-tick windowed recording with real input replayed as a match, headless and windowed. Windowed replays with a real audio device also match, because `playing()` now follows game ticks (AudioCameraSync report). Scripted menu commands press the real buttons, so a recorded restart replays too (GamepadDisplayE2E report).
+
+**Self-test (CONFIRMED: 22 of 22 passed).** Private temporary XDG folders, offline audio, real game files. Report: `work/build-agent-handling/self-test.json`.
 
 | Step | Measured |
 |---|---|
@@ -38,49 +84,42 @@ Each claim below names its evidence. Numbers come from the agent reports kept wi
 | save_persistence | private `bhlt.rc4`, 160646 bytes, 2519 records, reloads equal |
 | framerate_independence | same final state at 30/60/90/120/144/165/240/1000 Hz and with random 1–50 ms gaps |
 
-**Asset tools (CONFIRMED on the imported game).**
-- Seven tools print JSON: `--list-assets`, `--validate-assets`, `--inspect-asset`, `--dump-scene`, `--dump-materials`, `--dump-skeleton`, `--dump-animations`.
-- The install has 1988 assets: 14 archives with 1915 members, plus 73 loose files. The 14th archive is `dsw/com_info.wrs` (2 members).
-- `--validate-assets` on the commit build: exit 0, 1947 loaded, 41 unsupported, 0 malformed, 0 missing, 73 of 73 manifest hashes match, 2.79 s ([work/verification/asset-validate-015](../work/verification/asset-validate-015/validate-assets.json)).
-- Unsupported means "no decoder", not damage: Windows executables, palette files, 12 help-file PNGs, `palette.pcx`, the two WDF engine files and `twhlt.rc4`.
-- Before the `bos.wmb` change below, the same tool reported 1946 loaded and 42 unsupported (AssetTools and LauncherParity reports).
+**Validation flags.** `--validate-physics` 4/4, `--validate-animation` 3/3 (382 models, 623 clips, 125,846 samples), `--validate-renderer` passes on Vulkan, radeonsi and llvmpipe (SanitizerSweep report).
 
-**Menu level `bos.wmb` (CONFIRMED).** The original loads it once at startup (`C4.wdl:307`) and never shows it. It is one 64-unit cube, with no entities. `inspect_block_level` now validates it read-only; `parse_world` still refuses it on purpose. Race state and menu pixels are unchanged (proof in `work/build-agent-bos/_proof/`). Details: [file-formats.md](file-formats.md#menu-level-boswmb-block-level).
+**Asset tools (CONFIRMED on the imported game).** 1988 assets: 14 archives with 1915 members, plus 73 loose files. `--validate-assets`: 1947 loaded, 41 without a decoder, 0 malformed, 0 missing, 73 of 73 hashes match, 2.79 s ([evidence](../work/verification/asset-validate-015/validate-assets.json)).
 
-**In-game Settings (implemented; partly verified).**
-- 7 tabs: Display, Graphics, Effects, Audio, Controls, Interface, Status. Turkish and English.
-- Display, Graphics and Effects use Apply. Audio, Controls and Interface change at once.
-- A display change asks to keep it. No answer in 15 s, Esc or Revert all go back.
-- Verified with real mouse and keyboard on private Xvfb: resolution keep and auto-revert, volume 80/70/90, jump rebound to J, camera to K, all values back after restart, K changes the camera and C no longer does. Screenshots: `work/verification/settings-agent/` (01–36).
-- Not verified: a real gamepad, and choosing fullscreen from the menu on a desktop with a window manager.
+**Menu level `bos.wmb` (CONFIRMED).** Loaded once at startup (`C4.wdl:307`), never shown. `inspect_block_level` validates it read-only; race state and menu pixels are unchanged (`work/build-agent-bos/_proof/`). Details: [file-formats.md](file-formats.md#menu-level-boswmb-block-level).
 
-**Frame interpolation (CONFIRMED within the measured run).**
-- `--frame-interpolation auto|off|on`. `auto` is off for the Original preset and on for Enhanced, Ultra and Custom.
-- It blends only presented frames. It snaps instead of blending at camera cuts, resets and object changes.
-- Hardware Vulkan, private KWin: with it on, the camera moved a mean 1.40 units per frame inside a tick. With it off, it moved 0.000 inside a tick and everything landed on the tick boundary.
-- Same capture hash and same game state as the baseline binary with it off, on and on default (software GL, 420 ticks; logs in `work/build-agent-interp/integ/`).
-- Cost: 0.15 ms per presented frame plus 0.25 ms per tick for 2519 moving objects (throwaway benchmark).
+#### Features
 
-**Turkish text (CONFIRMED).** All 12 Turkish letters were already correct. The fix covers Windows-1254 punctuation (0x80–0x9F) and six non-Turkish Latin letters. 66 original string literals render byte-for-byte. Crops: `work/verification/turkish-text/`.
+**In-game Settings (implemented; verified with real mouse and keyboard on private Xvfb).** 7 tabs in Turkish and English, scrolling with group titles. Keep-prompt and auto-revert, volumes, key rebinding and restart persistence were checked (`work/verification/settings-agent/`, files 01–36).
 
-**Enhanced UI pack (implemented; OpenGL only verified).** 171 of 182 UI images have a 4× GPT Image 2 restoration, built locally from the user's own files under ignored `work/ui-enhance/`. Nothing is committed or shipped. The loader uses an image only when the SHA-256 of the original bytes matches the manifest. Vulkan was not run.
+**Gamepad and window modes (verified with a virtual pad and a private KWin).** Pad flow 21/21 checks, including rumble on a crash; window modes 18/18 checks: borderless, exclusive and windowed Apply → Keep, timeout and B revert (`work/agent-pad/flow3/`, `work/agent-pad/wm2/`). Fixed on the way: Start did not resume, A on "DEVAM ET" also jumped, quick presses were lost after Apply, the dead-zone cap was 50 % instead of 90 %.
 
-**Launcher.** Validate assets (`launcher-validate-original` passed: 1988 assets, 73 of 73 files), per-launch `game-*.log` files and a Logs tab, extra launch arguments, existing-installation detection, a setup guide and resolution presets. The launcher integration scenario was not re-run after the `runtime.conf` version 2 change.
+**Frame interpolation (CONFIRMED within the measured run).** On hardware Vulkan the camera moved a mean 1.40 units per frame inside a tick with it on, and 0.000 with it off. Same capture hash and game state as the baseline binary with it off (`work/build-agent-interp/integ/`).
 
-**World collision audit (CONFIRMED: no native defects).** `c4-world-audit` probed 15,940 route samples and all 810 records of the decoded original ghost. 0 floor holes, 0 sudden height steps, 0 render-only floors. Every invisible wall hit is the original `sinir_line.MDL` boundary. Evidence: `work/verification/world-audit-001/`. Details: [physics.md](physics.md#world-collision-audit-015).
+**Enhanced graphics options (implemented; each verified on OpenGL and Vulkan unless noted).** Sharpening, depth of field, wide-screen HUD, even frame pacing, TAA/render scale/motion blur (Vulkan), soft particles/glow/smoothing, vehicle and soft shadows, enhanced water/atmosphere/HDR sky, Fresnel reflections, specular anti-aliasing, environment reflections, RT resolution scale and ray budget. Defaults and costs: [README.md](../README.md#enhanced-graphics-options-015). Each was checked for Original identity and Vulkan validation (0 errors) by its own before/after pair. Environment reflections: frame cost too small to measure, about 9.5 MB of video memory and 0.63–0.73 s of load time for the 9 sky maps; Original identical on OpenGL and Vulkan (`work/agent-enh/`, EnhancedVisuals report).
 
-**Transformation matrix test (CONFIRMED: no native defects).** New test `c4_transform_matrix_source_boundary` drives D/S in 12 conditions. Conversion took 24 ticks in every one. Every odd result traced back to original script logic. Details: [animation.md](animation.md#transformation-test-matrix-015).
+**Texture tiers and packs.** Enhanced and Ultra use the original ATQ 2 / MTQ 2 tiers: about 4 % slower at 4K, Vulkan uploads 69.5 → 318.7 MB. The opt-in AI world texture pack covers 14 of 34 targets so far; the UI pack 171 of 182 images. Neither is shipped (`work/world-pack/evidence/`, `work/ui-enhance/pack/manifest.json`).
 
-**Open items found by this work.**
-- Steering in the self-test: Right measured only −3.359° against +12.686° for Left, because the car was still turning left when Right was pressed. The step passes on the sign change.
-- A long windowed recording could drift from its headless replay, because game logic asks whether sounds are still playing. Not seen in 2200 ticks.
+**Ghosts and records (CONFIRMED by tests).** Local leaderboard, 20 newest ghosts plus the best, launcher import/export/activate with `bhlt.rc4.bak`, and the optional historical server #1 ghost converted without loss (`c4_local_leaderboard_boundary`, `launcher-validate-original`; screenshots `work/verification/ghost-launcher/`).
+
+**Launcher.** Validate assets, per-launch logs and a Logs tab, extra launch arguments, installation detection, setup guide, resolution presets, a Game tab that writes `runtime.conf` through the game's own code, and the Ghosts and records tab.
+
+**Settings file.** `runtime.conf` version 2, newer-version files load, and rollback to 0.1.4 keeps both settings sets (`runtime-settings`, `updater-safety`, `launcher-smoke`; ConfigCompat report).
+
+**CI.** Workflow on Node 24 actions, Arch packaging job, `scripts/install-deps.sh` and `scripts/build.sh`. Both jobs pass in clean local containers (Ubuntu 24.04, Arch, Fedora 45). A real GitHub Actions run of the new workflow was not observed before this ledger was written (CiWorkflow report).
+
+#### Open items
+
+- Self-test steering: Right measured only −3.359° against +12.686° for Left; the car was still turning left when Right was pressed.
 - Mouse clicks shorter than one 31 ms tick are not registered (existing behaviour).
 - Keyboard Tab+Enter on the main menu did not start a game on Xvfb; not investigated.
-- The launcher has no controls yet for gamepad and game language.
+- A replay starts from your current ghost; a session that set a new best time replays as a mismatch.
+- A steady 0.4 px offset against original frames fits Direct3D 9's half-pixel rule [INFERENCE]; not changed, because the camera matrix already matches bit for bit.
+- Full list: [KNOWN_ISSUES.md](KNOWN_ISSUES.md), "0.1.5".
 
-**Still in progress (not part of this checkpoint).** Performance profiling, long Vulkan validation, the sanitizer sweep, handling comparison against the original, audio/camera sync and the ghost leaderboard.
-
-### Current native UI and shadow repair —0.1.4
+### Native UI and shadow repair — 0.1.4
 
 **Original inputs audited, not reconstructed from screenshots:** [fidelity ledger](../work/verification/original-ui-shadow-fidelity-001.json) joins [73-file inventory](../work/verification/original-ui-shadow-input-inventory-001.json) to reference paths/sizes/SHA-256:330,464,346 bytes, all equal. [Archive catalog](../work/verification/original-ui-shadow-archive-catalog-001.json) lists all13 archives/1913 members with returncodes0; [payload scan](../work/verification/original-ui-shadow-image-decodes-001.json) decodes all1287 BMP/TGA/DDS payloads, failed0. Unused PCX is outside that decode count. These are integrity/listing/decoder facts, not complete asset rendering, Windows-GPU or original-game parity.
 
@@ -126,7 +165,7 @@ Main viewed the1024 moving HUD text/gear3/RPM arc and explicit0 smooth near-fenc
 
 **POST-RESULT handoff note — outside the signed0.1.4 documentation snapshot (`frozen-docs.json`):** the0.1.4 package now exists and is verified (ledger `post_reboot_v014_final.package_v014`). Output `work/verification/original-ui-shadow-fidelity-v014-001`; AppImage SHA-256 `e75eff8f787fa5aed24e037aa5557145c39de7ea9a5fe835f36f8070d7b2c3ad`. A scratch build was byte-identical for all8 artifacts. The pipeline refresh for the Oct15 host upgrade added libarchive3.8.10 pins from authenticated sources and provenance records for qt6-base/zstd; OpenSSL and other unknown license terms remain fatal. Genuine consumer PASS (`package-proof.json`): 3 test-key signatures verify; frozen docs match the packaged docs; inventories equal; real FUSE-mounted Home Play replaced the stale path, native normal exit0, 150 frames, Menu, effective Ultra STQ3/CGM3; user config unchanged. The packaged native hardware GL/Vulkan STQ3/STQ0 matrix all pass (640/640, Race, Vulkan validation0), framebuffers byte-identical to the release-binary run. Signing is a TEST-ONLY identity; production publisher repository and key remain blocked on user input.
 
-**Later count correction (0.1.5):** the archive catalog above lists 13 archives and 1913 members. `--validate-assets` finds a 14th archive, `dsw/com_info.wrs`, with 2 more members (see "0.1.5 (unreleased)").
+**Later count correction (0.1.5):** the archive catalog above lists 13 archives and 1913 members. `--validate-assets` finds a 14th archive, `dsw/com_info.wrs`, with 2 more members (see "0.1.5").
 
 ### Historical0.1.3 native renderer repair
 

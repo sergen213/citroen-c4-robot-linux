@@ -10,7 +10,7 @@ Short version:
 - The car and robot use the **original arcade script logic**, ported by hand from `arac_fizik.wdl` and `robot_fizik.wdl`.
 - There is **no** rigid-body physics engine. Jolt Physics is **not** used: no source file or CMake file under `src/` refers to it.
 
-Status: the logic is ported, but trajectory parity with the original game is **not validated** ([KNOWN_ISSUES.md](KNOWN_ISSUES.md) I-01).
+Status: the logic is ported. Since 0.1.5, measured handling matches the original game within measurement noise in every scored metric ([Handling compared with the original](#handling-compared-with-the-original-015)). Full trajectory parity over a whole race is still **not validated** ([KNOWN_ISSUES.md](KNOWN_ISSUES.md) I-01).
 
 ## Time units
 
@@ -33,8 +33,10 @@ Example: the car-to-robot `donus` animation uses `d = 0.7` and later `d = 0.925`
 
 0.5 original ticks × 1/16 s = 1/32 s. So the native tick and the original clock agree.
 
-**What is NOT claimed:** the original game did not run at a fixed 32 Hz. Its script sets `fps_max=60` and `fps_min=0` (`C4.wdl:245–313`, [FUNCTION_MAP.md](FUNCTION_MAP.md#recovered-source-function-map)).
+**What is NOT claimed:** the original game did not run at a fixed 32 Hz. At startup its script sets `fps_max=60` and `fps_min=0` (`C4.wdl:245–313`, [FUNCTION_MAP.md](FUNCTION_MAP.md#recovered-source-function-map)). The race script then sets `fps_max=32` (`ana_menu.wdl:2955`). Under Wine the original race ran at a measured 33.4 fps, a step of 0.476–0.479 ticks against native's 0.5 (HandlingReference report, `work/verification/handling-001/`).
 The 32 Hz tick is a **native design choice**. It "is not proof of original cadence" ([ENGINE_ARCHITECTURE.md](ENGINE_ARCHITECTURE.md)).
+
+**Tick cost (0.1.5).** One tick takes about 1.1 ms on the headless two-lap route (was about 2.4 ms). The collision queries now reject bodies by their bounding box before testing triangles. The results are bit-identical: the four game-state dictionaries and a two-lap replay match (`work/verification/perf-002/PerfGL/tick/report.md`). The largest remaining cost is vertex animation (`sample_pose`, about 46 % of a tick).
 
 ## Frame-rate independence
 
@@ -64,6 +66,50 @@ Limits of this design:
 
 - The catch-up loop has no maximum. After a long stall, all missed ticks run before the next frame (`runtime.cpp:1240–1262`).
 - Attained frame rates, frame pacing and input latency are **unmeasured** ([KNOWN_ISSUES.md](KNOWN_ISSUES.md) I-10).
+
+## Race start order (0.1.5)
+
+The original engine runs its script functions in a first-in, first-out queue each frame (`100143b0`, `10016400`). The car's physics function sits ahead of the race-start function. So on the GO frame the car reads `ghost_yaris_start` and `start_turbo` before the race-start function publishes them (`c4_yaris_start.wdl:284-300`, `arac_fizik.wdl:1277`, `:1293`).
+
+Before 0.1.5 the native countdown and boost ran before the car. The car got the start boost one tick early.
+Now `CountdownPickups::race_start()` runs after the car, robot and `update_late`. The car restart also reacts one tick after `ghost_reset_ok` clears, as `arac_fizik_restart` does.
+
+| Speed on the straight test (3 runs) | First Up tick | 0.53 s | 1.03 s | 4.03 s |
+|---|---|---|---|---|
+| Original | 1.44 / 1.46 / 1.46 | 92.7 / 92.2 / 83.6 | 106.9 / 106.5 / 97.5 | 164.0 / 163.8 / 157.8 |
+| Native before | 16.45 / 16.45 / 15.30 | 91.3 / 91.3 / 82.4 | 105.7 / 105.7 / 95.6 | 163.2 / 163.2 / 156.6 |
+| Native after | 1.53 / 1.53 / 1.53 | 91.0 / 91.0 / 82.4 | 105.4 / 105.4 / 95.7 | 163.1 / 163.1 / 156.7 |
+
+Native now trails by 1.2–1.9, about one frame of key timing. Evidence: `work/verification/handling-001/startboost/`.
+The fix changed the race, so `tests/data/race_two_lap.input` was re-derived with the same follower and the same goals. It now reaches Results at tick 20615 in 10:29.344 ([why the input changed](../work/verification/handling-001/startboost/route-rederive.md)).
+
+## Handling compared with the original (0.1.5)
+
+**Method.** The original game ran in a private Wine sandbox with a fresh prefix, private audio and no network. A small read-only program read the script variables, the key array and the car's position once per engine frame. The native game ran the same key plans, and also replayed the exact keys each original run saw. 3 original runs per test. Tools: `tools/handling_reference/`. Evidence: `work/verification/handling-001/compare/` and `compare-route/`.
+
+**Result: match within measurement noise (CONFIRMED for the scored metrics).**
+
+| Metric | Original (mean) | Native |
+|---|---|---|
+| Speed 1 s / 4 s after Up | 45.07 / 123.69 | 45.09 / 123.74 |
+| Brake to stop: time / distance | 1.32 s / 918 | 1.31 s / 927 |
+| Reverse: time to full / top speed | 2.49 s / 1177 per s | 2.48 s / 1177 per s |
+| Coast slowdown | −23.015 per s | −23.031 per s |
+| Steering 0→100 % / turn rate at full lock | 0.621 s / 65.7° per s | +0.001 s / +0.17° per s (replay) |
+| Turn radius at full lock | 531 | −1 (replay) |
+| First wall hit: speed kept / heading change | 0.742 / 17.94° | 0.740 / 17.98° |
+| Robot: speed at 1.4 s / braking | 152.6 / −72.45 per s | 152.0 / −72.48 per s |
+| Turbo pickup gains (6 pickups) | +50 +75 +50 +25 +25 | identical |
+| Nitro acceleration 120–200 / 200–280 | 81.0 / 57.1 per s | 81.5 / 56.9 per s |
+| Nitro fuel use | −40.0 per s | −40.0 per s |
+| Valley jump: takeoff speed / airtime | 321.3 / 0.71–0.72 s | 320.5 / 0.75 s |
+| Full throttle 200→250 / 250→300 / 300→320 | 3.53 / 4.97 / 2.02 s | 3.53 / 4.94 / 2.07 s |
+
+Scores: straight 35/35, robot 13/13, boost and wall 19/19, steering replay 46/50. The 4 steering misses sit just past the one-native-frame input limit.
+
+**Not measured natively:** the 350 top speed without nitro (the native follower left the line before the straight ended; the cap is the same value in both versions' code) and handbrake drift (the original runs ended differently each time).
+
+**Audio and grip.** Without an audio device the original latches its skid flag and loses grip, because `snd_playing()` always returns 0 (`ingame_panels.wdl:650-654`). The comparison used a private PipeWire sink. [INFERENCE] Native skid logic also depends on sound state; since 0.1.5 that state follows game ticks in windowed and headless runs, so it should no longer depend on the audio device. A run with audio fully disabled was not tested.
 
 ## Q10 fixed-point numbers (`Var`)
 
@@ -169,7 +215,8 @@ The robot shares `SourceMotion` for collision and gravity. Its phases are descri
 
 From [FUNCTION_MAP.md](FUNCTION_MAP.md) and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) I-01:
 
-- SDK, libm, scheduler and trajectory parity with the original is unproven.
+- SDK, libm and full-race trajectory parity with the original is unproven. Short-run handling matches (see above).
+- Only the race-start part of the original scheduler order was checked (see [Race start order](#race-start-order-015)).
 - Original RNG seed, call order and full cadence are unknown.
 - Collision response precision differs from the original (double versus engine floats).
 
@@ -179,6 +226,8 @@ From [FUNCTION_MAP.md](FUNCTION_MAP.md) and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) I
 - `c4_vehicle_source_boundary` — car logic on real assets ([src/game/CMakeLists.txt:67](../src/game/CMakeLists.txt)).
 - `frame-interpolation` — blending maths and every snap rule ([src/core/frame_interpolation_test.cpp](../src/core/frame_interpolation_test.cpp)).
 - `c4_self_test` — 22 gameplay checks on real assets, including `framerate_independence` and `collision_response` (`--self-test`).
+- `c4_validate_physics` — gravity, a wall hit, determinism and finite bodies over the two-lap race (`--validate-physics`).
+- `tools/handling_reference/compare.py` — original-vs-native handling tables; not a CTest, because it needs the original game under Wine.
 - `c4-world-audit` — not a CTest; run it by hand (see above).
 
 Asset-backed tests need `C4_ORIGINAL_ASSET_ROOT`. See [BUILDING.md](../BUILDING.md#tests).

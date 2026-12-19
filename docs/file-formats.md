@@ -161,6 +161,10 @@ A GPU probe confirmed that authored shadow maps on the world are sampled through
 **UV domain (CONFIRMED):** the decoder keeps the stored UVs unchanged. At render time, the original loader multiplies every UV by `skin size / padded size`, where the padded size is the next power of two (at least 8). The port does the same in `source_uv_domain` ([src/core/render_scene.cpp:211–230](../src/core/render_scene.cpp), original `acknex.dll 0x10061070`).
 Example: a 265×550 skin pads to 512×1024 ([PROGRESS.md](PROGRESS.md), "Car blob `arac_golge`").
 
+**Normals (HYPOTHESIS, since 0.1.5):** stored MDL7 normals point inward (for example 878 of 905 balloon vertices). The port negates them at load, like MDL4. The engine code that converts MDL7 normals was not found; the evidence is measured brightness against original frames (SkyBrightness report, `work/agent-sky/`).
+
+**Empty skins (CONFIRMED, since 0.1.5):** for pixel-shader effects, a material skin that is not assigned samples as black with alpha 1, as an empty Direct3D 9 slot does. Skinless triangles use model skin 0 for effects (`acknex.dll 0x100480b0`, `0x1004eb30`). Unknown missing skins still stop the game.
+
 **UNKNOWN:** whether skinless groups should be scaled. They stay unscaled; no consumer proof exists yet (code comment at `render_scene.cpp:215`).
 
 **Skins:** formats 0 (8-bit indexed, needs a 768-byte palette), 2–5 (16/24/32-bit) and 6 (embedded DDS) decode. Format 7 (external texture) must be resolved by the caller (`Images.cpp:594–640`).
@@ -178,6 +182,8 @@ Format facts come from Conitec's MDL3/4 documentation (`LegacyModels.cpp:50–56
 - Each frame: a 16-byte packed bound (ignored), a 16-byte name, then 8 bytes per vertex: three 16-bit packed coordinates and a normal-table index (`LegacyModels.cpp:284–297`, `vertex`).
 - The 162-entry normal table was corrected against `acknex.dll` at VA `0x101f2ca8` (`LegacyModels.cpp:53–55`).
 - Frame 0 is the base pose. Same clip rule as MDL7. Same UV1 rule (`LegacyModels.cpp:309–310`).
+
+**Normals (CONFIRMED, since 0.1.5):** the stored table entries point inward. The port negates them at load, as the engine's terrain code does with the same table (`acknex.dll 0x1005e97f`–`0x1005e9bc`).
 
 **HYPOTHESIS/UNKNOWN:** other MDL4 dialects are rejected, not guessed. New regression tests against original output are still pending ([REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md)).
 
@@ -305,31 +311,38 @@ Import, export and activation accept only files the original loader accepts. Fil
 Reader/writer: [src/core/settings.cpp](../src/core/settings.cpp).
 Path: `$XDG_CONFIG_HOME/citroen-c4-robot/runtime.conf`, else `~/.config/citroen-c4-robot/runtime.conf` (`config_path`, [src/core/runtime_conf.cpp](../src/core/runtime_conf.cpp)).
 
-Format: one `key value` pair per line. `game_dir`, `ui_pack`, `renderer` and `material_override` values are quoted strings (`settings.cpp:419–436`).
-The first line is the version. Since 0.1.5 the game writes `version 2` (`settings.cpp:485`).
-Version 2 allows 48 fixed keys plus repeatable `material_override` lines. Unknown or duplicate keys are errors (`settings.cpp:401–472`).
+**Format.** One `key value` pair per line. The first line is the version; since 0.1.5 the game writes `version 2`. Folder and name values (`game_dir`, `renderer`, `ui_pack`, `world_texture_pack`, `material_override`) are quoted strings. `material_override` may repeat; every other key may appear once.
 
-Version rules (since 0.1.5):
+**Keys.**
 
-- A new release that adds keys raises the version. Existing keys never change name, meaning or allowed values.
+| Group | Keys | Since |
+|---|---|---|
+| Display and renderer | `game_dir`, `renderer`, `width`, `height`, `fullscreen`, `vsync`, `frame_limit`, `rt_effects`, `backend_override` | version 1 |
+| Graphics preset and base options | `quality`, `msaa`, `post_aa`, `ssao`, `shadows`, `pbr`, `internal_hdr`, `bloom`, `exposure_ev`, `tone_map` (`reinhard`, `aces`, `neutral`), `texture_filter`, `denoising` | version 1 |
+| Original selectors | `source_atq`, `source_mtq`, `source_stq`, `source_cgm`, `source_shq`, `source_ano`, `source_bloom` | version 1 |
+| Display, audio, language | `fullscreen_mode`, `refresh_rate`, `language`, `music_volume`, `effects_volume`, `frame_interpolation` | version 2 |
+| Controls | `gamepad`, `gamepad_deadzone` (5–90), `vibration`, `bind_accelerate`, `bind_brake`, `bind_left`, `bind_right`, `bind_transform`, `bind_jump`, `bind_handbrake`, `bind_camera` | version 2 |
+| Packs | `ui_pack`, `ui_pack_enabled`, `world_texture_pack`, `world_texture_pack_enabled` (`auto`, `off`, `on`) | version 2 |
+| Enhanced options | `sharpen` (0–100), `dof`, `hud_layout` (`auto`, `centered`, `edges`), `taa`, `render_scale` (50–100), `motion_blur`, `soft_particles`, `particle_glow`, `particle_smoothing`, `vehicle_shadows`, `soft_shadows`, `enhanced_water`, `atmosphere`, `hdr_sky`, `fresnel_reflections`, `specular_aa`, `environment_reflections`, `rt_resolution_scale` (50, 75, 100), `rt_ray_budget` (1–8) | version 2 |
+
+The full list is the `keys` table in `load_settings` ([src/core/settings.cpp](../src/core/settings.cpp)). Each Enhanced key has a command-line flag with the same name and dashes, for example `render_scale` ↔ `--render-scale`; the launcher test fails if one does not. Keys added in version 2 are written only when they differ from the default.
+
+**Version rules (since 0.1.5).**
+
+- A release that adds keys raises the version. Existing keys never change name, meaning or allowed values.
+- A version 1 file loads and is upgraded on the next save. A version 1 file that contains a version 2 key is rejected.
 - A file with a higher version than the reader knows still loads. Its unknown keys are ignored and kept: each one stays exactly as written, from the key to the end of its line, and the next save writes it back with the higher version.
 - Everything else stays an error, also in a higher-version file: bad values or duplicates of known keys, duplicate or valueless unknown keys, and unknown keys in a file of the reader's own or an older version.
 - 0.1.4 and older read only version 1. When a newer release first saves over an older-version file, it keeps that file as `runtime.conf.v<version>.bak` (for example `runtime.conf.v1.bak`).
 - Rolling back to 0.1.4 with `c4-updater` moves a version 2 file to `runtime.conf.v2.bak` and puts `runtime.conf.v1.bak` back. Without that backup, 0.1.4 starts with its defaults. Nothing is deleted.
 - Switching back to 0.1.5 or newer (with `c4-updater`, or when its launcher starts) puts the newest `runtime.conf.v<N>.bak` back over a version 1 file. The version 1 file moves to `runtime.conf.v1.bak`.
+- Limit: if 0.1.4's own updater reinstalls 0.1.5 and the 0.1.5 game saves before any 0.1.5 launcher has started, the version 2 backup is not brought back. It stays on disk.
 
-- Version 1 files (the first 29 keys) still load. They are upgraded on the next save.
-- A version 1 file that contains a version 2 key is rejected.
-- New version 2 keys: `fullscreen_mode`, `refresh_rate`, `language`, `music_volume`, `effects_volume`, `gamepad`, `gamepad_deadzone`, `vibration`, `ui_pack`, `ui_pack_enabled`, eight `bind_*` keys, `frame_interpolation`, `world_texture_pack` (quoted folder), `world_texture_pack_enabled` (`auto`/`off`/`on`), `sharpen` (percent `0`–`100`), `dof` (`on`/`off`), `hud_layout` (`auto`/`centered`/`edges`), `taa`, `motion_blur` (`on`/`off`), `render_scale` (percent `50`–`100`) and `enhanced_water`, `atmosphere`, `hdr_sky` (`on`/`off`, written only when set).
-- New keys are written only when they differ from the default.
+Writes use a temporary file, fsync and rename.
 
-Writes use a temporary file, fsync and rename (`settings.cpp:555–559`).
-
-`ui_pack` holds a folder path. It is used only when `ui_pack_enabled` is set. The `C4_UI_PACK` environment variable overrides both (`selected_ui_pack`, `settings.cpp:370–375`).
+`ui_pack` holds a folder path. It is used only when `ui_pack_enabled` is set. The `C4_UI_PACK` environment variable overrides both (`selected_ui_pack` in `settings.cpp`).
 
 `world_texture_pack` holds a folder with `manifest.json` in the UI pack format plus `"kind": "world"`. Each entry's `name` is the install-independent texture name (archive file name, `::member`, and any `#group=…#skin=…` suffix), `original_sha256` hashes the loaded upload texels, and `restored` is a 32-bit TGA at `scale`× the upload size. `world_texture_pack_enabled auto` uses it for every preset except Original. `C4_WORLD_TEXTURE_PACK` replaces the folder only (`selected_world_texture_pack`).
-
-`tone_map` accepts `reinhard`, `aces` or `neutral`.
 
 Unset `source_atq`/`source_mtq` select tier 2 for Enhanced/Ultra and 0 otherwise. A saved value, including 0, is explicit and always wins.
 

@@ -5,62 +5,116 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 Versions before 0.1.4 were built and tested locally only; they were never published.
 Their entries are reconstructed from [docs/PROGRESS.md](docs/PROGRESS.md), [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md), [README.md](README.md) and the git history. Their dates were not recorded.
-Only `v0.1.4` exists as a git tag.
+Git tags start at `v0.1.4`.
 
-## [Unreleased]
+## [0.1.5] - 2026-12-19
 
-Planned as 0.1.5. Checkpoint: git commit `5f810c5`, full CTest 38/38 passed in 181.66 s ([work/verification/integration-ctest-001.log](work/verification/integration-ctest-001.log)).
-Details: [PROGRESS.md](docs/PROGRESS.md), "0.1.5 (unreleased)".
+Second public release. Git commits `5f810c5` to `f61ea6a`, plus the final Enhanced work committed with the release.
+Full CTest at `f61ea6a`: 45 tests, 0 failed, 2 skipped (the two virtual-gamepad tests skip unless `C4_UINPUT_TESTS=1`) ([log](work/verification/integration-ctest-005.log)).
+The Original preset still draws byte-identical frames. Each Enhanced and performance change was checked with before/after 4K captures on OpenGL and Vulkan.
+Details: [PROGRESS.md](docs/PROGRESS.md), "0.1.5". Open items: [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md), "0.1.5".
 
 ### Added
 
-- `--headless`: runs the native game with no window, GPU or audio device. A 320-tick run gives the same game state as a windowed OpenGL run and takes about 2 s instead of 14.7 s.
-- `--self-test FILE.json`: 22 scripted gameplay checks on your real game files, from asset loading to a full two-lap race, ghost playback and frame-rate independence. Each check writes measured numbers. Exit code 0 only when all pass. All 22 passed in 170 s.
-- `--record FILE` and `--replay FILE`: record live input per 32 Hz tick, with the final game state stored in `FILE.state.json`. Replay exits 0 on a match, 1 on a mismatch (it names the first differing value) and 2 when the state file is missing.
-- Asset tools that print JSON: `--list-assets`, `--validate-assets`, `--inspect-asset`, `--dump-scene`, `--dump-materials`, `--dump-skeleton`, `--dump-animations`. `--validate-assets` also checks all 73 original files against the SHA-256 manifest.
-- In-game Settings menu with 7 tabs (Display, Graphics, Effects, Audio, Controls, Interface, Status), in Turkish and English. It opens from the original settings screen and the pause screen.
-- Separate music and effects volume, rebindable keys for the 8 original actions, a WASD layout, gamepad options (on/off, dead zone, vibration) and a 15-second "keep these display settings?" prompt.
-- `--frame-interpolation auto|off|on` and a "Motion smoothing" row in Settings. It blends presented frames between 32 Hz ticks. It never changes game state. `auto` is off for the Original preset.
-- `--enhanced-water`, `--atmosphere` and `--hdr-sky` (on by default in Enhanced and Ultra, "Water & Sky" rows in Settings): Fresnel sky reflection, ripples from the original wave texture and sun glint on the Bosphorus; slight distance haze toward the original sky's horizon colour; bright cloud highlights in internal HDR. OpenGL and Vulkan; about 0.007 ms at 4K.
-- Optional Enhanced UI pack, selected with `C4_UI_PACK=<folder>` or `ui_pack` in `runtime.conf`. You build it yourself from your own game files; the project does not ship it.
-- Enhanced and Ultra now use the game's own high-resolution textures (original ATQ 2 and MTQ 2 tiers: car and robot paint, roads, buildings up to 4× sharper). Original stays at tier 0, and a value you set yourself always wins. As in the original, MTQ 2 also doubles the particle budget (effect randomness changes, driving does not).
-- Optional Enhanced world texture pack (`--world-texture-pack DIR`, `world_texture_pack` in `runtime.conf`, "Enhanced world textures" in Settings): AI-restored signs, tyres, trees and surfaces that stay low-resolution even at tier 2. You build it yourself with `tools/world_pack/`; the project does not ship it. `auto` is off for the Original preset.
-- Launcher: Validate assets button, per-launch game logs and a Logs tab, extra launch arguments, detection of an existing installation, a first-time setup guide and resolution presets.
-- Offline local leaderboard: every finished race is saved with its time, date, checkpoint splits, player name, car colour and ghost choice. The ghosts of your 20 newest races and your best are kept. The original online rankings are gone and are not recreated.
-- Launcher "Ghosts and records" tab: see the leaderboard, export a ghost in the original `bhlt.rc4` format, import a ghost file (it is checked first and never replaces your active ghost), and choose which kept ghost "BİLGİSAYARIMDAKİ 1." races next. You confirm the change, and the previous file is kept as `bhlt.rc4.bak`.
-- Optional historical server #1 ghost: the launcher can add the ghost of `n.a.n.o` (03:37.597) that ships inside your own `C4.wrs`. It is the online server's best ghost when the game was released, converted without loss. It is an offline copy, not a current ranking, and you race it only if you pick it.
+**Testing and developer tools**
+
+- `--headless`: runs the game with no window, GPU or audio device. 320 ticks take about 2 s instead of 14.7 s, with the same game state as a windowed OpenGL run.
+- `--self-test FILE.json`: 22 measured gameplay checks on your own game files, from loading to a full two-lap race, ghost playback and frame-rate independence. Exit code 0 only when all pass. The reference run reaches Results at tick 20615 in 10:29.344 ([report](work/build-agent-handling/self-test.json)).
+- `--record FILE` and `--replay FILE`: record input per 32 Hz tick plus the final state in `FILE.state.json`. Replay exits 0 on a match, 1 on a mismatch (it names the first differing value) and 2 when the state file is missing.
+- `--validate-physics`, `--validate-animation`, `--validate-renderer` and `--benchmark`: each prints one JSON report and exits 0 only on a measured pass. `--soak FILE.json` repeats restarts and Menu→Play round trips and fails on memory, file, thread or voice growth.
+- JSON asset tools: `--list-assets`, `--validate-assets`, `--inspect-asset`, `--dump-scene`, `--dump-materials`, `--dump-skeleton`, `--dump-animations`. On the reference install: 1988 assets, 1947 loaded, 41 without a decoder, 0 malformed, 73 of 73 files match the SHA-256 manifest ([evidence](work/verification/asset-validate-015/validate-assets.json)).
+- `tests/sanitizers/lsan.supp`: LeakSanitizer suppressions for two Mesa driver leaks (radeonsi and RADV). Our own code had no ASan or UBSan reports.
+- Developer scripts: `c4-world-audit` (collision audit of the race route), `tools/handling_reference/` (original-vs-native handling runs), `tools/ui_diff/` (screen comparisons), `tools/gamepad_uinput/` (virtual-pad and window-mode flows), and extended `tools/benchmark_native.py` with frame-time percentiles and lows.
+- New CTests: `native-headless`, `native-replay`, `c4_self_test`, `native_asset_tools`, `c4_validate_physics`, `c4_validate_animation`, `c4_transform_matrix_source_boundary`, `c4_turkish_text_source_boundary`, `c4_ui_pack_contract`, `c4_audio_event_source_boundary`, `c4_local_leaderboard_boundary`, `frame-interpolation`, `effect-interpolation`, `native-gamepad-uinput`, `native-window-modes-kwin`.
+
+**Settings and controls**
+
+- In-game Settings menu with 7 tabs (Display, Graphics, Effects, Audio, Controls, Interface, Status), in Turkish and English. It opens from the original settings screen and the pause screen. Long tabs scroll and the Effects tab has group titles.
+- Separate music and effects volume. Rebindable keys for the 8 original actions, a WASD layout and "restore original keys".
+- Gamepad driving and menu control, with on/off, dead zone and vibration (rumble follows the original crash camera shake).
+- A 15-second "keep these display settings?" prompt after a display change.
+- `--frame-interpolation auto|off|on` ("Motion smoothing"): blends presented frames between 32 Hz ticks. It never changes game state. `auto` is off for Original.
+
+**Enhanced graphics options.** Each one is its own setting and Settings row. Original never uses them. Costs are at 3840×2160 on an RX 7900 XTX; the full table is in [README.md](README.md#enhanced-graphics-options-015).
+
+- `--sharpen 0..100`, `--dof on|off` and `--hud-layout auto|centered|edges` (wide-screen HUD). The frame limiter now keeps an even cadence, which suits variable-refresh displays.
+- Vulkan only: `--taa`, `--render-scale 50..100` and `--motion-blur`. Every object writes motion vectors, which also feed the ray-tracing denoiser. With TAA, Enhanced needed about 3.2 ms of GPU time per frame instead of 4.0 ms with MSAA+FXAA ([evidence](work/agent-postdisplay/perf/)).
+- `--soft-particles`, `--particle-glow`, `--particle-smoothing`. They change only how particles are drawn, not the particle logic.
+- `--vehicle-shadows` and `--soft-shadows`: the car, robot and ghost cast a real sun shadow; edges widen with distance ([evidence](work/agent-enhancedlighting/)).
+- `--enhanced-water`, `--atmosphere`, `--hdr-sky`: Bosphorus Fresnel reflection, ripples and sun glint; slight distance haze toward the original sky colour; bright clouds as HDR highlights ([evidence](work/agent-watersky/)).
+- `--fresnel-reflections` and `--specular-aa`: car paint, glass and mirrors keep the original reflection head-on and reflect more at grazing angles. Sun highlights no longer sparkle ([evidence](work/agent-enh/)).
+- `--environment-reflections`: shiny surfaces without their own reflection map add a soft sky reflection at their own roughness. OpenGL had no sky reflections before and now has them too. Frame cost was too small to measure; the sky maps use about 9.5 MB of video memory and add 0.63–0.73 s to loading ([evidence](work/agent-enh/)).
+- `--rt-resolution-scale 100|75|50` and `--rt-ray-budget 1..8` for Vulkan ray tracing. At 4K Ultra: 13 FPS at 100 %, 19 at 75 %, 28 at 50 % ([evidence](work/verification/perf-002/PerfVK/r3/report.md)).
+
+**Textures and UI**
+
+- Enhanced and Ultra use the game's own high-resolution texture tiers (ATQ 2 and MTQ 2): car paint, roads and buildings up to 4× sharper. A value you set yourself always wins. As in the original, MTQ 2 doubles the particle budget, so effect randomness changes; driving does not.
+- Optional Enhanced world texture pack (`--world-texture-pack DIR`): AI-restored signs, tyres, trees and surfaces. You build it from your own files with `tools/world_pack/`; the project does not ship it.
+- Optional Enhanced UI pack (`C4_UI_PACK=DIR` or `ui_pack`): 4× restored menu and HUD art. You build it from your own files with `tools/ui_pack/`; the project does not ship it.
+- Both packs replace a texture only when the SHA-256 of your original matches their manifest.
+
+**Ghosts and records**
+
+- Offline local leaderboard: every finished race is saved with time, date, checkpoint splits, player name, car colour and ghost choice. The ghosts of your 20 newest races and your best are kept. The original online rankings are gone and are not recreated.
+- Launcher "Ghosts and records" tab: view the leaderboard, export a ghost in the original `bhlt.rc4` format, import a checked ghost file, and pick which kept ghost races next. The previous file is kept as `bhlt.rc4.bak`.
+- Optional historical server #1 ghost: `n.a.n.o`, 03:37.597, converted without loss from the `twhlt.rc4` inside your own `C4.wrs`. It is an offline copy, not a current ranking, and you race it only if you pick it.
+
+**Launcher**
+
+- Validate assets button, per-launch game logs with a Logs tab, extra launch arguments, detection of an existing installation, a first-time setup guide and resolution presets.
+- Game tab: window mode, refresh rate, motion smoothing, language, HUD layout, gamepad, dead zone, vibration, key layout, UI pack and world texture pack. It reads and writes `runtime.conf` with the game's own code.
+
+**Formats and docs**
+
 - `C4.wrs::bos.wmb` (the original menu level) is now validated read-only as a block level.
-- Developer tools: `c4-world-audit` (collision audit along the race route), a presentation timing tracer and handling-reference scripts.
-- `--validate-physics`, `--validate-animation`, `--validate-renderer` and `--benchmark`: measured JSON reports on stdout, exit code 0 only on a pass. `--soak FILE.json`: restart/menu soak with per-cycle memory and object counts.
-- `tests/sanitizers/lsan.supp`: documented LeakSanitizer suppressions for two Mesa driver leaks (radeonsi and RADV), for ASan+UBSan builds.
 - New docs: [BUILDING.md](BUILDING.md), this changelog, [docs/file-formats.md](docs/file-formats.md), [docs/physics.md](docs/physics.md), [docs/animation.md](docs/animation.md), [docs/compatibility.md](docs/compatibility.md).
-- `--rt-resolution-scale 100|75|50` and `--rt-ray-budget 1..8`, plus Effects-tab rows under "Ray tracing". They trace Vulkan ray effects at reduced resolution (jittered, edge-aware upsampled into the denoiser) or with fewer rays per pixel. Ultra's 100 % / 8-ray defaults are unchanged. At 4K Ultra: 13 FPS at 100 %, 19 at 75 %, 28 at 50 %.
 
 ### Changed
 
+- **Faster rendering.** Average FPS at 3840×2160, Original preset: OpenGL 196 → 691 ([evidence](work/verification/perf-002/PerfGL/report.md)), Vulkan 226 → 938 ([evidence](work/verification/perf-002/PerfVK/report.md)). Vulkan Enhanced 122 → 233 ([evidence](work/verification/perf-002/PerfVK/r2/report.md)). Before/after captures and game state are byte-identical.
+- **Faster game tick.** One 32 Hz tick went from about 2.4 ms to about 1.1 ms (headless two-lap route), with identical game state ([evidence](work/verification/perf-002/PerfGL/tick/report.md)).
+- Enhanced sky reflection maps are sharper and smoother: the sharpest level is 128 px or more (was 32 px), blur levels use 256 samples per pixel, and they are stored as 16-bit float, so dark sky no longer bands. On OpenGL, car paint, glass and the bridge cables now use these blurred maps with Fresnel, like Vulkan.
+- Enhanced and Ultra default to the new `neutral` tone map. It keeps the original sepia colours and only softens very bright highlights. On Vulkan they use TAA instead of MSAA+FXAA unless you set `--msaa` or `--post-aa`.
 - `runtime.conf` is now version 2. Version 1 files still load and are upgraded on the next save. New keys are written only when they differ from the default.
-- The launcher accepts `runtime.conf` version 2.
-- From 0.1.5 on, a `runtime.conf` written by a newer release still loads: keys this release does not know are ignored and written back unchanged. Bad values and duplicate keys are still errors.
-- Rolling back to 0.1.4 no longer stops the game with a `runtime.conf` error. `c4-updater` keeps your 0.1.5 settings in `runtime.conf.v2.bak` and gives 0.1.4 its own version 1 settings back (or its defaults). Updating to 0.1.5 again brings the 0.1.5 settings back. The launcher says what moved and asks you to restart it for 0.1.4.
+- A `runtime.conf` written by a newer release now loads. Unknown keys from the newer version are kept and written back unchanged. Bad values and duplicate keys are still errors.
+- Rolling back to 0.1.4 no longer stops the game with a `runtime.conf` error. `c4-updater` keeps your 0.1.5 settings in `runtime.conf.v2.bak` and gives 0.1.4 its own version 1 settings back (or its defaults). Updating to 0.1.5 again brings the 0.1.5 settings back. The launcher says what moved and asks you to restart it.
+- `playing()` for sounds now follows game ticks in windowed and headless runs alike, so a windowed recording replays exactly. What you hear is unchanged.
+- Scripted `Play`, `Restart`, `Menu`, `Quit` and `Resume` commands now press the real menu button, so recordings replay like live input.
+- Vulkan validation is honest: if you request it, the Khronos layer must be active or the game stops. When it is off, the error and warning counts are `null`, not `0`.
+- CI: GitHub Actions on Node 24, a new Arch packaging job, and `scripts/install-deps.sh` / `scripts/build.sh` for apt, dnf and pacman. Tests that need the original game files register only when the files are present.
 
 ### Fixed
 
-- Text drawn with the original bitmap fonts: punctuation in the 0x80–0x9F range (… „ “ ” – — • ™ and others) was drawn as `?`. The letters Ð ð Ý ý Þ þ were drawn as Ğ ğ İ ı Ş ş. Both now follow Windows-1254. The 12 Turkish letters were already correct.
-- An unreadable `bhlt.rc4` was overwritten by the next finished race. It is now reported and left unchanged.
-- Original screens now match captures of the original game: the pause and restart screens dim the race only lightly, as the original does, instead of turning it almost black. The credits have their blank lines between sections. Centred texts (credits, pause questions) sit where the original puts them. Mirrored panels (TV frame, car, right-hand menu side, time and speed panels) are no longer 1 pixel off. The score list shows the original "HATA 45: Sunucuya bağlanılamadı!" message.
-- Every Pause → Menu → Play added one more looping street sound that never stopped. After 20 round trips 21 copies played at once, and after about 26 the 32-voice limit was reached and new sounds stayed silent. The original game has the same bug (the handle in `tekrarLevel_yukle` is a local variable). The port now keeps the handle and stops it on menu return. This is an intentional difference from the original.
+- **Race start order.** The car got the start boost one tick early. The original publishes GO and the boost after the car's tick, so the first Up tick has no boost. First-tick speed is now +1.53 (original +1.44 to +1.46; before +16.45) ([evidence](work/verification/handling-001/startboost/)). The two-lap test route was re-derived with the same follower ([why](work/verification/handling-001/startboost/route-rederive.md)).
+- **Brightness ramp.** The ramp now uses the top byte of each original 16-bit gamma entry. Bright levels were one step too dark on OpenGL and Vulkan.
+- **Model normals.** MDL normals are now flipped at load, so they point outward. CONFIRMED for MDL4 (the engine's terrain code negates the same table). HYPOTHESIS for MDL7, backed by measurements: the brightness gap to the original on the car roof and rails shrank to about one level ([evidence](work/agent-sky/)).
+- **Back faces.** Entity models now cull back faces like the original. The green sides of the bridge toll signs are gone.
+- **Leaves and sky.** Semi-transparent sprites such as leaves go to the far-to-near transparent list after the sky. The sky no longer covers them.
+- **Original High shader settings** (SHQ 1/2, full High) now load and race on OpenGL and Vulkan. An unassigned material skin samples black, as in Direct3D 9. Vulkan validation: 0 errors ([evidence](work/agent-high-runs/)).
+- **Original screens.** The pause and restart screens dim the race lightly, as in the original. Credits have their blank lines. Centred texts sit where the original puts them. Mirrored panels are no longer 1 pixel off. The score list shows the original "HATA 45: Sunucuya bağlanılamadı!" ([evidence](work/verification/ui-diff-001/final/report.json)).
+- **Bitmap text.** Windows-1254 punctuation (… „ “ ” – — • ™) was drawn as `?`. Ð ð Ý ý Þ þ were drawn as Ğ ğ İ ı Ş ş. The 12 Turkish letters were already correct.
+- **Sound loops.** The scrape and robot-slide loops kept playing while paused and after a menu return. They now stop like the original.
+- **Street sound leak.** Every Pause → Menu → Play added one looping street sound. After about 26 round trips the 32-voice limit was full. The original has the same bug; the port now stops the sound on menu return. This is an intentional difference.
+- **Ghost files.** An unreadable `bhlt.rc4` was overwritten by the next finished race; it is now reported and left alone. Ghost export and activation now copy files byte for byte, because re-encoding lost one raw unit on some values.
+- **Enhanced materials.** Car paint and robot panels were too dark on Vulkan and chrome-like on OpenGL. Roads at the High shader setting turned silvery white. In Ultra the rear window was an opaque pale rectangle. Only near-white highlights count as metal now, and sharpness converts to roughness with the standard formula.
+- **OpenGL Enhanced distant hills** showed dark stripes. SSAO rebuilt normals from the depth buffer; it now uses real normals ([evidence](work/verification/perf-002/PerfGL/hill/report.md)).
+- **Gamepad.** Start did not resume from pause. A on "DEVAM ET" also made the car jump. Quick presses were lost while the window was rebuilt after Apply. The dead-zone setting was capped at 50 % while `runtime.conf` allows 90 %.
 
 ### Known issues
 
-- Gamepad support has not been tried with a real controller.
-- Choosing fullscreen from inside the Settings menu has not been tested on a desktop with a window manager.
+- Gamepad and exclusive fullscreen were tested with a virtual pad and a virtual display only, not with a real controller or monitor.
+- Only AMD (RX 7900 XTX, RADV) hardware was tested. NVIDIA and Intel are untested.
+- OpenGL has no motion vectors, so TAA, render scale and motion blur are Vulkan only.
+- The expressway tunnel and the water were not compared with the original game.
+- The AI world texture pack covers 14 of 34 target textures. The other 20 wait for the image service quota to reset (after 2026-12-22 00:32 UTC).
 - The Enhanced UI pack has not been run on Vulkan.
-- Long Vulkan validation, performance measurement and the sanitizer sweep are still in progress ([KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md), "0.1.5 (unreleased)").
+- MTQ 2 changes particle randomness. The original does the same.
+- Full list: [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md), "0.1.5".
 
 ## [0.1.4] - 2026-11-08
 
 First public release (git commit "Initial public release: Citroën C4 Robot native Linux 0.1.4", tag `v0.1.4`).
-Details: [PROGRESS.md](docs/PROGRESS.md), "Current native UI and shadow repair — 0.1.4".
+Details: [PROGRESS.md](docs/PROGRESS.md), "Native UI and shadow repair — 0.1.4".
 
 ### Changed
 

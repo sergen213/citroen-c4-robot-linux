@@ -8,28 +8,38 @@ Evidence confidence uses **CONFIRMED**, **HIGH CONFIDENCE**, **HYPOTHESIS**, **U
 
 Release-blocking means the issue prevents one or more [Goal](../Goal) acceptance criteria from being claimed. Optional-tool limitations can constrain evidence without making all work impossible. See [GRAPHICS_ROADMAP.md](GRAPHICS_ROADMAP.md) for complete phase gates, [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md) for binary findings and [FUNCTION_MAP.md](FUNCTION_MAP.md) for original-address mapping.
 
-## 0.1.5 (unreleased) — what changed, what is still open
+## 0.1.5 — what changed, what is still open
 
-This section covers git commit `5f810c5` (full CTest 38/38, [log](../work/verification/integration-ctest-001.log)). Details and evidence: [PROGRESS.md](PROGRESS.md), "0.1.5 (unreleased)".
+This section covers release 0.1.5 (git commits `5f810c5` to `f61ea6a` plus the final Enhanced work; full CTest 45 tests, 0 failed, 2 skipped, [log](../work/verification/integration-ctest-005.log)). Details and evidence: [PROGRESS.md](PROGRESS.md), "0.1.5".
+
+**What changed in this register.**
+- **I-01:** handling and the race camera were compared with the original game and match (below). The long Vulkan validation race now ran with validation on: 0 errors. Full gameplay parity is still open.
+- **I-02 / I-07 / I-08:** the original High shader settings now load and race. MDL7 normal flipping is a HYPOTHESIS; MDL4 is CONFIRMED.
+- **I-10:** performance is now measured at 4K on one AMD machine. Display, latency and other GPUs are still open.
+- **I-14:** 0.1.4 was published; CI was updated and passes in local containers. Clean-machine acceptance is still open.
 
 **What the new checks prove, and what they do not.**
-- `--self-test` passed 22 of 22 measured steps, including a full two-lap race to Results (`work/build-agent-harness/self-test.json`). This checks the native game against itself. It does **not** prove parity with the original game, so I-01 stays open.
-- `--headless` and `--replay` reproduce native game state exactly within the tested runs. They do not measure timing or frame rate, so I-10 stays open.
+- `--self-test` passed 22 of 22 measured steps, including a two-lap race to Results (`work/build-agent-handling/self-test.json`). This checks the native game against itself, not against the original.
+- `--headless` and `--replay` reproduce native game state exactly within the tested runs. They do not measure timing.
 - `--validate-assets` decodes 1947 of 1988 assets with 0 malformed ([evidence](../work/verification/asset-validate-015/validate-assets.json)). Decoding is not the same as using an asset correctly (I-03).
 
 **Count correction.** Older sections of this register say "13 archives/1913 members". The install has 14 archives and 1915 members; the extra archive is `dsw/com_info.wrs`. The older sections are kept as written.
 
-**Open items from this checkpoint.**
-- **Gamepad:** the Settings menu, driving and rumble mapping were never tried with a real controller.
-- **Fullscreen from the Settings menu:** not tested on a desktop with a window manager. On Xvfb, Apply correctly refuses and keeps the old window. Starting fullscreen from the command line works in a private KWin.
+**Open items in 0.1.5.**
+- **Real hardware input and display:** the gamepad was tested with a virtual Xbox 360 pad (21/21 checks) and window modes in a private KWin (18/18 checks), `work/agent-pad/`. No real controller and no real monitor were used. Exclusive fullscreen ran against Xwayland's emulated modes.
+- **Other GPUs:** only AMD RX 7900 XTX (RADV, radeonsi) and Mesa llvmpipe were tested. NVIDIA and Intel are untested.
+- **OpenGL feature gap:** OpenGL has no motion vectors, so TAA, render scale and motion blur are Vulkan only. The rows are greyed out with the reason.
+- **Not compared with the original:** the expressway tunnel and the water. The reference follower never reached them. The native camera sits about 280 units behind the car at speed, against about 233 inferred for the original; the throttle-dependent "squash" term explains it, and a fair check needs matched inputs (`work/agent-sky/`).
+- **AI world texture pack:** 14 of 34 target textures restored. The image services hit their quota; GPT Image 2 resets on 2026-12-22 00:32 UTC (`work/world-pack/evidence/`). The pack is opt-in and not shipped.
 - **Enhanced UI pack on Vulkan:** not run. Making the window larger after launch keeps the texture density chosen at launch.
-- **Self-test steering:** Right steering measured −3.359° against +12.686° for Left. The car was still turning left when Right was pressed. The step passes on the sign change only.
-- **Replay limits:** menu clicks and menu keys are not recorded, only the game command they trigger. A replay reads your current ghost at start, so a session that set a new best time reports a mismatch. A long windowed recording could drift from a headless replay because game logic checks whether sounds are still playing; not seen in 2200 ticks.
+- **MTQ 2 changes particle randomness.** Enhanced and Ultra use MTQ 2, which doubles the particle budget as in the original. Effect randomness differs from MTQ 0; car and robot state stay identical over the whole route.
+- **Ultra speed:** about 13 FPS at 4K with the default 100 % / 8 rays (`work/verification/perf-002/PerfVK/r3/report.md`).
+- **OpenGL vs Vulkan paint:** OpenGL blends the clear coat in sRGB and Vulkan in linear light, so OpenGL car paint looks slightly darker (`work/agent-enh/`).
+- **Self-test steering:** Right steering measured −3.359° against +12.686° for Left. The car was still turning left when Right was pressed.
+- **Replay limits:** menu clicks and menu keys are not recorded, only the game command they trigger. A replay reads your current ghost at start.
 - **Input:** mouse clicks shorter than one 31 ms tick are not registered (existing behaviour). Keyboard Tab+Enter on the main menu did not start a game on Xvfb; not investigated.
-- **Launcher:** no controls yet for gamepad and game language. The integration scenario was not re-run after the `runtime.conf` version 2 change.
-- **Help text:** the last line of `--help` still says only game directory, source selectors, renderer, graphics/RT requests and display options are saved. Version 2 also saves audio, controls, language and UI pack settings.
-
-**Still in progress.** Long Vulkan validation (I-01), performance measurement (I-10), the sanitizer sweep (I-11), handling comparison against the original, audio/camera sync and the ghost leaderboard. None of these is claimed here.
+- **Half-pixel offset:** native frames sit about 0.4 px up-left of the original's. This fits Direct3D 9's half-pixel rule [INFERENCE]; it was not changed (`work/camframe/report.json`).
+- **Long Enhanced validation:** the two-lap race with validation on was run at Original quality only.
 
 ## Current0.1.4 UI/shadow repair — bounded acceptance, remaining risks
 
@@ -121,6 +131,13 @@ GL AMD RX7900XTX recorded32,573 presentations/wall668.39s; Vulkan RADV NAVI31 re
 
 Explicit renderer/RT overrides in earlier captures still correctly make effective **Custom on both backends**. The latest corrected no-forced-backend serial CLI instead resolves actual **Enhanced/Ultra with fallback0 and viewed colored scenes**. Older Custom128/black-world results are counterevidence chronology. Requested labels alone remain insufficient; current bounded evidence does not close all settings/image/quality/performance gates.
 
+**0.1.5 update — measured against the original (CONFIRMED within bounds).**
+- **Handling:** native matches the original within measurement noise in every scored metric: straight 35/35, robot 13/13, boost and wall 19/19, steering replay 46/50 (the 4 misses are within one native frame of input timing). Turbo pickups, nitro, the valley jump and full-throttle times match too (`work/verification/handling-001/compare/`, `compare-route/`). Not measured natively: the 350 top speed without nitro and handbrake drift.
+- **Start boost:** native applied it one tick early. Fixed; the first Up tick is now +1.53 against the original's +1.44 to +1.46 (`work/verification/handling-001/startboost/`).
+- **Camera:** an independent copy of the original chase-camera script matches the native camera exactly on all 21229 race ticks (`tests/test_audio_events.cpp`).
+- **Long Vulkan validation:** the "validation_enabled=false" gap above is closed. A two-lap Vulkan race at Original quality with validation on ran 20662 ticks to Results: 0 errors, 305 warnings of one harmless kind, which were removed later (`work/verification/vkval-001/race-original`). If validation is requested and the layer is missing, the game now stops instead of reporting 0.
+- **Still open:** robot rail/hang paths against the original, the expressway tunnel and water, RNG seed and full scheduler order.
+
 **Closure:** measurable original/native startup, menus, input, movement, animation, any actual transformations, collisions, camera, timing, objective progression, audio synchronization, level completion and exit/restart; beginning-to-end native gameplay with documented tolerances and no Wine/Proton/Windows DLL dependency. Reference observations and native validation remain pending until recorded.
 
 ## I-02 — Original renderer and resource semantics are only partially recovered
@@ -132,6 +149,13 @@ Explicit renderer/RT overrides in earlier captures still correctly make effectiv
 Ghidra is an aid, never trusted pseudocode. Actual recovered WRS/C-Script/effects, old7.01 WMB layout, MDL4/7/skins/mips/cube permutation, Q10 compiler/SDK/query/projection/matrix/material/gamma/bloom evidence now underpin native source. Vendor examples alone do not prove this game; instruction/table/probe/capture provenance and immutable hashes remain required. Earlier default-High assumption is corrected: observed original compile selectors all0, explicit High is separate.
 
 Remaining gaps are precise full-context equivalence, not blanket unknown source arithmetic: natural-game floating environment, library kernels, collision/cache lifecycle, RNG seed/other consumers/scheduler and full image/lighting/filter/quantization/gamma/trajectory behavior. Named factory zeros/defaults/bitmap-stage/bump matrix/compiled bloom weights are now recovered; two absent source material definitions cannot inherit unsupported factory claims. Passive D3D/API candidates/private blank baselines do not identify every genuine world draw or establish parity.
+
+**0.1.5 update — renderer semantics recovered this release.**
+- **Empty material skins (CONFIRMED for the three cases found):** an unassigned material skin, a missing second skin on Mix effects and skinless triangles now follow the original binder (`0x100480b0`, `0x1001b0b0`, `0x1004eb30`). Unknown skins still stop the game; no placeholder textures are invented (`work/agent-high-runs/`).
+- **Back-face culling (CONFIRMED):** entity models cull like `0x10046fb0` / `0x10046280`. Level geometry (WMB, non-entity) is still drawn without culling; no evidence was found for how the original handles it.
+- **Transparent list (CONFIRMED):** alpha sprites go to the far-to-near list after the sky, as in `0x100552f0`.
+- **Gamma ramp (CONFIRMED):** output uses the top byte of each ramp word.
+- **MDL normals:** negated at load. MDL4 CONFIRMED by the engine's terrain code (`0x1005e97f`–`0x1005e9bc`). MDL7 is a **HYPOTHESIS**: the conversion code was not found in the engine; the evidence is measurements only.
 
 **Closure:** reproducible Ghidra projects/reports and address-backed subsystem mappings, confirmed layouts/semantics, controlled original runtime captures and explicit unresolved gaps. A legally obtained isolated Wine reference can aid analysis but never becomes a port runtime dependency.
 
@@ -213,6 +237,8 @@ Earlier pre-cutover Vulkan Modern/Lifecycle/Performance has five-build/Debug28/2
 
 Immutable Release v1 nine-case root `/tmp/c4-expanded-native-verify-dph_0ery/vulkan-wording-free-modern-source-preset320-r2`, `tests/test_vulkan_native.py --width 1280 --height 720 --frames 320 --require-validation --check-pbr-presets`, PASS/exit0: all0-source320/index319/complete3,470 entities/all nine validation0. Limited raw draw/source tuples equal, not hidden-state/Original pixels. PBR preset cases deliberately **force RT0**: Enhanced59.9% nonblack/49.4% color, Ultra59.8%/48.6%, about126,000 source-bright-world samples; threshold PASS is **not fidelity/photorealism/IBL benchmarking or Ultra RT performance**. Camera1280 failed only description `Hor+`/`Vert+` wording; Main removed it without relabeling feature/source. PBR-off preset pins were removed because Custom is expected; substantive PBR consumer/path/draw/world-pixel tests remain. Main now viewed all nine1280×720 raster/reflections/shadows/GI/all/Enhanced off-on/Ultra off-on PNGs: colored world/cloudy sky/car/HUD in all, darker black-ish PBR car/balloons versus non-PBR. Earlier black-collapse root is fixed, not perfect enhancement.
 
+**0.1.5 update — Vulkan High, validation and Enhanced.** The "OriginalHigh strict NULL guard" above no longer stops the game: SHQ 1, SHQ 2, full High and ATQ 2/MTQ 2 + SHQ 2 run on Vulkan with validation on, 0 errors and 0 warnings (640 ticks each, `work/agent-high-runs/`). Short validation runs of Original, Enhanced and Ultra show 0 errors and 0 warnings (`work/verification/perf-002/PerfVK/validation-final-*`). Every 0.1.5 Enhanced option was checked with Vulkan validation on (0 errors). Still open: a full-game Enhanced run with validation on, and parity of High images with the original (the original High frame looks greyer; the camera moment did not match).
+
 **Closure:** validated full-game Vulkan raster parity with OpenGL, robust surface/swapchain/resource lifecycle and non-RT path, reproducible required shader packaging and documented device feature requirements. Preserve OpenGL as independently functional.
 
 ## I-08 — Hardware RT and remaster acceptance remain incomplete
@@ -261,6 +287,8 @@ The reported RX 7900 XTX/RADV API version does not prove that every required ext
 
 Modern source MSAA/FXAA/SSAO+bilateral/cascaded shadows/internal HDR exposure-bloom-tone→SDR; Vulkan MetalRoughness/convolved IBL/material-aware RT earlier28/28/GPU9/9/override/cache/moving bounded, not every path/per-feature quality/Original parity. Historical GL readiness/authored-cube RGB source320 hash/photo/material consumer (I-06), fixture27/28 corrected without relaxing exact Original color/alpha or changing production material root. Current Debug28/28 and default-fallback GL/PBR/MSAA4/8/source320/viewed-scene proof do not exercise RT or complete quality. Diagnostics/UV/tangent/Texture/SUN retained/no GL convolved IBL. Original numeric/full-quality open. HDR→SDR not displayHDR/FXAA not TAA; TAA/SMAA/upscaling/SSR/volumetrics/motion blur/DoF/displayHDR unfulfilled.
 
+**0.1.5 update — RT and remaster.** The native High strict NULL-role boundary above is resolved for the three cases found (I-07 update). Ultra now has an RT resolution scale and ray budget: 13 FPS at 100 %, 19 at 75 %, 28 at 50 % (4K, `work/verification/perf-002/PerfVK/r3/report.md`). Motion vectors from every object now feed the RT denoiser, and RT reflections follow the Fresnel rule, so the rear window is see-through again. MDL7 normal flipping is a HYPOTHESIS (I-02 update). Still open: temporal and disocclusion tests, quality at reduced RT resolution (glossy surfaces look grainier), and other GPUs.
+
 **Closure:** supported-hardware native execution and validation of independent reflections/shadows/GI plus combined effects, per-feature benchmarks, temporal/disocclusion tests and non-RT/OpenGL fallbacks. Unavailable effects stay disabled with an explanation.
 
 ## I-09 — Settings and hardware recommendation must reflect implementation
@@ -295,7 +323,7 @@ The equal limited dictionaries are `source_raw`, `source_vector_raw`, `source_ar
 
 VSync observation is a **required `std::optional<bool>` input** to the native graphics UI, separate from the `Settings.vsync` request and stored preference. Actual OpenGL state comes from a successful `SDL_GL_GetSwapInterval`; an unsupported/failed getter leaves it unknown. Vulkan supplies whether the selected present mode is FIFO, not a physical VRR/pacing measurement. UI shows requested on/off separately from observed on/off or explicit `unknown`; neither an actual interval mismatch nor applying unrelated quality settings may overwrite the stored VSync request. Unsupported GL setter behavior retains the backend state with a warning; failed changed display requests are rejected by candidate Apply. The old-binary failure/rollback, display Apply and F5 receipt is bounded exercised evidence, not complete current capability/fallback/persistence/UI-handoff or VSync/VRR validation.
 
-**0.1.5 update — in-game Settings menu (implemented; partly verified).** 7 tabs, Turkish and English, saved to `runtime.conf` version 2. Verified with real input on private Xvfb: 15 s keep prompt and auto-revert, kept resolution, volumes, key rebinding, language, and all values restored after restart (`work/verification/settings-agent/`). The `runtime-settings` test covers version 1 upgrade and rejected values. **Not verified:** a real gamepad; choosing fullscreen from the menu on a desktop with a window manager; keyboard focus after a refused fullscreen Apply. The launcher has no gamepad or language controls yet.
+**0.1.5 update — in-game Settings menu (implemented; partly verified).** 7 tabs, Turkish and English, saved to `runtime.conf` version 2. Verified with real input on private Xvfb: 15 s keep prompt and auto-revert, kept resolution, volumes, key rebinding, language, and all values restored after restart (`work/verification/settings-agent/`). Window modes chosen from the menu were verified in a private KWin (18 checks), and the gamepad with a virtual pad (21 checks), `work/agent-pad/`. The launcher Game tab now has gamepad and language controls. **Not verified:** a real controller and a real monitor.
 
 **Closure:** settings round-trip and launcher-to-game handoff tests; unsupported controls disabled with understandable localized reasons; no-Vulkan OpenGL recommendation, no-RT raster recommendation, display/VRR limitations documented. A persisted JSON file alone is insufficient.
 
@@ -311,7 +339,9 @@ Required measurements: CPU/GPU frame-time distributions, pacing, input latency m
 
 Performance source/loader-free timing regressions/self-check1 PASS1.44s retain unit scope. Earlier Debug28/28/GPU9/9 reflection GPU p50=0.08472ms/p95=12.90832ms across4,471 presentations **includes fast menu**, not world FPS. Full54 `/tmp/c4-native-render-benchmark-integrated-2026-08-12` cases now **complete**:52 Vulkan/2 GL/all equal limited source tuples/0 validation errors/26 Vulkan missing-cold+26 loaded-warm caches. **Not driver hits, speedup or scientific world benchmark**: generic wall times uneven/concurrent other load retained, world-scoped metrics unknown. Current corruption-recovery/upload/history counters do not establish stutter/upload-cost/perfect cut/reprojection performance. SDL display3 refresh164.9600067Hz/VSync off/mailbox **observed**, not attained FPS/VRR/physical input latency/full hardware-performance acceptance.
 
-**0.1.5 update — frame-rate independence and frame interpolation (CONFIRMED within bounds).** The self-test step `framerate_independence` gives the same final game state at 30/60/90/120/144/165/240/1000 Hz and with random 1–50 ms gaps (`work/build-agent-harness/self-test.json`). Optional frame interpolation (`--frame-interpolation`, off by default in Original) blends presented frames between 32 Hz ticks and leaves game state and Original captures byte-identical (RenderInterpolation report; `work/build-agent-interp/integ/`). Neither result measures attained FPS, frame pacing or input latency; this item stays open. Performance profiling is in progress.
+**0.1.5 update — frame-rate independence and frame interpolation (CONFIRMED within bounds).** The self-test step `framerate_independence` gives the same final game state at 30/60/90/120/144/165/240/1000 Hz and with random 1–50 ms gaps (`work/build-agent-harness/self-test.json`). Optional frame interpolation (`--frame-interpolation`, off by default in Original) blends presented frames between 32 Hz ticks and leaves game state and Original captures byte-identical (RenderInterpolation report; `work/build-agent-interp/integ/`). Neither result measures attained FPS, frame pacing or input latency.
+
+**0.1.5 update — performance measured (one machine).** At 3840×2160 on an RX 7900 XTX with a Ryzen 9 9950X3D, average FPS: Original OpenGL 691 (1 % low 172), Original Vulkan 938 (331), Enhanced OpenGL 271, Enhanced Vulkan 233 with MSAA + FXAA, Ultra 13 at the default RT settings (`work/verification/perf-002/`). The game tick costs about 1.1 ms (`work/verification/perf-002/PerfGL/tick/report.md`). The frame limiter now keeps fixed deadlines; at a 144 FPS limit the median frame was 6.93 ms against a 6.94 ms target (`work/agent-postdisplay/pace/`). Still open: input latency, real VRR and high-refresh monitors, other GPUs, and cold-cache stutter.
 
 **Closure:** reproducible hardware/settings/scene benchmark reports, display/platform matrix and documented original/native timing tolerances; expensive effects never sacrifice basic playability.
 
@@ -337,7 +367,9 @@ The later [300s original controller report](../work/reference/controller-observa
 
 **Original normal-FX full normalization completed and hash/EOF verified; binding still UNKNOWN:** Main's actual bg19 exits0 in644.31s, summary `EVIDENCE_WITH_UNSUPPORTED_BRANCHES`,108,289 selected draws. Main verified actual two-pass identity/hash attribution and authentic EOF; Normal named-target NULL join remains UNKNOWN. No proven target binding/full draw-lifetime parity/native NULL-guard waiver/Original High certificate follows. Earlier normalized1M-prefix exit3/PARTIAL and synthetic self-check PASS21.38s are historical only. Old timeout-partial82.9GB stateblock/13.6GB draw parser outputs lack accepted authentic EOF, still not accepted complete; the new normalization's verification does not certify them.
 
-**0.1.5 update — new native test tools.** `--headless` (no window, GPU or audio device), `--record`/`--replay` with a state sidecar and `--self-test` now give repeatable native checks without a display. New CTests: `native-headless`, `native-replay`, `c4_self_test`, `native_asset_tools`, `c4_transform_matrix_source_boundary`, `c4_turkish_text_source_boundary`, `c4_ui_pack_contract`, `frame-interpolation`; all passed in the 38/38 run ([log](../work/verification/integration-ctest-001.log)). `c4-world-audit` checks collision along the race route (`work/verification/world-audit-001/`). These compare the native game with itself or with recovered original data; they are not captures of the original game. The sanitizer sweep is in progress.
+**0.1.5 update — new native test tools.** `--headless` (no window, GPU or audio device), `--record`/`--replay` with a state sidecar and `--self-test` now give repeatable native checks without a display. New CTests: `native-headless`, `native-replay`, `c4_self_test`, `native_asset_tools`, `c4_transform_matrix_source_boundary`, `c4_turkish_text_source_boundary`, `c4_ui_pack_contract`, `frame-interpolation`, and later `c4_validate_physics`, `c4_validate_animation`, `c4_audio_event_source_boundary`, `c4_local_leaderboard_boundary`, `effect-interpolation`; all passed in the 45-test run ([log](../work/verification/integration-ctest-005.log)). `c4-world-audit` checks collision along the race route (`work/verification/world-audit-001/`). These compare the native game with itself or with recovered original data; they are not captures of the original game. The handling comparison in I-01 is the exception: it reads the original game's memory under Wine (`tools/handling_reference/`).
+
+**0.1.5 update — sanitizer sweep done.** ASan + UBSan over 40 CTests, headless runs, the self-test, the soak and the four validation flags: no reports in our code. Two Mesa driver leaks (radeonsi, RADV) are suppressed in `tests/sanitizers/lsan.supp`; use it with `ASAN_OPTIONS=fast_unwind_on_malloc=0` (SanitizerSweep report, `work/build-agent-asan`).
 
 **Closure:** controlled original/reference and native captures; supported graphics debugger/validation installation or an explicit alternate evidence method; unit/integration/golden-image checks and ASan/UBSan where applicable. Record discrepancies and unexercised cases. Compilation alone closes no behavior gate.
 
@@ -402,6 +434,8 @@ The current updater manifest architecture is x86-64; ARM64 is not supported by i
 **Historical Main four-script contracts PASS1.31s wall:** source bundle/runtime paths `--dbus-prefix`/safety/AppImage contracts PASS; safety4 PASS0.205s. Actual Meson attached-operand negatives retain original-JSON literal boundary/exact libasyncns whole-LICENSE/C/H/auth-notice/empty-initializer production-ZIP guards; older11.86/2.56/2.84s retain chronology. Actual010 pair/repro/strong four integrations/ordinary signed Play/clean Vulkan150 separately earned above; [current013 local fixture acceptance](PROGRESS.md#current-signed013-documentation-fixture) supersedes the stale future011 pending status, not those historical observations. Full Qt/Goal/production acceptance remains open. Live publication requires real owner/repository/independently trusted production PEM; docs-only slice ran no checks.
 
 Installer extraction currently relies on a native external extractor; clean-machine installation must bundle a permitted tool or document/provide a genuinely supported prerequisite without requiring manual development tooling. Keep asset directories distribution-independent, desktop integration correct and XDG/user-selected paths safe.
+
+**0.1.5 update — packaging status.** 0.1.4 was published as a GitHub release (tag `v0.1.4`); 0.1.5 follows the same local signed release process, because CI cannot sign. The CI workflow moved to Node 24 actions and gained an Arch packaging job plus `scripts/install-deps.sh` and `scripts/build.sh`. Both jobs passed in clean local containers (Ubuntu 24.04, Arch, Fedora 45); a real GitHub Actions run of the new workflow was not observed when this was written (CiWorkflow report). Still open: a bare-metal clean-machine install, ARM64, and tag signing on the Ubuntu runner against Arch-based packaging pins.
 
 **Closure:** reproducible installable packages with license/runtime dependency audit, real signed release pipeline/artifacts, tested x86-64 and separately tested ARM64 if offered, clean-machine Install/Play/update using documented prerequisites without source compilation or manual extraction. Failure recovery and original data separation must hold in the packaged environment.
 

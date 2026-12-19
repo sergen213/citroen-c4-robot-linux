@@ -4,9 +4,23 @@
 
 A C++20 native Linux reconstruction project for a legally owned copy of Citroën C4 Robot, with a separate Qt6 launcher and signed versioned native updates. The target is original gameplay preservation, standalone OpenGL compatibility, and an optional separate Vulkan/RT remaster—not a Wine wrapper.
 
-**Next release — 0.1.5 (unreleased):** headless runs, a 22-step gameplay self-test, input record/replay, JSON asset tools, an in-game Settings menu, optional frame interpolation and an opt-in Enhanced UI pack. Full CTest 38/38 passed at git commit `5f810c5` ([log](work/verification/integration-ctest-001.log)). Usage is in [Native runtime and explicit inspection](#native-runtime-and-explicit-inspection); changes are in [CHANGELOG.md](CHANGELOG.md); open items are in [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md), "0.1.5 (unreleased)".
+## What's new in 0.1.5
 
-**Current repair — native0.1.4 UI restored, authored STQ3 shadows GPU-verified, car blob repaired:** [fidelity ledger](work/verification/original-ui-shadow-fidelity-001.json) records all73 original files matching reference paths/sizes/SHA-256, all13 archives/1913 members listed and all1287 BMP/TGA/DDS payloads decoded. The missing speed/gear root was Digital8 glyph indexing, not lost assets or texture-depth/keying damage. A host reboot wiped tmpfs `/tmp`: earlier `/tmp` evidence/helpers cited in these docs are gone; helpers were recovered byte-exact into `work/verification/tools-v014`, and ledger key `post_reboot_v014_final` roots new evidence at `work/verification/original-ui-shadow-fidelity-v014-final-001`. A hot-plug `SDL_OpenGamepad` failure in `src/platform/runtime.cpp` was fatal (exit1) and is now logged and skipped (uinput pad flapper: before exit1; after84 flaps/14 ignored/320/320 frames/exit0). The car blob `arac_golge` is repaired from source: original MDL UVs are scaled into the NPOT skin domain, and transparent instances draw after opaque and sky, farthest-first. Release binary SHA-256 `03c5fdac86de373cb3488fbd1a49388743e4747f9a856d48e05a219be5aa9df3` passes full Release **28/28 CTest15.90s** (load ~33); warnings remain. Release AMD RADV Ultra moving source640/CGM3 GL+Vulkan at STQ3 and STQ0 all exit0/640/640/Race, Vulkan validation0; STQ3 runs authored mode with0 supplemental raster shadow draws, and STQ3 versus STQ0 changes GL8.37%/Vulkan7.75% of pixels. On that release binary, a real-pointer Original UI flow (private Xvfb/llvmpipe,2560×1440, every2s held press first time) reaches Race HUD `0`/`N`, pause/resume and F1 help, then ends with ICCCM normal close (exit0, reaped,6522 source frames). 0.1.4 packaging comes next and needed refreshed license/source pins after the Oct15 host upgrade changed bundled curl, freetype2, libarchive, python, qt6-base and zstd; no package is claimed. `work/verification/test-signing-v014` is a regenerated TEST-ONLY identity. Production publisher/repository/trusted key (awaiting user input), Original High semantic-NULL/shader/GPU/numeric/pixel and full Goal gates remain open.
+- **In-game Settings menu** with 7 tabs, in Turkish and English, plus gamepad support. See [In-game Settings menu](#in-game-settings-menu-015) and [Gamepad](#gamepad-015).
+- **Two looks.** Original (Classic) keeps the original image byte for byte. Enhanced and Ultra add optional effects, each with its own switch. See [Graphics presets](#graphics-presets-original-classic-enhanced-ultra-015) and [Enhanced graphics options](#enhanced-graphics-options-015).
+- **Much faster.** At 3840×2160 the Original preset averages 691 FPS on OpenGL and 938 FPS on Vulkan (was 196 and 226). See [Performance](#performance-015).
+- **Closer to the original.** Race start order, brightness ramp, back-face culling, leaves behind the sky, the original High shader settings and five menu screens now match the original. Handling matches the original game within measurement noise in every metric we could score ([docs/physics.md](docs/physics.md#handling-compared-with-the-original-015)).
+- **Ghosts and records.** Offline leaderboard, ghost import/export and the historical server #1 ghost from your own files. See [Ghosts and records](#ghosts-leaderboard-and-the-historical-ghost-015).
+- **Test tools.** Headless runs, a 22-step self-test, record/replay and JSON asset tools. See [Headless runs](#headless-runs-self-test-record-and-replay-015).
+- **Safe rollback.** Going back to 0.1.4 keeps your settings. See [Settings file and rolling back](#settings-file-and-rolling-back-015).
+
+Full CTest: 45 tests, 0 failed, 2 skipped ([log](work/verification/integration-ctest-005.log)). All changes: [CHANGELOG.md](CHANGELOG.md). Open items: [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md), "0.1.5".
+
+## Earlier verification records
+
+The paragraphs in this section are older verification records. They are kept as written.
+
+**0.1.4 repair (previous release) — native0.1.4 UI restored, authored STQ3 shadows GPU-verified, car blob repaired:** [fidelity ledger](work/verification/original-ui-shadow-fidelity-001.json) records all73 original files matching reference paths/sizes/SHA-256, all13 archives/1913 members listed and all1287 BMP/TGA/DDS payloads decoded. The missing speed/gear root was Digital8 glyph indexing, not lost assets or texture-depth/keying damage. A host reboot wiped tmpfs `/tmp`: earlier `/tmp` evidence/helpers cited in these docs are gone; helpers were recovered byte-exact into `work/verification/tools-v014`, and ledger key `post_reboot_v014_final` roots new evidence at `work/verification/original-ui-shadow-fidelity-v014-final-001`. A hot-plug `SDL_OpenGamepad` failure in `src/platform/runtime.cpp` was fatal (exit1) and is now logged and skipped (uinput pad flapper: before exit1; after84 flaps/14 ignored/320/320 frames/exit0). The car blob `arac_golge` is repaired from source: original MDL UVs are scaled into the NPOT skin domain, and transparent instances draw after opaque and sky, farthest-first. Release binary SHA-256 `03c5fdac86de373cb3488fbd1a49388743e4747f9a856d48e05a219be5aa9df3` passes full Release **28/28 CTest15.90s** (load ~33); warnings remain. Release AMD RADV Ultra moving source640/CGM3 GL+Vulkan at STQ3 and STQ0 all exit0/640/640/Race, Vulkan validation0; STQ3 runs authored mode with0 supplemental raster shadow draws, and STQ3 versus STQ0 changes GL8.37%/Vulkan7.75% of pixels. On that release binary, a real-pointer Original UI flow (private Xvfb/llvmpipe,2560×1440, every2s held press first time) reaches Race HUD `0`/`N`, pause/resume and F1 help, then ends with ICCCM normal close (exit0, reaped,6522 source frames). 0.1.4 packaging comes next and needed refreshed license/source pins after the Oct15 host upgrade changed bundled curl, freetype2, libarchive, python, qt6-base and zstd; no package is claimed. `work/verification/test-signing-v014` is a regenerated TEST-ONLY identity. Production publisher/repository/trusted key (awaiting user input), Original High semantic-NULL/shader/GPU/numeric/pixel and full Goal gates remain open.
 
 **POST-RESULT handoff note — outside the signed0.1.4 documentation snapshot (`frozen-docs.json`):** the0.1.4 package now exists and is verified (ledger `post_reboot_v014_final.package_v014`, output `work/verification/original-ui-shadow-fidelity-v014-001`, AppImage SHA-256 `e75eff8f787fa5aed24e037aa5557145c39de7ea9a5fe835f36f8070d7b2c3ad`). A scratch build was byte-identical for all8 artifacts. The Oct15 host-upgrade refresh added libarchive3.8.10 pins from authenticated sources and qt6-base/zstd provenance; OpenSSL and other unknown license terms remain fatal. Consumer PASS: 3 test-key signatures, frozen docs equal packaged docs, inventories equal, real FUSE-mounted Home Play (stale path replaced, native normal exit0, 150 frames, Menu, effective Ultra STQ3/CGM3), user config unchanged. Packaged GL/Vulkan STQ3/STQ0 hardware matrix all pass (640/640, Race, Vulkan validation0) with framebuffers byte-identical to the release-binary run. TEST-ONLY signing; production publisher repository/key still await user input.
 
@@ -292,7 +306,90 @@ Click the white **AYARLAR / Settings** button on the original settings screen or
 Display, Graphics and Effects need **Apply**. Audio, Controls and Interface change at once. After a display change you have 15 s to keep it; otherwise it goes back.
 Settings are saved in `runtime.conf` version 2 ([docs/file-formats.md](docs/file-formats.md#runtimeconf-native-not-original)).
 
-Not yet tested: a real gamepad, and choosing fullscreen from this menu on a desktop with a window manager ([KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md), "0.1.5 (unreleased)").
+The window modes were checked in a private KWin session: windowed, borderless and exclusive Apply → Keep, the 15 s timeout and B to revert all passed (18 checks, `work/agent-pad/wm2/`). A real monitor was not used ([KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md), "0.1.5").
+
+### Gamepad (0.1.5)
+
+Plug in an Xbox-style pad. Turn it on, set the dead zone and vibration on the Controls tab.
+
+| In a race | Button |
+|---|---|
+| Accelerate / brake | RT / LT |
+| Steer | Left stick or d-pad |
+| Jump | A |
+| Hand brake | B |
+| Camera | X |
+| Car ↔ robot | Y |
+| Pause / resume | Start |
+| Help | Back |
+
+In menus: A selects, B goes back, the d-pad moves, LB/RB switch Settings tabs. Vibration follows the original crash camera shake.
+
+Tested with a virtual Xbox 360 pad on a private display: 21 of 21 checks passed, including rumble on a crash (`work/agent-pad/flow3/`). Run the check yourself with `C4_UINPUT_TESTS=1 python3 tools/gamepad_uinput/pad_flow.py --runtime build/citroen-c4-robot --game-dir work/original/app` (about 7 minutes). No real controller was tested.
+
+### Graphics presets: Original (Classic), Enhanced, Ultra (0.1.5)
+
+Pick a preset with `--quality original|enhanced|ultra` or on the Graphics tab. Changing any single option turns the preset into Custom.
+
+- **Original (Classic)** draws what the original game draws. None of the Enhanced options below are used. Before/after 4K captures of this preset stayed byte-identical through every 0.1.5 change, on OpenGL and Vulkan.
+- **Enhanced** adds anti-aliasing, SSAO, PBR materials, internal HDR with bloom and the 0.1.5 options. It runs on OpenGL and Vulkan.
+- **Ultra** is Enhanced plus Vulkan ray-traced reflections, shadows and indirect light. It needs a Vulkan GPU with ray queries.
+- The original game's own 7 selectors (ATQ, MTQ, STQ, CGM, SHQ, ANO, Bloom) are on the Effects tab. They apply on the next start. Since 0.1.5 the original High settings (SHQ 1/2) load and race too.
+
+| Base setting | Original | Enhanced | Ultra |
+|---|---|---|---|
+| Anti-aliasing | none | TAA on Vulkan; MSAA 4× + FXAA on OpenGL | TAA (Vulkan) |
+| SSAO | off | 16 samples | 32 samples |
+| Extra sun shadows | off | low (2 × 1024) | high (4 × 2048) |
+| PBR materials, internal HDR, bloom | off | on | on |
+| Tone map | — | neutral | neutral |
+| Texture filter | original | anisotropic 4× | anisotropic 8× |
+| Original texture tiers (ATQ/MTQ) | 0 | 2 | 2 |
+| Ray tracing (Vulkan) | off | off | reflections, shadows, indirect light; 8 rays per pixel at 100 % |
+
+### Enhanced graphics options (0.1.5)
+
+Every option is its own switch and its own row in Settings. Original never uses them. A value you set yourself always wins over the preset.
+Costs are measured at 3840×2160 on an RX 7900 XTX, Vulkan unless noted, often with other work running on the host. Small costs are within run-to-run noise.
+
+| Setting | CLI flag | Original | Enhanced / Ultra | GPU cost | Evidence |
+|---|---|---|---|---|---|
+| Sharpening | `--sharpen 0..100` | 0 | 40 | about 0.11 ms | `work/agent-postdisplay/` |
+| Depth of field | `--dof on\|off` | off | off | about 0.57 ms | `work/agent-postdisplay/` |
+| Wide-screen HUD | `--hud-layout auto\|centered\|edges` | centered | edges | none | — |
+| Temporal anti-aliasing (Vulkan) | `--taa on\|off` | off | on | TAA pass 0.34 ms; GPU time per frame 4.0 → 3.2 ms against MSAA+FXAA | `work/agent-postdisplay/perf/` |
+| Render scale (Vulkan) | `--render-scale 50..100` | 100 | 100 | saves time: Enhanced GPU time 1.96 ms at 67 %, 1.57 ms at 50 % | `work/agent-postdisplay/fin/` |
+| Motion blur (Vulkan) | `--motion-blur on\|off` | off | off | not measured | — |
+| Soft particles | `--soft-particles on\|off` | off | on | under 0.1 ms; OpenGL about 0.56 ms | `work/build-agent-EnhancedEffects/` |
+| Particle glow | `--particle-glow on\|off` | off | on | too small to measure | `work/build-agent-EnhancedEffects/` |
+| Particle smoothing | `--particle-smoothing on\|off` | off | on | too small to measure | `work/build-agent-EnhancedEffects/` |
+| Vehicle shadows | `--vehicle-shadows on\|off` | off | on | about 0.07 ms | `work/agent-enhancedlighting/` |
+| Soft shadows | `--soft-shadows on\|off` | off | on | about 0.09 ms | `work/agent-enhancedlighting/` |
+| Enhanced water | `--enhanced-water on\|off` | off | on | all three together about 0.007 ms | `work/agent-watersky/` |
+| Atmosphere | `--atmosphere on\|off` | off | on | (see above) | `work/agent-watersky/` |
+| HDR sky | `--hdr-sky on\|off` | off | on | (see above) | `work/agent-watersky/` |
+| Fresnel reflections | `--fresnel-reflections on\|off` | off | on (needs PBR) | under 0.1 ms | `work/agent-enh/` |
+| Specular anti-aliasing | `--specular-aa on\|off` | off | on (needs PBR) | under 0.1 ms | `work/agent-enh/` |
+| Environment reflections | `--environment-reflections on\|off` | off | on (needs PBR) | too small to measure; +9.5 MB video memory, +0.7 s load | `work/agent-enh/` |
+| RT resolution (Vulkan) | `--rt-resolution-scale 100\|75\|50` | — | 100 | saves time, see below | `work/verification/perf-002/PerfVK/r3/` |
+| RT rays per pixel (Vulkan) | `--rt-ray-budget 1..8` | — | Ultra 8 | saves time, see below | `work/verification/perf-002/PerfVK/r3/` |
+| Frame interpolation | `--frame-interpolation auto\|off\|on` | off | on | 0.15 ms per frame + 0.25 ms per tick | `work/build-agent-interp/integ/` |
+
+All of these settings are saved in `runtime.conf` only when you change them. The sections below explain each group.
+
+### Materials: Fresnel, specular anti-aliasing, environment reflections (0.1.5)
+
+```bash
+./build/citroen-c4-robot --game-dir work/original/app --quality enhanced --fresnel-reflections on --specular-aa on --environment-reflections on
+```
+
+- `--fresnel-reflections on|off`: car paint, glass and mirrors keep the original reflection amount when you look at them straight on. At grazing angles they reflect more sky, like a clear coat. Ray-traced reflections follow the same rule, so the Ultra rear window is see-through again.
+- `--specular-aa on|off`: sun highlights get rougher where the surface bumps within one pixel. Bumpy roads and paint stop sparkling.
+- `--environment-reflections on|off`: shiny surfaces without their own reflection map add a soft sky reflection at their own roughness. "Shiny" means the original data gives the surface a highlight; surfaces without one, such as the start-grid barriers, stay as authored. OpenGL gets these sky reflections too.
+
+The sky reflection maps behind these options are built at load: sharpest level 128 px or more, 256 samples per pixel for the blur levels, stored as 16-bit float. On OpenGL, car paint, glass and the bridge cables use them with Fresnel, like Vulkan. OpenGL blends the coat in sRGB and Vulkan in linear light, so OpenGL paint looks slightly darker.
+
+All three need PBR. Their rows on the Effects tab ("Materials") are greyed out until PBR is on.
 
 ### Frame interpolation (0.1.5)
 
@@ -354,7 +451,7 @@ Enhanced and Ultra turn all three on. Original and Custom leave them off. All th
 
 Enhanced and Ultra turn both on. Original and Custom leave them off. Both work on OpenGL and Vulkan, are rows of the Effects tab ("Lighting") and need **Apply**. On OpenGL the vehicle map uses the raster shadow size (1024 for Low, 2048 for High). Measured at 3840×2160 Vulkan Enhanced on an RX 7900 XTX with the host under load: vehicle shadows cost about 0.07 ms per frame (0.03 ms shadow pass), soft shadows about 0.09 ms more. With both off the frame is byte-identical to a build without them, and the Original preset never uses either.
 
-### Ray-tracing resolution and ray budget (Vulkan)
+### Ray-tracing resolution and ray budget (Vulkan, 0.1.5)
 
 ```bash
 ./build/citroen-c4-robot --game-dir work/original/app --quality ultra --rt-resolution-scale 75 --rt-ray-budget 4
@@ -397,9 +494,10 @@ C4_UI_PACK=/path/to/pack ./build/citroen-c4-robot --game-dir work/original/app
 
 You can also set `ui_pack` in `runtime.conf` or use the Interface tab. `C4_UI_PACK` wins over both.
 The folder must contain `manifest.json`. An image is replaced only when the SHA-256 of your original image matches the manifest; otherwise the original is kept and a log line says why. Only the GPU texture changes: sizes, hit boxes and layout stay original.
+The pack built for testing restores 171 of the 182 UI images with GPT Image 2; fonts and flat images stay original (`work/ui-enhance/pack/manifest.json`).
 Verified on OpenGL at 3840×2160. Not run on Vulkan yet.
 
-### High-resolution original textures and the Enhanced world texture pack
+### High-resolution original textures and the Enhanced world texture pack (0.1.5)
 
 The original game ships its own high-resolution texture tiers. Enhanced and Ultra use them by default (`source_atq 2`, `source_mtq 2`): car and robot paint, buildings and roads load at up to 4× the original release size. Original and Custom keep tier 0. A value you set yourself always wins, including 0. As in the original game, MTQ 2 also doubles the particle budget, so effect randomness changes. Driving does not.
 
@@ -408,6 +506,9 @@ The optional world texture pack adds AI-restored versions of textures that stay 
 ```bash
 ./build/citroen-c4-robot --game-dir work/original/app --quality enhanced --world-texture-pack /path/to/pack
 ```
+
+Status of the pack built for testing: 14 of 34 target textures are restored (12 with GPT Image 2, 2 with Nano Banana 3). The image services hit their usage limits; the rest can be made after the GPT Image 2 quota resets on 2026-12-22 00:32 UTC. Finished textures are skipped on the next run. Measured cost: about +66 MB of Vulkan uploads, no FPS change beyond noise ([evidence](work/world-pack/evidence/)).
+Tier 2 itself costs about 4 % FPS at 4K on OpenGL and Vulkan and raises Vulkan texture uploads from 69.5 MB to 318.7 MB (`work/world-pack/evidence/`, EnhancedTexturePack report).
 
 You can also set `world_texture_pack "DIR"` in `runtime.conf`; `C4_WORLD_TEXTURE_PACK` replaces the folder. `world_texture_pack_enabled` (`auto`, `off` or `on`; also the "Enhanced world textures" row on the Effects tab) decides whether it is used: `auto` is off for the Original preset. A texture is replaced only when the SHA-256 of the texture you actually loaded matches the manifest. Sizes, UVs and alpha behave as in the original texture.
 
@@ -483,6 +584,64 @@ Each tool prints JSON to stdout and needs `--game-dir`:
 
 On the reference install: 1988 assets, 1947 loaded, 41 unsupported (no decoder), 0 malformed, 73 of 73 files match the manifest, about 2.8 s ([evidence](work/verification/asset-validate-015/validate-assets.json)).
 "Unsupported" means the port has no decoder for that file, for example Windows executables. Details: [docs/file-formats.md](docs/file-formats.md#checking-your-own-files).
+
+### Performance (0.1.5)
+
+Measured at 3840×2160 on a Ryzen 9 9950X3D with an RX 7900 XTX (RADV), vsync off, no frame limit, median of 3 warm runs. Other work was running on the host (load average 4–15), so treat small differences as noise.
+
+| Preset | Renderer | Avg FPS | 1 % low | Evidence |
+|---|---|---|---|---|
+| Original (Classic) | OpenGL | 691 (was 196) | 172 | [PerfGL report](work/verification/perf-002/PerfGL/report.md) |
+| Original (Classic) | Vulkan | 938 (was 226) | 331 | [PerfVK report](work/verification/perf-002/PerfVK/report.md) |
+| Enhanced | OpenGL | 271 | 119 | [PerfGL report](work/verification/perf-002/PerfGL/report.md) |
+| Enhanced, MSAA + FXAA | Vulkan | 233 (was 122) | 195 | [PerfVK round 2](work/verification/perf-002/PerfVK/r2/report.md) |
+| Enhanced, TAA (the new default) | Vulkan | not recorded; GPU time per frame 4.0 → 3.2 ms against MSAA + FXAA | not recorded | `work/agent-postdisplay/perf/` |
+| Ultra, RT at 100 % (default) | Vulkan | 13 | 11–12 | [PerfVK round 3](work/verification/perf-002/PerfVK/r3/report.md) |
+| Ultra, RT at 75 % | Vulkan | 19 | 17 | [PerfVK round 3](work/verification/perf-002/PerfVK/r3/report.md) |
+| Ultra, RT at 50 % | Vulkan | 28 | 25 | [PerfVK round 3](work/verification/perf-002/PerfVK/r3/report.md) |
+
+- The Original preset reaches the 240 FPS target on average with a wide margin. Its 1 % lows are the frames that also run a 32 Hz game tick (about 1.1 ms per tick, [evidence](work/verification/perf-002/PerfGL/tick/report.md)).
+- Ultra is limited by ray tracing: 8 rays per pixel at native 4K. Lower `--rt-resolution-scale` or `--rt-ray-budget` for more speed; glossy surfaces then look grainier.
+- These runs were made before the last Enhanced options landed. Each new option was measured on its own (see [Enhanced graphics options](#enhanced-graphics-options-015)).
+- Measure your own machine with `--benchmark` or `tools/benchmark_native.py`.
+
+### Ghosts, leaderboard and the historical ghost (0.1.5)
+
+The original game kept only one ghost on your PC (`bhlt.rc4`). Its online rankings lived on a server that is gone. 0.1.5 adds an offline record book instead.
+
+- **Leaderboard.** Every finished race is saved: time, date, checkpoint splits, player name, car colour and ghost choice.
+- **Kept ghosts.** The ghosts of your 20 newest races and your best race are kept in the original `bhlt.rc4` format.
+- **Launcher tab "Ghosts and records".** View the leaderboard. Export a ghost. Import a ghost file: it is checked first and never replaces your active ghost by itself. Pick which kept ghost the in-game "BİLGİSAYARIMDAKİ 1." slot races next; you confirm, and the old file is kept as `bhlt.rc4.bak`.
+- **Historical server #1 ghost (opt-in).** "Add historical server #1 ghost…" converts the ghost inside your own `C4.wrs` (`twhlt.rc4`): player `n.a.n.o`, 03:37.597. It was the server's best when the game shipped. The conversion loses nothing. It is an offline copy, not a current ranking, and it is raced only if you pick it.
+
+Ghost files are only ever copied byte for byte. Files are stored in `$XDG_DATA_HOME/citroen-c4-robot/` ([format](docs/file-formats.md#local-leaderboard-and-ghost-library-native-not-original)).
+The confirm dialogs were tested by the launcher tests, not clicked through by a person.
+
+### Launcher tabs
+
+| Tab | What it does |
+|---|---|
+| Home | Play, version and status |
+| Installation | import from the installer or a game folder, Repair, Validate assets, first-time setup guide |
+| Graphics | renderer, preset and quality options, resolution presets |
+| Updates | signed updates, release notes, rollback |
+| Settings | launcher language (English/Turkish), locations, extra game launch arguments |
+| Game | window mode, refresh rate, motion smoothing, game language, HUD layout, gamepad, dead zone, vibration, key layout, UI pack, world texture pack |
+| Ghosts and records | leaderboard, ghost import/export, the ghost raced next, the historical server ghost |
+| Logs | one `game-*.log` per launch (newest 20 kept) and `launcher.log` |
+
+The Game tab reads and writes `runtime.conf` with the game's own code, so the launcher and the game never disagree about a setting.
+
+### Settings file and rolling back (0.1.5)
+
+The game stores its settings in `$XDG_CONFIG_HOME/citroen-c4-robot/runtime.conf` (usually `~/.config/citroen-c4-robot/runtime.conf`).
+
+- 0.1.5 writes version 2. A version 1 file from 0.1.4 loads and is upgraded on the next save. The old file is kept as `runtime.conf.v1.bak`.
+- A file written by a newer release still loads. Keys this release does not know are kept and written back unchanged.
+- **Rolling back to 0.1.4** with "Rollback native version" in the launcher: your 0.1.5 settings move to `runtime.conf.v2.bak`, and `runtime.conf.v1.bak` comes back (or 0.1.4 starts with its defaults). Nothing is deleted. The 0.1.5 launcher then asks you to restart into the 0.1.4 launcher.
+- **Going forward to 0.1.5 again** puts the 0.1.5 settings back.
+
+Tested by `runtime-settings`, `updater-safety` and `launcher-smoke`. Format details: [docs/file-formats.md](docs/file-formats.md#runtimeconf-native-not-original).
 
 ### GPU source views and explicit runtime-upload diagnostics (source stage)
 
@@ -694,7 +853,7 @@ The Settings offline-release directory uses the same production signature/activa
 
 The separate `--smoke` path exercises shown **offscreen** widgets, tabs, English/Turkish strings, temporary-XDG save/reload and a synthetic validator fixture; it is not installation or live-host screenshot proof. The new `--integration` uses the actual installer or raw original directory and native signed packages, with corrupted package copies only as negative checks. Launcher settings use atomic Qt `AppConfigLocation` (`CitroenC4Robot/c4-launcher/launcher.json`); runtime config is separate. Import/Repair creates fresh UUID asset roots and preserves the prior validated root on failure. Empty repository/key fails closed; host-compatible native ELF selection prefers signed updater `current/bin` when configured.
 
-**Launcher additions (0.1.5):** the launcher can run **Validate assets** on the selected game folder and shows the real exit code and counts. Each game launch writes `game-*.log` to `$XDG_STATE_HOME/citroen-c4-robot/logs` (or `~/.local/state/citroen-c4-robot/logs`); the newest 20 are kept and shown on the **Logs** tab. You can also add extra launch arguments, and the launcher detects an existing installation and offers a first-time setup guide and resolution presets. `launcher-smoke` and `launcher-validate-original` passed in the 38/38 run ([log](work/verification/integration-ctest-001.log)). The integration scenario above was not re-run after the `runtime.conf` version 2 change.
+**Launcher additions (0.1.5):** the launcher can run **Validate assets** on the selected game folder and shows the real exit code and counts. Each game launch writes `game-*.log` to `$XDG_STATE_HOME/citroen-c4-robot/logs` (or `~/.local/state/citroen-c4-robot/logs`); the newest 20 are kept and shown on the **Logs** tab. You can also add extra launch arguments, and the launcher detects an existing installation and offers a first-time setup guide and resolution presets. `launcher-smoke` and `launcher-validate-original` passed in the 45-test run ([log](work/verification/integration-ctest-005.log)). All launcher tabs are listed in [Launcher tabs](#launcher-tabs). The integration scenario above was not re-run after the `runtime.conf` version 2 change.
 
 ### Recovered source-logic diagnostics
 
