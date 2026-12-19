@@ -666,6 +666,19 @@ struct GameRenderBridge::Impl {
             if (binding.cached_angles_after_draw_known)
                 cache.cached_angles = binding.cached_angles_after_draw;
         }
+        // Model draw 10050570 -> 10049e60 -> 10046fb0 sets RS22 from 101e5a60 (10046280):
+        // CCW3 for a positive focal product without VIEW CULL_CW 0x20000, else CW2.
+        // multi_texture*/water_entskin passes state CullMode=None.
+        const std::uint32_t model_cull = sprite_view.focal_x * sprite_view.focal_y > 0
+            && !(sprite_view.flags & 0x20000u) ? 3u : 2u;
+        for (auto& instance : scene.instances) {
+            if (!instance.source_entity || instance.source_sprite) continue;
+            const auto technique = instance.material_state.technique;
+            const bool pass_cull_none = technique == rendering::MaterialTechnique::Water ||
+                (technique >= rendering::MaterialTechnique::Terrain4A &&
+                 technique <= rendering::MaterialTechnique::Terrain5C);
+            instance.source_cull_mode = pass_cull_none ? 1u : model_cull;
+        }
         for (auto& entity : entities) {
             const auto skin = context.visuals[entity.id].skin;
             if (entity.palette_skin != skin) {

@@ -884,6 +884,7 @@ void synchronize_source_sprite(RenderScene& scene, std::uint32_t entity,
             : SourceSpriteUnavailable::CachedEulerUnknown;
         instance.source_sprite_state_known = false;
         instance.flags = pose.authored_flags;
+        instance.source_sprite_draw_overlay = false;
         instance.native_prepared_inactive = scene.world->entities.at(entity).native_prepared_inactive;
         binding->state_cached = false;
         binding->cached_angles_after_draw_known = false;
@@ -939,6 +940,7 @@ void synchronize_source_sprite(RenderScene& scene, std::uint32_t entity,
     const auto matrix = assets::world_entity_transform(transform);
     instance.model_to_world = matrix;
     instance.flags = pose.authored_flags | ((pose.internal_flags & 0x20000) ? 0u : 0x1000u);
+    instance.source_sprite_draw_overlay = !(pose.authored_flags & 0x1000u) && !(pose.internal_flags & 0x20000);
     instance.native_prepared_inactive = scene.world->entities.at(entity).native_prepared_inactive;
     instance.source_sprite_no_depth_write = (pose.internal_flags & 0x20000) != 0;
     instance.source_cull_mode = !(pose.authored_flags & 0x400000) ? 1u

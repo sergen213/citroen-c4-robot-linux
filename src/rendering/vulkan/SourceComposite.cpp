@@ -110,6 +110,7 @@ struct SourceComposite::Impl {
     std::array<std::uint64_t,4> ui_image_counts{};
     void* post_user{};
     Postprocess postprocess{};
+    GpuTimeline* timeline{};
 
     explicit Impl(const Context& context) : c(context) {
         try {
@@ -1070,12 +1071,14 @@ struct SourceComposite::Impl {
         fullscreen(command,scene_copy,pass_sets[0]);
         if (frame.effects) draw_effects(command,*frame.effects);
         vkCmdEndRenderPass(command); scene.image.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        if (timeline) timeline->mark(command,"scene_copy_effects");
         Output input{scene.image.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,0};
         if (postprocess) {
             input = postprocess(post_user,frame,command,scene.image.view,position,normal);
             if (!input.view || (input.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && input.layout != VK_IMAGE_LAYOUT_GENERAL))
                 throw std::runtime_error("Native quality returned invalid composition output");
             diag.post_passes += input.post_passes;
+            if (timeline) timeline->mark(command,"post_other");
         }
         const bool enabled = frame.bloom && frame.bloom->enabled;
         if (enabled) {
@@ -1097,10 +1100,12 @@ struct SourceComposite::Impl {
         fullscreen(command,compose_pipelines[enabled ? 4 : 0],pass_sets[4]);
         if (enabled) ++diag.source_bloom_passes;
         vkCmdEndRenderPass(command); final_scene.image.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        if (timeline) timeline->mark(command,"source_bloom_compose");
         if (frame.overlay && (!frame.overlay->quads.empty() || !frame.overlay->meshes.empty())) {
             begin_pass(command,ui_pass,ui_framebuffer,extent);
             draw_ui(command,*frame.overlay);
             vkCmdEndRenderPass(command);
+            if (timeline) timeline->mark(command,"ui");
         }
         write_set(pass_sets[5],final_scene.image.view,linear_sampler);
         begin_pass(command,swap_pass,swap_framebuffer,extent);
@@ -1144,6 +1149,7 @@ void SourceComposite::record(const FrameSnapshot& frame, VkCommandBuffer command
                              VkImageLayout layout, VkFramebuffer swap, VkImageView position, VkImageView normal) {
     impl_->record(frame,command,base,layout,swap,position,normal);
 }
+void SourceComposite::set_timeline(GpuTimeline* timeline) noexcept { impl_->timeline = timeline; }
 void SourceComposite::set_postprocess(void* user, Postprocess postprocess) noexcept {
     impl_->post_user = user; impl_->postprocess = postprocess;
 }

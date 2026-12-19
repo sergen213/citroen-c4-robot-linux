@@ -4,6 +4,7 @@
 #include "rendering/SourceLighting.hpp"
 #include "VulkanShaderData.hpp"
 #include "VulkanDispatch.hpp"
+#include "GpuTimeline.hpp"
 #include <array>
 #include <filesystem>
 #include <memory>
@@ -38,6 +39,7 @@ public:
     // Caller has waited the single in-flight fence before prepare/destruction.
     void prepare(VkExtent2D, const quality::ResolvedGraphics&);
     void record_shadows(VkCommandBuffer, const FrameSnapshot&, const SourceLightingState&, void*, ShadowDraw);
+    void set_timeline(GpuTimeline*) noexcept;
     // Color/normal are shader-readable; depth is the actual resolved hardware
     // depth view in DEPTH_STENCIL_READ_ONLY_OPTIMAL (owner transitions after
     // effects). Run before source bloom/UI/gamma, with genuine HDR color only.

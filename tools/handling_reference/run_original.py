@@ -236,6 +236,7 @@ def inside(args):
                         (19, "no-ghost", 640, 555, True), (27, "start-offline-race", 640, 586, True)]}]
         for stage in stages:
             stage["ref_pixels"] = np.asarray(Image.open(stage["ref"]).convert("L"), dtype=float)
+        dialog_ref = np.asarray(Image.open("/dialog-ref.png").convert("L"), dtype=float)
         clicks = []
         next_probe = 2.0
         pre_go_hold_at = None
@@ -274,6 +275,15 @@ def inside(args):
                     diff = float(np.abs(crop - stage["ref_pixels"]).mean())
                     report.setdefault("screen_probes", []).append(
                         {"stage": stage["name"], "seconds": round(now, 2), "mean_abs_diff": round(diff, 2)})
+                    if stage["name"] == "menu" and diff >= stage["threshold"]:
+                        # The offline-scores "Evet" click can land before its dialog is drawn (one
+                        # run stayed on it for 480 s); while that dialog is still up, click it again.
+                        dcrop = np.asarray(Image.open(probe).convert("L").crop((460, 400, 820, 560)), dtype=float)
+                        if float(np.abs(dcrop - dialog_ref).mean()) < 10:
+                            rc = obs.command(["/usr/bin/xdotool", "mousemove", "605", "534", "click", "1"],
+                                             "/scratch/click-offline-scores-yes-retry.log", env=env)
+                            report["events_sent"].append({"click": "offline-scores-yes-retry", "seconds": round(now, 3),
+                                                          "exit": rc})
                     if diff < stage["threshold"]:
                         report[stage["name"] + "_ready_seconds"] = round(now, 3)
                         clicks = [(now + dt, *rest) for dt, *rest in stage["clicks"]]
@@ -413,6 +423,8 @@ def main():
     parser.add_argument("--capture-interval", type=float, default=2.0)
     parser.add_argument("--lp-threads", type=int, default=6)
     parser.add_argument("--sampler", type=Path, default=ROOT / "work/verification/handling-001/bin/handling_sampler.exe")
+    parser.add_argument("--dialog-ref", type=Path, default=ROOT / "work/verification/handling-001/ref/offline-dialog-crop.png",
+                        help="360x160 grey crop (460,400)-(820,560) of the launcher offline-scores dialog")
     parser.add_argument("--no-audio", action="store_true",
                         help="no audio device (snd_playing() always 0; latches audio-coupled flags)")
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
@@ -437,6 +449,7 @@ def main():
                "--ro-bind", str(args.plan.resolve()), "/plan.json",
                "--ro-bind", str(args.menu_ref.resolve(strict=True)), "/menu-ref.png",
                "--ro-bind", str(args.launcher_ref.resolve(strict=True)), "/launcher-ref.png",
+               "--ro-bind", str(args.dialog_ref.resolve(strict=True)), "/dialog-ref.png",
                "--ro-bind", str(Path(__file__).resolve().parent / "pipewire-null.conf"), "/pipewire-null.conf"]
     for path in ["/etc/fonts", "/etc/ld.so.cache"]:
         if Path(path).exists():

@@ -36,6 +36,8 @@ struct VulkanBackendDiagnostics {
     bool gpu_timing_available{};
     std::uint64_t gpu_frame_ns{}, gpu_total_ns{}, gpu_timed_frames{}, ui_draw_calls{};
     std::uint64_t gpu_median_ns{}, gpu_p95_ns{}, gpu_distribution_samples{};
+    struct GpuPassTiming { std::string name; std::uint64_t median_ns{}, p95_ns{}, total_ns{}, frames{}; };
+    std::vector<GpuPassTiming> gpu_passes; // Spans between consecutive timeline marks, by closing label.
     std::uint64_t upload_submissions{}, upload_completed{}, upload_bytes{}, upload_backpressure_waits{}, upload_readiness_waits{}, upload_peak_pending{}, upload_peak_bytes{};
     std::uint64_t upload_gpu_total_ns{}, upload_gpu_samples{}, upload_gpu_median_ns{}, upload_gpu_p95_ns{};
     std::uint64_t frame_upload_copies{}, frame_upload_bytes{};

@@ -136,6 +136,7 @@ constexpr VkDeviceSize CounterBytes = 6 * sizeof(std::uint32_t);
 struct RayTracing::Impl {
     RayTracingContext context;
     std::uint32_t requested{}, effects{}, frame_index{}, capacity{};
+    GpuTimeline* timeline{};
     std::string reason;
     std::vector<RayTracingMesh> meshes;
     std::vector<RayTracingTexture> textures;
@@ -1008,6 +1009,12 @@ struct RayTracing::Impl {
             return {};
         }
         if (failed_source_draw_revision == frame.scene.source_draw_revision) return {};
+        if (!requested) {
+            // Capability-only pipelines: nothing would read the instance cache or TLAS.
+            effects = 0;
+            reason = "Hardware ray-query pipelines prepared for capabilities; ray-effect dispatch disabled";
+            return {};
+        }
         if (frame.instances.size() > capacity) throw std::runtime_error("RT frame instance count exceeds cached scene capacity");
         if (!cache_instances(frame, cache_tlas_dirty) || !cache_source_visuals(frame)) {
             failed_source_draw_revision = frame.scene.source_draw_revision;
@@ -1065,6 +1072,7 @@ struct RayTracing::Impl {
             tlas_built = pending_tlas_build = true;
             cache_tlas_dirty = false;
         }
+        if (timeline) timeline->mark(command, "rt_build");
         if (!fallback_environment_initialized) {
             transition(command, fallback_environment.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 6);
@@ -1091,6 +1099,7 @@ struct RayTracing::Impl {
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, rt_pipeline_layout, 0, 1, &rt_set, 0, nullptr);
         vkCmdPushConstants(command, rt_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
         vkCmdDispatch(command, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+        if (timeline) timeline->mark(command, "rt_trace");
         VkImageView output = raw.view;
         pending_denoise_passes = 0;
         if (actual_denoising == quality::Denoising::Off) {
@@ -1161,6 +1170,7 @@ struct RayTracing::Impl {
             history_color_layout[history_index] = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             output = history_color[history_index].view;
             history_valid = history_written = true;
+            if (timeline) timeline->mark(command, "rt_denoise");
         }
         VkBufferMemoryBarrier readback{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
         readback.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; readback.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
@@ -1291,6 +1301,7 @@ RayTracingOutput RayTracing::record(const FrameSnapshot& frame, VkCommandBuffer 
 bool RayTracing::supported() const noexcept { return impl_->active; }
 std::uint32_t RayTracing::enabled_effects() const noexcept { return impl_->effects; }
 std::uint32_t RayTracing::requested_effects() const noexcept { return impl_->requested; }
+void RayTracing::set_timeline(GpuTimeline* timeline) noexcept { impl_->timeline = timeline; }
 std::uint32_t RayTracing::available_effects() const noexcept { return supported() ? 7u : 0u; }
 bool RayTracing::high_quality() const noexcept { return impl_->active && impl_->effects && impl_->high_quality; }
 quality::Denoising RayTracing::denoising_mode() const noexcept { return impl_->denoising_mode(); }

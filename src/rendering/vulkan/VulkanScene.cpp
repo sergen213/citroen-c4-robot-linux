@@ -76,6 +76,7 @@ struct VulkanScene::Impl {
         MaterialTechnique technique{};
         // Replayed diagnostics, in original order: fallback reason writes, then shadow notes.
         std::array<std::uint8_t,20> reason_ops{}; std::uint8_t reason_op_count{}; bool caster_missing{},sun_unbound{},valid{};
+        std::uint64_t lighting_serial{}; // prepare_serial that last wrote this slot's lighting.
     };
     struct MaterialBinding { VkDescriptorSet set{},shadow_set{}; VulkanMaterial value{}; std::array<VkDescriptorImageInfo,12> images{}; std::array<VkDescriptorBufferInfo,6> buffers{}; std::array<RasterState,5> raster{}; std::string source_material; bool initialized{},shadow_caster{}; MaterialMemo memo; };
     // Frame-wide inputs of material preparation besides the per-instance memo.
@@ -84,6 +85,9 @@ struct VulkanScene::Impl {
         std::uint32_t shadow_cascades,texture_filtering; std::uint8_t effects_enabled,visuals,supplemental_shadows,pbr;
     };
     MaterialFrameKey material_frame_key{};
+    // Last frame's lighting state: when only its view fields moved, every slot's lighting
+    // changes exactly in source_lighting_uniforms' verbatim copies of those fields.
+    SourceLightingState previous_lighting{};std::uint64_t prepare_serial{};
     std::uint64_t material_epoch{1}; // Bumped whenever textures, meshes, environments or settings change.
     struct PipelineKey {
         bool shadow{},blend{},depth_test{},depth_write{}; BlendFactor source{},destination{};
@@ -148,6 +152,7 @@ struct VulkanScene::Impl {
     SourceLightingState lighting{};
     std::unique_ptr<VulkanRasterTarget> target;
     std::unique_ptr<QualityPasses> quality_passes;
+    GpuTimeline timeline; // Per-pass GPU spans of the frame command buffer.
     std::unique_ptr<SourceComposite> composite;
     std::unique_ptr<RayTracing> rays;
     quality::GraphicSettings settings;
@@ -327,6 +332,8 @@ struct VulkanScene::Impl {
     void create_rays(std::span<const RayTracingMesh> meshes={});
     void create_device(); void create_descriptors(); void create_swapchain(); void destroy_swapchain() noexcept;
     void create_passes(); void prepare_materials(const FrameSnapshot&); void apply_materials(); void ensure_materials(std::size_t);
+    void record_geometry_commands();
+    std::array<VkCommandBuffer,2> geometry_commands{}; unsigned geometry_index{};
     // prepare_materials runs before the previous frame's fence and only touches CPU state;
     // apply_materials performs the queued GPU-visible writes once that frame completed.
     std::vector<std::uint32_t> pending_material_writes,pending_descriptor_writes;
@@ -337,16 +344,6 @@ struct VulkanScene::Impl {
     struct LightingWrite { std::uint32_t slot{},lines{}; };
     std::vector<LightingWrite> pending_lighting_writes;
     bool pending_material_identity_change{};
-    std::uint64_t perfvk_wait_ns{},perfvk_waits{},perfvk_draw_ns{}; // PERFVK-TEMP
-    std::array<std::chrono::steady_clock::time_point,10> perfvk_marks{};std::chrono::steady_clock::time_point perfvk_last_end{};unsigned perfvk_printed{}; // PERFVK-TEMP
-    void perfvk_report(){ // PERFVK-TEMP
-        const auto us=[](auto a,auto b){return double(std::chrono::duration_cast<std::chrono::nanoseconds>(b-a).count())/1e3;};
-        const double total=perfvk_last_end.time_since_epoch().count()?us(perfvk_last_end,perfvk_marks[9]):0;
-        if(total>3000&&diag.frames>12000&&perfvk_printed<400){++perfvk_printed;std::fprintf(stderr,"PERFVKSPIKE frame=%llu total=%.0f outside=%.0f prep=%.0f wait=%.0f apply=%.0f acq=%.0f uploads=%.0f geom=%.0f rest=%.0f submit=%.0f present=%.0f\n",(unsigned long long)diag.frames,total,us(perfvk_last_end,perfvk_marks[0]),us(perfvk_marks[0],perfvk_marks[1]),us(perfvk_marks[1],perfvk_marks[2]),us(perfvk_marks[2],perfvk_marks[3]),us(perfvk_marks[3],perfvk_marks[4]),us(perfvk_marks[4],perfvk_marks[5]),us(perfvk_marks[5],perfvk_marks[6]),us(perfvk_marks[6],perfvk_marks[7]),us(perfvk_marks[7],perfvk_marks[8]),us(perfvk_marks[8],perfvk_marks[9]));}
-        if(total>0){perfvk_phase[0]+=us(perfvk_last_end,perfvk_marks[0]);for(int k=1;k<10;++k)perfvk_phase[k]+=us(perfvk_marks[k-1],perfvk_marks[k]);++perfvk_phase_frames;}
-        perfvk_last_end=perfvk_marks[9];
-    }
-    std::array<double,10> perfvk_phase{};std::uint64_t perfvk_phase_frames{}; // PERFVK-TEMP
     Image upload_gpu_texture(const assets::GpuImage&);
     Image generate_mips(const Image&,bool count_generation);
     void prepare_filtering();
@@ -423,6 +420,8 @@ struct VulkanScene::Impl {
         summarize(upload_samples,upload_sample_count,diag.upload_gpu_median_ns,diag.upload_gpu_p95_ns);
         summarize(dispatch.pipeline_creation_ns,dispatch.pipeline_creation_calls,diag.pipeline_creation_median_ns,diag.pipeline_creation_p95_ns);
         diag.gpu_distribution_samples=std::min(gpu_sample_count,gpu_samples.size());
+        diag.gpu_passes.clear();
+        for(const auto& pass:timeline.passes())diag.gpu_passes.push_back({pass.name,pass.median_ns,pass.p95_ns,pass.total_ns,pass.frames});
     }
 };
 
@@ -456,6 +455,7 @@ void VulkanScene::Impl::initialize(SDL_Window* win,bool synchronize,std::uint32_
     create_device();
     VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO}; pool.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pool.queueFamilyIndex=graphics_family; check(vkCreateCommandPool(device,&pool,nullptr,&command_pool),"create command pool");
     VkCommandBufferAllocateInfo commands{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO}; commands.commandPool=command_pool; commands.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY; commands.commandBufferCount=1; check(vkAllocateCommandBuffers(device,&commands,&command),"allocate frame command");
+    commands.level=VK_COMMAND_BUFFER_LEVEL_SECONDARY; commands.commandBufferCount=std::uint32_t(geometry_commands.size()); check(vkAllocateCommandBuffers(device,&commands,geometry_commands.data()),"allocate geometry commands");
     VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; fence_info.flags=VK_FENCE_CREATE_SIGNALED_BIT; check(vkCreateFence(device,&fence_info,nullptr,&fence),"create frame fence");
     VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO}; check(vkCreateSemaphore(device,&semaphore,nullptr,&acquired),"create acquisition semaphore");
     VkSamplerCreateInfo sampling{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO}; sampling.magFilter=sampling.minFilter=VK_FILTER_LINEAR; sampling.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST; sampling.addressModeU=sampling.addressModeV=sampling.addressModeW=VK_SAMPLER_ADDRESS_MODE_REPEAT; sampling.maxLod=0; check(vkCreateSampler(device,&sampling,nullptr,&sampler),"create texture sampler");
@@ -479,7 +479,7 @@ void VulkanScene::Impl::initialize(SDL_Window* win,bool synchronize,std::uint32_
     neutral_barrier.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;neutral_barrier.newLayout=neutral_shadow_layout;neutral_barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;neutral_barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
     vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,0,nullptr,0,nullptr,1,&neutral_barrier);finish_upload();
     target=std::make_unique<VulkanRasterTarget>(VulkanRasterTarget::Context{physical,device});
-    quality_passes=std::make_unique<QualityPasses>(QualityPasses::Context{physical,device,shaders,pipeline_cache});
+    quality_passes=std::make_unique<QualityPasses>(QualityPasses::Context{physical,device,shaders,pipeline_cache});quality_passes->set_timeline(&timeline);
     create_descriptors();
     create_swapchain();
 }
@@ -577,7 +577,7 @@ void VulkanScene::Impl::create_rays(std::span<const RayTracingMesh> meshes) {
     try{
         if(scene)rays=std::make_unique<RayTracing>(context,*scene,meshes,ray_textures,shaders,diag.rt_requested);
         else{static const RenderScene empty_capability_metadata;rays=std::make_unique<RayTracing>(context,empty_capability_metadata,meshes,ray_textures,shaders,diag.rt_requested);}
-        diag.rt_enabled=rays->enabled_effects();diag.rt_supported_effects=rays->available_effects();diag.rt_fallback_reason=rays->fallback_reason();diag.rt_triangles=rays->triangles();diag.rt_instances=rays->instances();
+        rays->set_timeline(&timeline);diag.rt_enabled=rays->enabled_effects();diag.rt_supported_effects=rays->available_effects();diag.rt_fallback_reason=rays->fallback_reason();diag.rt_triangles=rays->triangles();diag.rt_instances=rays->instances();
     }catch(const std::exception& error){
         if(preparing_settings)throw;
         check(vkDeviceWaitIdle(device),"wait failed ray-query setup");rays.reset();diag.rt_enabled=diag.rt_supported_effects=0;diag.rt_fallback_reason=std::string("Hardware ray-query setup failed; Original raster retained: ")+error.what();
@@ -665,7 +665,7 @@ void VulkanScene::Impl::create_device() {
     dispatch.scene_pipeline_cache=pipeline_cache;
     if(diag.pipeline_cache_load_status=="loaded")diag.pipeline_cache_loaded_bytes=stored.bytes.size();
     diag.pipeline_cache_load_ns=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-cache_start).count());
-    if(timestamp_bits){VkQueryPoolCreateInfo queries{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};queries.queryType=VK_QUERY_TYPE_TIMESTAMP;queries.queryCount=3;check(vkCreateQueryPool(device,&queries,nullptr,&timestamp_pool),"create GPU timestamp pool");diag.gpu_timing_available=true;}
+    if(timestamp_bits){VkQueryPoolCreateInfo queries{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};queries.queryType=VK_QUERY_TYPE_TIMESTAMP;queries.queryCount=3;check(vkCreateQueryPool(device,&queries,nullptr,&timestamp_pool),"create GPU timestamp pool");diag.gpu_timing_available=true;timeline.create(device,timestamp_bits,timestamp_period);}
 }
 
 void VulkanScene::Impl::create_descriptors() {
@@ -841,7 +841,7 @@ void VulkanScene::Impl::create_swapchain() {
     if(scene)for(const auto& entity:scene->instances){
         for(const bool effects_enabled:{false,true}){
             const auto draw=original_material_draw_state(entity.material_state,effects_enabled);
-            for(const auto& pass:draw.passes){const auto raster=effective_raster(entity,pass);pipeline({false,raster.blend,raster.depth_test,raster.depth_write,raster.source_blend,raster.destination_blend,entity.source_cull_mode,false,auxiliary_outputs()});if(supplemental_shadows_allowed()&&effective.shadow_cascades&&this->capabilities.max_shadow_cascades)pipeline({true,false,true,true,raster.source_blend,raster.destination_blend,entity.source_cull_mode});}
+            for(const auto& pass:draw.passes){const auto raster=effective_raster(entity,pass);pipeline({false,raster.blend,raster.depth_test,raster.depth_write,raster.source_blend,raster.destination_blend,entity.source_cull_mode,false,auxiliary_outputs()});if(supplemental_shadows_allowed()&&effective.shadow_cascades&&this->capabilities.max_shadow_cascades)pipeline({true,false,true,true,raster.source_blend,raster.destination_blend,entity.source_sprite?entity.source_cull_mode:1u});}
         }
     }
     if(scene&&scene->sky)for(const auto& face:scene->sky->faces){
@@ -873,7 +873,7 @@ void VulkanScene::Impl::ensure_composite() {
     context.quality_matrices={globals_buffer.handle,0,128};context.lighting_uniform={lighting_buffer.handle,0,sizeof(SourceLightingUniforms)};
     composite=std::make_unique<SourceComposite>(context);
     composite->resize(extent,target->depth().view,target->depth_format(),swap_format,compose_pass,target->color().format);
-    composite->set_postprocess(this,&Impl::postprocess);
+    composite->set_postprocess(this,&Impl::postprocess);composite->set_timeline(&timeline);
 }
 
 bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesystem::path& capture) {
@@ -883,15 +883,10 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
     if(&frame.scene!=scene)throw std::runtime_error("Vulkan frame changed cached scene identity");
     // CPU-only material preparation overlaps the previous frame's GPU work; everything
     // that touches resources that frame may still read waits for its fence first.
-    const auto perfvk_draw_t0=std::chrono::steady_clock::now(); // PERFVK-TEMP
-    struct PerfvkDrawTimer{Impl& self;std::chrono::steady_clock::time_point t0;~PerfvkDrawTimer(){self.perfvk_draw_ns+=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-t0).count());}} perfvk_timer{*this,perfvk_draw_t0}; // PERFVK-TEMP
-    perfvk_marks[0]=std::chrono::steady_clock::now(); // PERFVK-TEMP
     bool frame_waited=false;
     const auto wait_frame=[&]{
         if(frame_waited)return;
-        const auto perfvk_t0=std::chrono::steady_clock::now(); // PERFVK-TEMP
         check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX),"wait frame fence");
-        perfvk_wait_ns+=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-perfvk_t0).count());++perfvk_waits; // PERFVK-TEMP
         completed();
         if(rays&&history_epoch!=frame.history_epoch)rays->invalidate_history();
         history_epoch=frame.history_epoch;frame_waited=true;
@@ -903,22 +898,26 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
     const auto material_count=std::max(frame.instances.size(),scene->instances.size())+(scene->sky?scene->sky->faces.size():0);
     if(material_count>material_bindings.size())wait_frame();
     ensure_materials(material_count);prepare_materials(frame);
-    perfvk_marks[1]=std::chrono::steady_clock::now(); // PERFVK-TEMP
+    // The main raster pass only binds and draws: record it into the idle secondary command
+    // buffer (the other one may belong to the frame still on the GPU) before waiting.
+    // A frame that rewrites descriptor sets records after apply_materials instead.
+    active_frame=&frame;geometry_index^=1u;
+    diag.draw_calls=diag.world_draw_calls=diag.mesh_draw_calls=diag.image_draw_calls=diag.material_draw_calls=diag.incomplete_material_draw_calls=diag.pbr_draw_calls=diag.shadow_draw_calls=0;
+    const bool prerecorded=pending_descriptor_writes.empty();
+    if(prerecorded)record_geometry_commands();
     wait_frame();
-    perfvk_marks[2]=std::chrono::steady_clock::now(); // PERFVK-TEMP
-        update_globals(frame);apply_materials();
+    update_globals(frame);apply_materials();
+    if(!prerecorded)record_geometry_commands();
     if(rays){
         if(environments.empty())rays->update_environment({});
         else {const auto& environment=environments.begin()->second;rays->update_environment({environment.irradiance.view,environment.prefiltered.view,environment.sampler,float(environment.prefiltered.levels-1)});}
     }
     ensure_composite();
     composite->prepare(frame);
-    perfvk_marks[3]=std::chrono::steady_clock::now(); // PERFVK-TEMP
-        if(!capture.empty()&&!can_capture)throw std::runtime_error("Surface does not support framebuffer capture");
+    if(!capture.empty()&&!can_capture)throw std::runtime_error("Surface does not support framebuffer capture");
     if(!capture.empty()&&!capture_buffer.handle)capture_buffer=buffer(VkDeviceSize(extent.width)*extent.height*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     std::uint32_t image_index=0;const auto acquired_result=vkAcquireNextImageKHR(device,swapchain,UINT64_MAX,acquired,VK_NULL_HANDLE,&image_index);
-    perfvk_marks[4]=std::chrono::steady_clock::now(); // PERFVK-TEMP
-        if(acquired_result==VK_ERROR_OUT_OF_DATE_KHR){recreate=true;return false;}
+    if(acquired_result==VK_ERROR_OUT_OF_DATE_KHR){recreate=true;return false;}
     if(acquired_result!=VK_SUBOPTIMAL_KHR)check(acquired_result,"acquire swapchain image");
     submitted_instances=frame.instances;
     const auto submitted=submitted_scene_counts(frame);
@@ -928,6 +927,7 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
     if(acquired_result==VK_SUBOPTIMAL_KHR)recreate=true;
     check(vkResetCommandBuffer(command,0),"reset frame command");VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;check(vkBeginCommandBuffer(command,&begin),"begin frame");
     if(timestamp_pool){vkCmdResetQueryPool(command,timestamp_pool,0,3);vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,timestamp_pool,0);}
+    timeline.begin(command);
     std::uint64_t uploaded_copies=0,uploaded_bytes=0;
     for(std::size_t i=0;i<meshes.size();++i) {
         auto& mesh=meshes[i];const auto& source=frame.scene.meshes[i];
@@ -959,18 +959,15 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
         VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_SHADER_READ_BIT;barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;barrier.buffer=mesh.uv2.handle;barrier.size=VK_WHOLE_SIZE;
         vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,1,&barrier,0,nullptr);++uploaded_copies;uploaded_bytes+=source.tertiary_uv.size_bytes();
     }
-    perfvk_marks[5]=std::chrono::steady_clock::now(); // PERFVK-TEMP
     composite->record_uploads(command);
+    timeline.mark(command,"uploads");
     if(timestamp_pool)vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timestamp_pool,2);
-    active_frame=&frame;
-    diag.draw_calls=diag.world_draw_calls=diag.mesh_draw_calls=diag.image_draw_calls=diag.material_draw_calls=diag.incomplete_material_draw_calls=diag.pbr_draw_calls=diag.shadow_draw_calls=0;
     if(quality_passes&&supplemental_shadows_allowed())quality_passes->record_shadows(command,frame,lighting,this,&Impl::shadow_draw);
     std::array<VkClearValue,6> clear{};clear[0].color=frame.overlay&&!frame.overlay->draw_world?VkClearColorValue{{0,0,0,1}}:VkClearColorValue{{0.025f,0.03f,0.045f,1}};clear[5].depthStencil={1,0};
-    VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};pass.renderPass=target->render_pass();pass.framebuffer=target->framebuffer();pass.renderArea={{0,0},extent};pass.clearValueCount=6;pass.pClearValues=clear.data();vkCmdBeginRenderPass(command,&pass,VK_SUBPASS_CONTENTS_INLINE);
-    const VkViewport viewport{0,0,float(extent.width),float(extent.height),0,1};const VkRect2D scissor{{0,0},extent};vkCmdSetViewport(command,0,1,&viewport);vkCmdSetScissor(command,0,1,&scissor);
-    record_geometry(command,false);vkCmdEndRenderPass(command);
-    perfvk_marks[6]=std::chrono::steady_clock::now(); // PERFVK-TEMP
-        const bool high_quality=resolved.effective_preset==quality::Preset::Ultra&&rays&&diag.rt_requested==7u;
+    VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};pass.renderPass=target->render_pass();pass.framebuffer=target->framebuffer();pass.renderArea={{0,0},extent};pass.clearValueCount=6;pass.pClearValues=clear.data();vkCmdBeginRenderPass(command,&pass,VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
+    vkCmdExecuteCommands(command,1,&geometry_commands[geometry_index]);vkCmdEndRenderPass(command);
+    timeline.mark(command,"raster");
+    const bool high_quality=resolved.effective_preset==quality::Preset::Ultra&&rays&&diag.rt_requested==7u;
     const auto output=rays?rays->record(frame,command,frame.camera.view_position,resolved.denoising,high_quality,resolved.internal_hdr):RayTracingOutput{};
     diag.rt_enabled=output.effects;if(rays){diag.rt_supported_effects=rays->available_effects();diag.rt_fallback_reason=rays->fallback_reason();}
     diag.rt_high_quality=output.effects&&rays->high_quality();diag.rt_rays_per_valid_pixel=output.effects?rays->ray_budget_per_valid_pixel():0;diag.rt_denoise_radius=output.effects?rays->spatial_radius():0;
@@ -986,6 +983,7 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
     diag.source_particle_anisotropy_raw=stats.source_particle_anisotropy_raw;diag.source_particle_anisotropy_dword=stats.source_particle_anisotropy_dword;diag.source_particle_sampler_anisotropy=stats.source_particle_sampler_anisotropy;diag.source_particle_sampler_anisotropic=stats.source_particle_sampler_anisotropic;diag.source_effect_sampler_unresolved=stats.source_effect_sampler_unresolved;
     if(stats.source_effect_sampler_unresolved){if(!diag.source_material_fallback_reason.empty())diag.source_material_fallback_reason+="; ";diag.source_material_fallback_reason+=stats.source_effect_sampler_reason;}
     diag.msaa_resolves=target->sample_count()==VK_SAMPLE_COUNT_1_BIT?0:5;
+    timeline.mark(command,"swap_gamma");
     active_frame=nullptr;
     if(!capture.empty()) {
         transition(swap_images[image_index],VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
@@ -993,10 +991,10 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
         VkBufferMemoryBarrier host{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};host.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;host.dstAccessMask=VK_ACCESS_HOST_READ_BIT;host.srcQueueFamilyIndex=host.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;host.buffer=capture_buffer.handle;host.size=VK_WHOLE_SIZE;vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&host,0,nullptr);
         transition(swap_images[image_index],VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,VK_ACCESS_TRANSFER_READ_BIT,0);
     }
+    if(!capture.empty())timeline.mark(command,"capture");
     if(timestamp_pool)vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timestamp_pool,1);
     check(vkEndCommandBuffer(command),"end frame");
-    perfvk_marks[7]=std::chrono::steady_clock::now(); // PERFVK-TEMP
-        const VkPipelineStageFlags wait=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    const VkPipelineStageFlags wait=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.waitSemaphoreCount=1;submit.pWaitSemaphores=&acquired;submit.pWaitDstStageMask=&wait;submit.commandBufferCount=1;submit.pCommandBuffers=&command;submit.signalSemaphoreCount=1;submit.pSignalSemaphores=&rendered[image_index];
     check(vkResetFences(device,1,&fence),"reset frame fence");check(vkQueueSubmit(graphics,1,&submit,fence),"submit frame");timing_pending=timestamp_pool!=VK_NULL_HANDLE;frame_pending=true;composite->submitted();
     for(std::size_t i=0;i<meshes.size();++i){meshes[i].pose_revision=frame.scene.meshes[i].pose_revision;meshes[i].tangent_revision=frame.scene.meshes[i].pose_revision;}
@@ -1004,10 +1002,7 @@ bool VulkanScene::Impl::draw(const FrameSnapshot& source_frame,const std::filesy
     diag.composition_upload_waits+=stats.upload_waits;
     diag.frame_upload_copies+=uploaded_copies;diag.frame_upload_bytes+=uploaded_bytes;frame_upload_pending=uploaded_copies!=0;
     VkPresentInfoKHR presentation{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};presentation.waitSemaphoreCount=1;presentation.pWaitSemaphores=&rendered[image_index];presentation.swapchainCount=1;presentation.pSwapchains=&swapchain;presentation.pImageIndices=&image_index;
-    perfvk_marks[8]=std::chrono::steady_clock::now(); // PERFVK-TEMP
     const auto result=vkQueuePresentKHR(present,&presentation);
-    perfvk_marks[9]=std::chrono::steady_clock::now(); // PERFVK-TEMP
-    perfvk_report(); // PERFVK-TEMP
     if(result==VK_ERROR_OUT_OF_DATE_KHR){recreate=true;return false;}
     if(result==VK_SUBOPTIMAL_KHR)recreate=true;else check(result,"present frame");
     ++diag.frames;diag.validation_errors=validation_errors.load();diag.validation_warnings=validation_warnings.load();
@@ -1026,8 +1021,6 @@ void VulkanScene::Impl::save_capture(const std::filesystem::path& path) {
 
 void VulkanScene::Impl::cleanup() noexcept {
     VulkanDispatchScope scope(dispatch);
-    if(perfvk_phase_frames){std::fprintf(stderr,"PERFVKAVG");for(const auto v:perfvk_phase)std::fprintf(stderr," %.0f",v/perfvk_phase_frames);std::fprintf(stderr,"\n");} // PERFVK-TEMP
-    if(perfvk_waits)std::fprintf(stderr,"PERFVK fence waits=%llu avg_wait_us=%.1f avg_draw_us=%.1f\n",(unsigned long long)perfvk_waits,perfvk_wait_ns/1e3/perfvk_waits,perfvk_draw_ns/1e3/perfvk_waits); // PERFVK-TEMP
     if(device&&vkDeviceWaitIdle)vkDeviceWaitIdle(device);
     abort_upload();for(auto& upload:pending_uploads)release_upload(upload);pending_uploads.clear();
     rays.reset();composite.reset();destroy_swapchain();
@@ -1041,7 +1034,7 @@ void VulkanScene::Impl::cleanup() noexcept {
         if(descriptor_pool)vkDestroyDescriptorPool(device,descriptor_pool,nullptr);if(raster_set_layout)vkDestroyDescriptorSetLayout(device,raster_set_layout,nullptr);
         for(const auto& [key,value]:samplers)vkDestroySampler(device,value,nullptr);samplers.clear();sampler_front={};
         save_pipeline_cache();
-        if(timestamp_pool)vkDestroyQueryPool(device,timestamp_pool,nullptr);if(pipeline_cache)vkDestroyPipelineCache(device,pipeline_cache,nullptr);
+        timeline.destroy();if(timestamp_pool)vkDestroyQueryPool(device,timestamp_pool,nullptr);if(pipeline_cache)vkDestroyPipelineCache(device,pipeline_cache,nullptr);
         if(sampler)vkDestroySampler(device,sampler,nullptr);if(fence)vkDestroyFence(device,fence,nullptr);if(acquired)vkDestroySemaphore(device,acquired,nullptr);if(command_pool)vkDestroyCommandPool(device,command_pool,nullptr);if(vkDestroyDevice)vkDestroyDevice(device,nullptr);device={};
     }
     if(surface&&vkDestroySurfaceKHR)vkDestroySurfaceKHR(instance,surface,nullptr);
@@ -1052,6 +1045,7 @@ void VulkanScene::Impl::cleanup() noexcept {
 void VulkanScene::Impl::completed() {
     retire_uploads();frame_pending=false;
     if(rays){rays->frame_completed();diag.rt_queries=rays->completed_queries();diag.rt_instances=rays->instances();diag.rt_triangles=rays->triangles();diag.rt_blas_updates=rays->blas_updates();diag.rt_tlas_updates=rays->tlas_updates();}
+    if(timing_pending)timeline.completed();
     if(timing_pending) {
         std::array<std::uint64_t,3> values{};check(vkGetQueryPoolResults(device,timestamp_pool,0,3,sizeof(values),values.data(),sizeof(std::uint64_t),VK_QUERY_RESULT_64_BIT),"read completed GPU timestamps");
         const auto mask=timestamp_bits==64?UINT64_MAX:((std::uint64_t(1)<<timestamp_bits)-1);diag.gpu_frame_ns=std::uint64_t(double((values[1]-values[0])&mask)*timestamp_period);diag.gpu_total_ns+=diag.gpu_frame_ns;++diag.gpu_timed_frames;timing_pending=false;
@@ -1121,15 +1115,43 @@ void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
     constexpr const char* sun_reason="Original Normal/cube artistic SUN has no proven physical shadow-receiver binding";
     const auto same=[](const auto& a,const auto& b){return std::memcmp(&a,&b,sizeof(a))==0;};
     const auto memo_bits=[](const Instance& entity){return std::uint32_t(entity.source_sprite_no_depth_write)|std::uint32_t(entity.source_sprite)<<1|std::uint32_t(entity.source_sprite_state_known)<<2|std::uint32_t(entity.native_prepared_inactive)<<3|std::uint32_t(entity.original_alpha.has_value())<<4|std::uint32_t(entity.source_lighting_cache!=nullptr)<<5;};
+    const auto line_equal=[](const std::byte* a,const std::byte* b){
+        std::uint64_t difference=0;
+        for(std::size_t word=0;word<lighting_line/8;++word){std::uint64_t x,y;std::memcpy(&x,a+word*8,8);std::memcpy(&y,b+word*8,8);difference|=x^y;}
+        return difference==0;
+    };
     const auto write_lighting=[&](std::size_t i,const SourceLightingUniforms& source_light){
         auto* light_written=lighting_written.data()+lighting_stride*(i+1);
-        if(std::memcmp(light_written,&source_light,sizeof(source_light))==0)return;
         const auto* computed=reinterpret_cast<const std::byte*>(&source_light);std::uint32_t lines=0;
         for(std::size_t line=0;line<lighting_lines;++line){
             const auto offset=line*lighting_line;
-            if(std::memcmp(light_written+offset,computed+offset,lighting_line)!=0){std::memcpy(light_written+offset,computed+offset,lighting_line);lines|=1u<<line;}
+            if(!line_equal(light_written+offset,computed+offset)){std::memcpy(light_written+offset,computed+offset,lighting_line);lines|=1u<<line;}
         }
-        pending_lighting_writes.push_back({std::uint32_t(i),lines});
+        if(lines)pending_lighting_writes.push_back({std::uint32_t(i),lines});
+        material_bindings[i].memo.lighting_serial=prepare_serial;
+    };
+    // Exactly the state fields source_lighting_uniforms reads besides its verbatim
+    // world_to_view/view_position/fog_color/fog_params copies.
+    static_assert(sizeof(SourceLightingState)==1056,"Update the view-only lighting comparison for new SourceLightingState fields");
+    const auto& last=previous_lighting;
+    const bool view_only_lighting=prepare_serial!=0&&std::memcmp(lighting.lights.data(),last.lights.data(),sizeof(lighting.lights))==0&&
+        lighting.light_count==last.light_count&&lighting.sun_slot_plus_one==last.sun_slot_plus_one&&lighting.view_ambient==last.view_ambient&&
+        lighting.view_ambient_known==last.view_ambient_known&&lighting.lights_known==last.lights_known&&lighting.fog_known==last.fog_known&&
+        lighting.view_known==last.view_known&&lighting.fog_enabled==last.fog_enabled&&lighting.range_fog==last.range_fog&&lighting.fog_mode==last.fog_mode;
+    previous_lighting=lighting;++prepare_serial;
+    const auto patch_view_lighting=[&](std::size_t i){
+        auto* light_written=lighting_written.data()+lighting_stride*(i+1);std::uint32_t lines=0;
+        const auto patch=[&](std::size_t offset,const void* value,std::size_t size){
+            if(std::memcmp(light_written+offset,value,size)==0)return;
+            std::memcpy(light_written+offset,value,size);
+            for(auto line=offset/lighting_line;line<=(offset+size-1)/lighting_line;++line)lines|=1u<<line;
+    };
+        patch(offsetof(SourceLightingUniforms,world_to_view),lighting.world_to_view.data(),sizeof(lighting.world_to_view));
+        patch(offsetof(SourceLightingUniforms,view_position),lighting.view_position.data(),sizeof(lighting.view_position));
+        patch(offsetof(SourceLightingUniforms,fog_color),lighting.fog_color.data(),sizeof(lighting.fog_color));
+        patch(offsetof(SourceLightingUniforms,fog_params),lighting.fog_params.data(),sizeof(lighting.fog_params));
+        if(lines)pending_lighting_writes.push_back({std::uint32_t(i),lines});
+        material_bindings[i].memo.lighting_serial=prepare_serial;
     };
     for(std::size_t slot=0;slot<frame.instances.size()+sky_faces;++slot){
         const bool sky=slot>=frame.instances.size();
@@ -1151,15 +1173,27 @@ void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
         if(!sky&&memo_frame&&memo.valid&&binding.initialized&&same(memo.state,source)&&memo.flags==flags&&memo.mesh_index==mesh_index&&memo.cull_mode==entity->source_cull_mode&&
            memo.bits==memo_bits(*entity)&&memo.kind==entity->kind&&memo.texture==entity->texture_index&&(!alpha||same(memo.alpha,*alpha))&&(!cache||same(memo.cache,*cache))&&
            memo.tangent_provenance==mesh_view.tangent_provenance&&memo.tertiary_uv==mesh_view.tertiary_uv.size()&&memo.vertices==mesh_view.vertices.size()&&binding.source_material==entity->material){
-            // Lighting still follows the frame; the material reads only these fields of it.
             const OriginalMaterialDrawState memo_draw{memo.technique,{}};
-            const auto source_light=source_lighting_uniforms(lighting,source,flags,alpha,cache,&memo_draw,&lighting_device);
+            // Same instance inputs and only the view moved since this slot was written:
+            // its lighting differs only in the copied view fields, its material not at all.
+            const bool view_only=view_only_lighting&&memo.lighting_serial+1==prepare_serial;
+            SourceLightingUniforms source_light;bool material_inputs_same=view_only;
+            if(view_only){
+                patch_view_lighting(i);
+#ifndef NDEBUG
+                const auto full=source_lighting_uniforms(lighting,source,flags,alpha,cache,&memo_draw,&lighting_device);
+                if(std::memcmp(lighting_written.data()+lighting_stride*(i+1),&full,sizeof(full))!=0)throw std::logic_error("View-only lighting patch diverged from source_lighting_uniforms");
+#endif
+            } else {
+            // Lighting still follows the frame; the material reads only these fields of it.
+                source_light=source_lighting_uniforms(lighting,source,flags,alpha,cache,&memo_draw,&lighting_device);
             const auto* previous=lighting_written.data()+lighting_stride*(i+1);const auto* computed=reinterpret_cast<const std::byte*>(&source_light);
             constexpr auto tail=offsetof(SourceLightingUniforms,specular);
-            bool material_inputs_same=std::memcmp(previous+tail,computed+tail,sizeof(SourceLightingUniforms)-tail)==0;
+                material_inputs_same=std::memcmp(previous+tail,computed+tail,sizeof(SourceLightingUniforms)-tail)==0;
             for(std::size_t light=0;light<source_light.lights.size()&&material_inputs_same;++light){
                 const auto offset=offsetof(SourceLightingUniforms,lights)+light*sizeof(SourceLight)+offsetof(SourceLight,cone_enabled);
                 material_inputs_same=std::memcmp(previous+offset,computed+offset,sizeof(SourceLight::cone_enabled))==0;
+}
             }
             if(material_inputs_same){
                 for(unsigned op=0;op<memo.reason_op_count;++op){
@@ -1169,7 +1203,7 @@ void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
                 }
                 if(memo.caster_missing){++diag.incomplete_shadow_casters;diag.quality_fallback_reason=caster_reason;frame_quality.fallbacks|=quality::ShadowsUnavailable;}
                 if(memo.sun_unbound){frame_quality.fallbacks|=quality::ShadowsUnavailable;diag.quality_fallback_reason=sun_reason;}
-                write_lighting(i,source_light);
+                if(!view_only)write_lighting(i,source_light);
                 continue;
             }
         }
@@ -1292,6 +1326,17 @@ void VulkanScene::Impl::prepare_materials(const FrameSnapshot& frame) {
     }
 }
 
+void VulkanScene::Impl::record_geometry_commands() {
+    const auto cmd=geometry_commands[geometry_index];
+    check(vkResetCommandBuffer(cmd,0),"reset geometry command");
+    VkCommandBufferInheritanceInfo inheritance{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};inheritance.renderPass=target->render_pass();inheritance.subpass=0;inheritance.framebuffer=target->framebuffer();
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT|VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;begin.pInheritanceInfo=&inheritance;
+    check(vkBeginCommandBuffer(cmd,&begin),"begin geometry command");
+    const VkViewport viewport{0,0,float(extent.width),float(extent.height),0,1};const VkRect2D scissor{{0,0},extent};vkCmdSetViewport(cmd,0,1,&viewport);vkCmdSetScissor(cmd,0,1,&scissor);
+    record_geometry(cmd,false);
+    check(vkEndCommandBuffer(cmd),"end geometry command");
+}
+
 void VulkanScene::Impl::apply_materials() {
     for(const auto i:pending_material_writes)std::memcpy(static_cast<std::byte*>(material_buffer.mapped)+material_stride*(i+1),&material_bindings[i].value,sizeof(VulkanMaterial));
     for(const auto [i,lines]:pending_lighting_writes){
@@ -1363,7 +1408,8 @@ void VulkanScene::Impl::record_geometry(VkCommandBuffer cmd,bool shadow,unsigned
         const auto draw=original_material_draw_state(source,active_frame->source_effects_enabled);
         for(unsigned p=0;p<draw.passes.size();++p){
             const auto& pass=draw.passes[p];const auto& raster=material.raster[p];
-            const PipelineKey key{shadow,shadow?false:raster.blend,shadow?true:raster.depth_test,shadow?true:raster.depth_write,raster.source_blend,raster.destination_blend,entity.source_cull_mode,false,auxiliary};
+            // Shared native mesh caster policy (as GL): only sprite casters keep their cull mode.
+            const PipelineKey key{shadow,shadow?false:raster.blend,shadow?true:raster.depth_test,shadow?true:raster.depth_write,raster.source_blend,raster.destination_blend,shadow&&!entity.source_sprite?1u:entity.source_cull_mode,false,auxiliary};
             if(!looked_up||key!=looked_up_key){looked_up=pipeline(key);looked_up_key=key;}
             if(looked_up!=bound_pipeline){vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,looked_up);bound_pipeline=looked_up;}
             VulkanDraw push{};push.model=entity.model_to_world;push.diffuse=entity.diffuse;push.config[0]=p;push.config[3]=cascade;
@@ -1612,7 +1658,10 @@ std::string VulkanScene::diagnostics_json() const {
        <<",\"gpu_timing_available\":"<<(d.gpu_timing_available?"true":"false")<<",\"gpu_frame_ns\":"<<d.gpu_frame_ns
        <<",\"gpu_total_ns\":"<<d.gpu_total_ns<<",\"gpu_timed_frames\":"<<d.gpu_timed_frames
        <<",\"gpu_median_ns\":"<<d.gpu_median_ns<<",\"gpu_p95_ns\":"<<d.gpu_p95_ns<<",\"gpu_distribution_samples\":"<<d.gpu_distribution_samples
-       <<",\"gpu_distribution_scope\":\"last_2048_completed_frames\",\"gpu_timing_scope\":\"frame_commands_including_uploads_and_capture_excluding_present\""
+       <<",\"gpu_distribution_scope\":\"last_2048_completed_frames\",\"gpu_timing_scope\":\"frame_commands_including_uploads_and_capture_excluding_present\"";
+    out<<",\"gpu_passes_scope\":\"per_pass_spans_last_1024_completed_frames\",\"gpu_passes\":[";
+    for(std::size_t i=0;i<d.gpu_passes.size();++i){const auto& pass=d.gpu_passes[i];out<<(i?",":"")<<"{\"name\":"<<quoted(pass.name)<<",\"median_ns\":"<<pass.median_ns<<",\"p95_ns\":"<<pass.p95_ns<<",\"total_ns\":"<<pass.total_ns<<",\"frames\":"<<pass.frames<<"}";}
+    out<<"]"
        <<",\"upload_submissions\":"<<d.upload_submissions<<",\"upload_completed\":"<<d.upload_completed<<",\"upload_bytes\":"<<d.upload_bytes
        <<",\"upload_backpressure_waits\":"<<d.upload_backpressure_waits<<",\"upload_readiness_waits\":"<<d.upload_readiness_waits
        <<",\"upload_peak_pending\":"<<d.upload_peak_pending<<",\"upload_peak_bytes\":"<<d.upload_peak_bytes

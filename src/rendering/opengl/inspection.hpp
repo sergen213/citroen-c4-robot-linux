@@ -111,6 +111,9 @@ class InspectionScene {
     };
     enum TextureParameter : std::size_t { WrapS, WrapT, WrapR, MagFilter, MinFilter };
     std::vector<TextureParameters> texture_parameters_;
+    // ARB_multi_bind (GL 4.4), when the context has it; GL 2.1 contexts use glBindTexture.
+    PFNGLBINDTEXTURESPROC glBindTextures_ = SDL_GL_ExtensionSupported("GL_ARB_multi_bind")
+        ? reinterpret_cast<PFNGLBINDTEXTURESPROC>(SDL_GL_GetProcAddress("glBindTextures")) : nullptr;
     std::uint64_t texture_generation_{1};
     // Forget every shadowed texture, attribute and raster value; called wherever
     // other code may have changed that state.
@@ -160,6 +163,9 @@ class InspectionScene {
         if (!instance.source_sprite) return;
         if (!instance.source_sprite_state_known)
             throw std::runtime_error("Missing original sprite raster state");
+        source_cull(instance);
+    }
+    void source_cull(const rendering::Instance& instance) {
         // Preserve original RS22 screen winding; the XYZ/XZY basis swaps
         // cancel between sprite vertices and WVP, not the source fan order.
         switch (instance.source_cull_mode) {
@@ -315,18 +321,30 @@ class InspectionScene {
     }
     // Leaves `unit` active (as every caller expected of the uncached version)
     // unless `defer_active` is set; bind_textures then restores unit 0 itself.
-    void texture(unsigned unit, std::optional<std::uint32_t> index,
-                 const rendering::SamplerState& sampler, bool cube = false, bool defer_active = false) {
-        if (!defer_active) active_texture(unit);
-        const GLenum target = cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
-        if (!index) { bind_texture(unit, target, 0); return; }
+    // GL texture for a source image index on a 2D or cube unit (0 for none).
+    GLuint texture_id(std::optional<std::uint32_t> index, bool cube) {
+        if (!index) return 0;
         if (*index >= scene_.textures.size()) throw std::runtime_error("Source material texture index out of range");
         const auto& image = scene_.gpu_textures[*index];
         if ((image.face_count == 6) != cube) throw std::runtime_error("Source material sampler/image dimensionality mismatch");
         const auto id = texture_filtering_ && quality_
             ? texture_filtering_->texture(*index, quality_->resolved()) : resources_.textures[*index];
         if (!id) throw std::runtime_error("Source material refers to an unprepared GPU texture");
+        return id;
+    }
+    void texture(unsigned unit, std::optional<std::uint32_t> index,
+                 const rendering::SamplerState& sampler, bool cube = false) {
+        active_texture(unit);
+        const GLenum target = cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
+        const auto id = texture_id(index, cube);
         bind_texture(unit, target, id);
+        if (id) texture_parameters(unit, *index, id, sampler, cube);
+    }
+    // Sampler parameters of texture `id` (image `index`), bound on `unit`.
+    void texture_parameters(unsigned unit, std::uint32_t index, GLuint id,
+                            const rendering::SamplerState& sampler, bool cube) {
+        const GLenum target = cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
+        const auto& image = scene_.gpu_textures[index];
         address(unit, target, id, WrapS, GL_TEXTURE_WRAP_S, sampler.u);
         address(unit, target, id, WrapT, GL_TEXTURE_WRAP_T, sampler.v);
         if (cube) address(unit, target, id, WrapR, GL_TEXTURE_WRAP_R, sampler.w);
@@ -342,7 +360,7 @@ class InspectionScene {
         if (texture_filtering_ && quality_ &&
             quality_->resolved().texture_filtering != rendering::quality::TextureFiltering::Original) {
             active_texture(unit); // apply_sampler changes the texture bound on the active unit.
-            texture_filtering_->apply_sampler(*index, target, quality_->resolved());
+            texture_filtering_->apply_sampler(index, target, quality_->resolved());
         }
     }
     rendering::SamplerState sampler_for(const rendering::NativeMaterialState& state,
@@ -351,23 +369,45 @@ class InspectionScene {
         for (unsigned i = 0; i < 4; ++i) if (index && state.material_skins[i] == index) return state.material_samplers[i];
         return {};
     }
+    // Units 0..5 for one material pass; leaves unit 0 active. Changed bindings go
+    // out in one glBindTextures call when ARB_multi_bind exists. Its zero entries
+    // also clear the unit's other target, which no material sampler reads.
     void bind_textures(const rendering::NativeMaterialState& state, const rendering::MaterialPass& pass,
                        bool source_effects_enabled) {
+        std::array<std::optional<std::uint32_t>, texture_units_> indices{};
+        std::array<rendering::SamplerState, texture_units_> samplers{};
         if (!source_effects_enabled) {
-            texture(0, state.entity_skins[0], pass.sampler, false, true);
-            for (unsigned unit = 1; unit < 6; ++unit)
-                texture(unit, std::nullopt, pass.sampler, unit == 3, true);
-            active_texture(0);
-            return;
+            indices[0] = state.entity_skins[0];
+            samplers.fill(pass.sampler);
+        } else {
+            using R = rendering::TextureRole;
+            constexpr std::array roles{R::Color, R::Normal, R::Lightmap, R::Environment, R::BumpDuDv};
+            for (unsigned unit = 0; unit < 5; ++unit) {
+                indices[unit] = rendering::material_texture(state, roles[unit]);
+                samplers[unit] = sampler_for(state, indices[unit]);
+            }
+            indices[5] = pass.material_slot == 0 ? state.entity_skins[0] : state.material_skins[pass.material_slot - 1];
+            samplers[5] = pass.sampler;
         }
-        using R = rendering::TextureRole;
-        for (unsigned unit = 0; unit < 5; ++unit) {
-            const std::array roles{R::Color, R::Normal, R::Lightmap, R::Environment, R::BumpDuDv};
-            const auto index = rendering::material_texture(state, roles[unit]);
-            texture(unit, index, sampler_for(state, index), unit == 3, true);
+        std::array<GLuint, texture_units_> ids{};
+        for (unsigned unit = 0; unit < texture_units_; ++unit) ids[unit] = texture_id(indices[unit], unit == 3);
+        if (glBindTextures_) {
+            unsigned first = texture_units_, last = 0;
+            for (unsigned unit = 0; unit < texture_units_; ++unit)
+                if (bound_textures_[unit][unit == 3] != ids[unit]) { first = std::min(first, unit); last = unit; }
+            if (first <= last) {
+                glBindTextures_(first, static_cast<GLsizei>(last - first + 1), ids.data() + first);
+                for (unsigned unit = first; unit <= last; ++unit) {
+                    if (ids[unit]) bound_textures_[unit][unit == 3] = ids[unit];
+                    else bound_textures_[unit].fill(0);
+                }
+            }
+        } else {
+            for (unsigned unit = 0; unit < texture_units_; ++unit)
+                bind_texture(unit, unit == 3 ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D, ids[unit]);
         }
-        const auto layer = pass.material_slot == 0 ? state.entity_skins[0] : state.material_skins[pass.material_slot - 1];
-        texture(5, layer, pass.sampler, false, true);
+        for (unsigned unit = 0; unit < texture_units_; ++unit)
+            if (ids[unit]) texture_parameters(unit, *indices[unit], ids[unit], samplers[unit], unit == 3);
         active_texture(0);
     }
     void bind_mesh(std::size_t index) {
@@ -749,7 +789,8 @@ public:
             if (draw.passes.empty()) throw std::runtime_error("Missing original draw pass");
             bind_mesh(instance.mesh_index);
             if (instance.source_sprite) sprite_cull(instance);
-            else enable(CullFaceCap, false); // Ordinary meshes must not inherit a preceding sprite's RS22.
+            else if (instance.source_entity) source_cull(instance); // Model RS22: 10049e60 -> 10046fb0.
+            else enable(CullFaceCap, false); // Level geometry must not inherit an entity's RS22.
             const auto image_index = state.entity_skins[0];
             const auto* image = image_index ? &scene_.gpu_textures.at(*image_index) : nullptr;
             const auto* alpha = instance.original_alpha ? &*instance.original_alpha : nullptr;

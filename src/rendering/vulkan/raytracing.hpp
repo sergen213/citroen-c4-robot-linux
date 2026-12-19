@@ -9,6 +9,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include "GpuTimeline.hpp"
 
 namespace c4::rendering {
 
@@ -104,6 +105,7 @@ public:
     bool supported() const noexcept;
     std::uint32_t enabled_effects() const noexcept;
     std::uint32_t requested_effects() const noexcept;
+    void set_timeline(GpuTimeline* timeline) noexcept;
     std::uint32_t available_effects() const noexcept;
     bool high_quality() const noexcept;
     bool input_hdr() const noexcept;

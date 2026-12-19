@@ -35,6 +35,7 @@ static_assert(sizeof(PostMatrices)==128);
 }
 
 struct QualityPasses::Impl {
+    GpuTimeline* timeline{};
     struct Buffer { VkBuffer buffer{}; VkDeviceMemory memory{}; void* mapped{}; };
     struct Target { VkImage image{}; VkDeviceMemory memory{}; VkImageView view{}; VkFramebuffer framebuffer{}; VkExtent2D extent{}; };
     enum Slot : unsigned { Normal, Ao, AoHorizontal, AoFiltered, Bright, BloomHorizontal, BloomFiltered, Mapped, Antialiased, SlotCount };
@@ -359,16 +360,19 @@ struct QualityPasses::Impl {
             render(AoHorizontal,input,resolved_depth,targets[Normal].view,targets[Ao].view,input,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
             render(AoFiltered,input,resolved_depth,targets[Normal].view,targets[AoHorizontal].view,input,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
             ao=targets[AoFiltered].view;stats.ssao=true;
+            if(timeline)timeline->mark(command,"ssao");
         }
         if(settings.bloom) {
             render(Bright,input,input,input,input,input);
             render(BloomHorizontal,targets[Bright].view,input,input,input,input);
             render(BloomFiltered,targets[BloomHorizontal].view,input,input,input,input);
             bloom=targets[BloomFiltered].view;stats.bloom=true;
+            if(timeline)timeline->mark(command,"bloom");
         }
         render(Mapped,input,input,input,ao,bloom);stats.internal_hdr=effective.internal_hdr;
+        if(timeline)timeline->mark(command,"tonemap");
         unsigned final_slot=Mapped;
-        if(settings.post_aa==quality::PostAA::Fxaa){render(Antialiased,targets[Mapped].view,input,input,input,input);final_slot=Antialiased;stats.fxaa=true;}
+        if(settings.post_aa==quality::PostAA::Fxaa){render(Antialiased,targets[Mapped].view,input,input,input,input);final_slot=Antialiased;stats.fxaa=true;if(timeline)timeline->mark(command,"fxaa");}
         return {targets[final_slot].image,targets[final_slot].view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,stats.post_passes};
     }
     void record_shadow(VkCommandBuffer command,const FrameSnapshot& frame,const SourceLightingState& lighting,void* user,ShadowDraw callback) {
@@ -436,6 +440,7 @@ struct QualityPasses::Impl {
             vkCmdSetViewport(command,0,1,&viewport);vkCmdSetScissor(command,0,1,&scissor);
             callback(user,command,layer,shadow_data.matrices[layer],shadow_pass,shadow.extent);
             vkCmdEndRenderPass(command);
+            if(timeline)timeline->mark(command,"shadows");
         }
     }
 };
@@ -443,6 +448,7 @@ QualityPasses::QualityPasses(const Context& context):impl_(std::make_unique<Impl
 QualityPasses::~QualityPasses()=default;
 void QualityPasses::prepare(VkExtent2D extent,const quality::ResolvedGraphics& settings){impl_->resize(extent,settings);}
 void QualityPasses::record_shadows(VkCommandBuffer command,const FrameSnapshot& frame,const SourceLightingState& lighting,void* user,ShadowDraw draw){impl_->record_shadow(command,frame,lighting,user,draw);}
+void QualityPasses::set_timeline(GpuTimeline* timeline) noexcept{impl_->timeline=timeline;}
 QualityOutput QualityPasses::record_post(VkCommandBuffer command,VkImageView color,VkImageView depth,VkImageView normal,const CameraState& camera,const VulkanGlobals& globals,bool hdr){return impl_->post(command,color,depth,normal,camera,globals,hdr);}
 VkImageView QualityPasses::shadow_view()const noexcept{return impl_->shadow.view;}
 VkSampler QualityPasses::shadow_sampler()const noexcept{return impl_->nearest;}

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/render_scene.hpp"
+#include "GpuTimeline.hpp"
 #include <vulkan/vulkan.h>
 #include <cstdint>
 #include <filesystem>
@@ -82,6 +83,7 @@ public:
                 VkFramebuffer swap_framebuffer, VkImageView world_position_view,
                 VkImageView world_normal_view);
     void set_postprocess(void* user, Postprocess postprocess) noexcept;
+    void set_timeline(GpuTimeline* timeline) noexcept;
     // Refresh borrowed quality/shadow resources after their fenced resize. Updates
     // cached image descriptors as well as subsequently recorded fullscreen passes.
     void set_auxiliary_descriptors(VkDescriptorBufferInfo quality_uniform,

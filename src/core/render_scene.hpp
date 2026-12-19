@@ -44,6 +44,8 @@ struct Instance {
     std::string material; // Source identity; native translation is described by material_state.
     std::array<float, 4> diffuse{1, 1, 1, 1}; // Neutral inspection when no source diffuse exists.
     std::uint32_t flags{}; // Original effective entity flags, not an invented alpha policy.
+    // flags carries a draw-time OVERLAY (0x1000) not present in ENTITY+0x34.
+    bool source_sprite_draw_overlay{};
     InstanceKind kind{InstanceKind::Model};
     std::optional<std::uint32_t> source_entity; // Original WorldScene.entities index.
     std::optional<std::uint32_t> source_group;
@@ -272,7 +274,9 @@ inline bool source_deferred_transparent(const RenderScene& scene, const Instance
     if (!instance.source_entity) return false; // Level geometry is not an entity list member.
     const auto& state = instance.material_state;
     if ((instance.flags & 0x8400u) || (state.source_flags & state.source_flags_known_mask & 0x400u)) return true;
-    if (instance.flags & 0x1000u) return false; // OVERLAY keeps the opaque list.
+    // 1003d5e0/1003d620 test authored ENTITY+0x34; a sprite's draw-time OVERLAY is not in it.
+    // Its only entity OVERLAY write (100543bd) needs private 0x80000, which game sprites lack.
+    if ((instance.flags & 0x1000u) && !instance.source_sprite_draw_overlay) return false; // OVERLAY keeps the opaque list.
     const auto skin = state.entity_skins[0];
     return (skin && scene.gpu_textures.at(*skin).source_alpha_flag) ||
         (instance.source_skin_ambient_alpha && *instance.source_skin_ambient_alpha < 0.9990000128746033f);

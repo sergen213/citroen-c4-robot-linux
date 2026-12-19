@@ -69,6 +69,7 @@
     X(CmdDraw) \
     X(CmdDrawIndexed) \
     X(CmdEndRenderPass) \
+    X(CmdExecuteCommands) \
     X(CmdPipelineBarrier) \
     X(CmdPushConstants) \
     X(CmdResetQueryPool) \
@@ -251,6 +252,7 @@ inline VkResult timed_graphics_pipelines(VkDevice device,VkPipelineCache cache,s
 #define vkCmdDraw (::c4::rendering::active_vulkan_dispatch().c4_vkCmdDraw)
 #define vkCmdDrawIndexed (::c4::rendering::active_vulkan_dispatch().c4_vkCmdDrawIndexed)
 #define vkCmdEndRenderPass (::c4::rendering::active_vulkan_dispatch().c4_vkCmdEndRenderPass)
+#define vkCmdExecuteCommands (::c4::rendering::active_vulkan_dispatch().c4_vkCmdExecuteCommands)
 #define vkCmdPipelineBarrier (::c4::rendering::active_vulkan_dispatch().c4_vkCmdPipelineBarrier)
 #define vkCmdPushConstants (::c4::rendering::active_vulkan_dispatch().c4_vkCmdPushConstants)
 #define vkCmdResetQueryPool (::c4::rendering::active_vulkan_dispatch().c4_vkCmdResetQueryPool)

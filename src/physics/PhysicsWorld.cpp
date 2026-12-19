@@ -224,6 +224,29 @@ Hit PhysicsWorld::query(Vec3 from,Vec3 delta,Mode mode,std::uint32_t me,std::uin
     const Box shape(probe);
     const Vec3 extent=volume?Vec3{shape.support({1,0,0}),shape.support({0,1,0}),shape.support({0,0,1})}:Vec3{};
     const Vec3 sphere_delta=volume?quotient(shape.basis.inverse(delta),shape.radius):Vec3{};
+    // World box of the whole swept probe (the box support contains the swept
+    // ellipsoid). A triangle wholly outside it cannot touch the probe, so its
+    // exact test would return no contact; skipping it keeps every result bit
+    // identical. The margin dwarfs double rounding of the exact tests.
+    const Vec3 sweep_start=volume?shape.center:from,sweep_end=sweep_start+delta;
+    Vec3 sweep_min{std::min(sweep_start.x,sweep_end.x),std::min(sweep_start.y,sweep_end.y),std::min(sweep_start.z,sweep_end.z)};
+    Vec3 sweep_max{std::max(sweep_start.x,sweep_end.x),std::max(sweep_start.y,sweep_end.y),std::max(sweep_start.z,sweep_end.z)};
+    sweep_min=sweep_min-extent;sweep_max=sweep_max+extent;
+    {
+        const double magnitude=std::max({std::abs(sweep_min.x),std::abs(sweep_min.y),std::abs(sweep_min.z),
+                                         std::abs(sweep_max.x),std::abs(sweep_max.y),std::abs(sweep_max.z)});
+        const double margin=1e-6*(1+magnitude);
+        sweep_min=sweep_min-Vec3{margin,margin,margin};sweep_max=sweep_max+Vec3{margin,margin,margin};
+    }
+    // NaN coordinates compare false, so they are never culled and still reach validate().
+    const auto outside_sweep=[&](const std::array<Vec3,3>& v) {
+        return (v[0].x<sweep_min.x&&v[1].x<sweep_min.x&&v[2].x<sweep_min.x)||
+               (v[0].x>sweep_max.x&&v[1].x>sweep_max.x&&v[2].x>sweep_max.x)||
+               (v[0].y<sweep_min.y&&v[1].y<sweep_min.y&&v[2].y<sweep_min.y)||
+               (v[0].y>sweep_max.y&&v[1].y>sweep_max.y&&v[2].y>sweep_max.y)||
+               (v[0].z<sweep_min.z&&v[1].z<sweep_min.z&&v[2].z<sweep_min.z)||
+               (v[0].z>sweep_max.z&&v[1].z>sweep_max.z&&v[2].z>sweep_max.z);
+    };
     for(std::uint32_t i=0;i<size();++i) {
         if((moving&&i==me)||filtered(i,mode,me,you))continue;
         if(body(i).flags.sprite)
@@ -248,11 +271,13 @@ Hit PhysicsWorld::query(Vec3 from,Vec3 delta,Mode mode,std::uint32_t me,std::uin
         } else {
             const Basis target_basis(collider.axes);
             for(const auto& local:model.triangles) {
+                std::array<Vec3,3> world;
+                for(unsigned j=0;j<3;++j)
+                    world[j]=target.position+target_basis.forward(product(local.vertices[j],target.scale));
+                if(outside_sweep(world))continue;
                 Triangle triangle;
-                for(unsigned j=0;j<3;++j) {
-                    const Vec3 world=target.position+target_basis.forward(product(local.vertices[j],target.scale));
-                    triangle.vertices[j]=volume?quotient(shape.basis.inverse(world-shape.center),shape.radius):world;
-                }
+                for(unsigned j=0;j<3;++j)
+                    triangle.vertices[j]=volume?quotient(shape.basis.inverse(world[j]-shape.center),shape.radius):world[j];
                 auto contact=volume?sweep_unit_sphere({},sphere_delta,triangle):ray_triangle(from,delta,triangle);
                 if(!contact.hit|| (best.hit&&contact.fraction>=best.fraction))continue;
                 if(volume) {
