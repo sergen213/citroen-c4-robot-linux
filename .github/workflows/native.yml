@@ -190,7 +190,7 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Install packaging check tools
-        run: pacman -Syu --noconfirm --needed git python cmake make openssl gnupg licenses
+        run: pacman -Syu --noconfirm --needed git python python-pillow cmake make openssl gnupg licenses
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

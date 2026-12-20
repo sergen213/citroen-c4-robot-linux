@@ -166,6 +166,8 @@ class Launcher final : public QMainWindow {
     bool cancelled_ = false;
     bool quietUpdate_ = false;
     bool backgroundDownload_ = false, oversizedUpdateLine_ = false;
+    // Startup pack repair runs before the graphics probe and the startup update check, which then follow it.
+    bool startupProbe_ = false, startupPackRepair_ = false, pendingStartupCheck_ = false;
     qint64 downloadReceived_ = -1, downloadTotal_ = -1;
     QString downloadCurrent_, downloadPrevious_;
     QString stagedAssets_;
@@ -201,7 +203,7 @@ class Launcher final : public QMainWindow {
     QComboBox *sourceKind_{}, *language_{}, *channel_{};
     QSpinBox *width_{}, *height_{}, *limit_{};
     QCheckBox *fullscreen_{}, *vsync_{}, *shortcut_{}, *preferManaged_{}, *startup_{}, *background_{}, *downloads_{}, *notify_{}, *automatic_{};
-    QPushButton *launch_{}, *import_{}, *repair_{}, *check_{}, *downloadUpdate_{}, *installUpdate_{}, *rollback_{}, *restart_{}, *save_{}, *cancel_{}, *probeGraphics_{};
+    QPushButton *launch_{}, *import_{}, *repair_{}, *check_{}, *downloadUpdate_{}, *installUpdate_{}, *rollback_{}, *restart_{}, *save_{}, *cancel_{}, *probeGraphics_{}, *repairPacks_{};
 
     QString t(const char *english, const char *turkish) const {
         return QString::fromUtf8(turkish_ ? turkish : english);
@@ -346,8 +348,11 @@ class Launcher final : public QMainWindow {
         if (busy && !busy_) { cancelled_ = false; setProperty("operationError", QString()); }
         busy_ = busy;
         setProperty("busy", busy);
+        // Whatever ended (game, import, probe, updater), pending startup steps resume from one place.
+        if (!busy && (startupProbe_ || startupPackRepair_ || pendingStartupCheck_))
+            QTimer::singleShot(0, this, [this] { continueStartup(); });
         setProperty("backgroundDownload", backgroundDownload_);
-        for (auto *control : {import_, repair_, check_, downloadUpdate_, installUpdate_, rollback_, restart_, save_, probeGraphics_, validate_, detect_}) control->setEnabled(!busy);
+        for (auto *control : {import_, repair_, check_, downloadUpdate_, installUpdate_, rollback_, restart_, repairPacks_, save_, probeGraphics_, validate_, detect_}) control->setEnabled(!busy);
         launch_->setEnabled(!busy || (backgroundDownload_ && !property("nativeRunning").toBool()));
         tabs_->setEnabled(!busy || backgroundDownload_);
         // Keep sections navigable, but freeze inputs used by the in-flight updater and Home Play.
@@ -550,6 +555,43 @@ class Launcher final : public QMainWindow {
         qualityControls_->setCapabilities(combined);
         hardware_->appendPlainText(QString::fromUtf8(QJsonDocument(combined).toJson()));
         setBusy(false);
+        continueStartup();
+    }
+    // The one continuation of the startup sequence: graphics probe, then automatic pack repair (background),
+    // then the requested startup update check. Every operation end calls it, so a step that fails to start
+    // (preflight, config save, FailedToStart) or fails never stalls the steps after it.
+    void continueStartup() {
+        if (busy_ && !backgroundDownload_) return; // An operation that owns the launcher calls back when done.
+        if (startupProbe_) {
+            startupProbe_ = false;
+            probeGraphics();
+            if (busy_) return;
+        }
+        if (startupPackRepair_ && !busy_) {
+            startupPackRepair_ = false;
+            runUpdate("--install-enhanced", true);
+            if (busy_) return;
+        }
+        if (pendingStartupCheck_ && !busy_) {
+            pendingStartupCheck_ = false;
+            runUpdate("--check", true);
+        }
+    }
+    // The pack switches follow the game the next launch starts (managed, AppImage or custom ELF).
+    void syncPacks() { if (runtimeControls_) runtimeControls_->setGameExecutable(nativeGame()); }
+    // The active managed version's signed manifest lists Enhanced packs that its ROOT/enhanced/VERSION lacks
+    // (e.g. 0.1.5's updater installed it, which ignores packs). c4-updater --install-enhanced fetches them.
+    bool managedPacksMissing() const {
+        if (config_.value("repository").toString().isEmpty() || config_.value("trusted_key").toString().isEmpty()) return false;
+        const QString root = config_.value("install_root").toString();
+        const QString current = QFileInfo(root + "/current").canonicalFilePath();
+        if (current.isEmpty() || QFileInfo(current).absolutePath() != QFileInfo(root + "/versions").canonicalFilePath()) return false;
+        QFile manifest(current + "/.c4-manifest.json");
+        if (!manifest.open(QIODevice::ReadOnly) || manifest.size() > 4 * 1024 * 1024) return false;
+        if (!QJsonDocument::fromJson(manifest.readAll()).object().value("enhanced").isObject()) return false;
+        // A symlink is never a valid pack (the game ignores it too); the updater replaces it with the signed pack.
+        const QFileInfo packs(root + "/enhanced/" + QFileInfo(current).fileName());
+        return packs.isSymLink() || !packs.isDir();
     }
     void launchGame() {
         if ((busy_ && !backgroundDownload_) || property("nativeRunning").toBool()) return;
@@ -797,11 +839,13 @@ class Launcher final : public QMainWindow {
         const auto document = QJsonDocument::fromJson(line);
         const auto object = document.object();
         const QString event = object.value("event").toString();
-        if ((updateAction_ == "--download" || updateAction_ == "--install") && event == "download_progress") {
+        const bool transfers = updateAction_ == "--download" || updateAction_ == "--install" || updateAction_ == "--install-enhanced";
+        if (transfers && event == "download_progress") {
             const auto receivedValue = object.value("received_bytes"), totalValue = object.value("total_bytes");
             const qint64 received = receivedValue.toInteger(-1), total = totalValue.toInteger(-1);
+            // The core package is at most 512 MiB, the Enhanced pack package at most 1 GiB.
             if (object.size() != 3 || !receivedValue.isDouble() || !totalValue.isDouble()
-                || received < 0 || total <= 0 || total > 512LL * 1024 * 1024 || received > total
+                || received < 0 || total <= 0 || total > 1024LL * 1024 * 1024 || received > total
                 || receivedValue.toDouble() != double(received) || totalValue.toDouble() != double(total)
                 || (downloadTotal_ >= 0 && (total != downloadTotal_ || received < downloadReceived_))) {
                 append(t("Invalid updater progress ignored.", "Geçersiz güncelleyici ilerlemesi yok sayıldı."));
@@ -816,9 +860,15 @@ class Launcher final : public QMainWindow {
             progress_->setAccessibleDescription(text);
             return;
         }
-        if ((updateAction_ == "--download" || updateAction_ == "--install") && event == "update_stage") {
+        if (transfers && event == "update_stage") {
             const QString stage = object.value("stage").toString();
             QString text;
+            if (object.size() == 2 && stage == "enhanced") {
+                // A second transfer (the Enhanced packs) follows with its own total.
+                downloadReceived_ = downloadTotal_ = -1;
+                text = t("Installing the signed Enhanced UI and world texture packs…",
+                         "İmzalı geliştirilmiş arayüz ve dünya doku paketleri yükleniyor…");
+            }
             if (object.size() == 2 && stage == "verify") text = t("Verifying signed package and files…", "İmzalı paket ve dosyalar doğrulanıyor…");
             if (object.size() == 2 && stage == "extract") text = t("Extracting verified native package…", "Doğrulanmış yerel paket çıkarılıyor…");
             if (object.size() == 2 && stage == "preserve") text = t("Preserving authenticated native version…", "Kimliği doğrulanmış yerel sürüm saklanıyor…");
@@ -857,13 +907,17 @@ class Launcher final : public QMainWindow {
             failure(t("Updates are unconfigured: set your real owner/repository and pinned Ed25519 PEM public key in Settings. No release URL or trust key is assumed.",
                       "Güncellemeler yapılandırılmadı: Ayarlar'da gerçek sahip/depo ve sabitlenmiş Ed25519 PEM açık anahtarını girin. Yayın adresi veya güven anahtarı varsayılmaz."), quiet); return;
         }
+        // The launcher's own configured updater, never one found through the managed tree: it authenticates
+        // current and its signed installation itself before touching any pack (--install-enhanced).
         const QString executable = config_.value("updater").toString();
         if (!isNativeElf(executable)) { failure(t("Native c4-updater ELF is missing or incompatible.", "Yerel c4-updater ELF eksik veya uyumsuz."), quiet); return; }
         QString path;
         if (!writeUpdaterConfig(path)) return;
         updateAction_ = action; updateOutput_.clear(); updateErrorLine_.clear();
         oversizedUpdateLine_ = false; downloadReceived_ = downloadTotal_ = -1;
-        backgroundDownload_ = action == "--download";
+        // Package and pack downloads run in the background: Play stays available (without packs the game
+        // simply keeps the original art until they are installed).
+        backgroundDownload_ = action == "--download" || action == "--install-enhanced";
         if (backgroundDownload_) {
             const QString root = config_.value("install_root").toString();
             downloadCurrent_ = QFileInfo(root + "/current").canonicalFilePath();
@@ -888,6 +942,8 @@ class Launcher final : public QMainWindow {
         consumeUpdateError(true);
         backgroundDownload_ = false;
         setBusy(property("nativeRunning").toBool());
+        if (updateAction_ == "--install-enhanced") syncPacks();
+        QTimer::singleShot(0, this, [this] { continueStartup(); });
         if (cancelled_) { append(t("Updater cancelled; consult operation log for activation status.", "Güncelleyici iptal edildi; etkinleştirme durumunu işlem günlüğünden inceleyin.")); refreshStatus(); return; }
         QJsonParseError error;
         const auto document = QJsonDocument::fromJson(updateOutput_, &error);
@@ -896,6 +952,18 @@ class Launcher final : public QMainWindow {
             failure(object.value("error").toString(t("Updater failed or returned invalid JSON.", "Güncelleyici başarısız veya geçersiz JSON döndürdü.")), quietUpdate_); return;
         }
         append(QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact)));
+        if (updateAction_ == "--install-enhanced") {
+            const QString state = object.value("enhanced").toString();
+            if (!object.value("version").isString() || (state != "none" && state != "verified" && state != "installed")) {
+                failure(t("Updater pack response is missing required fields.", "Güncelleyici paket yanıtında gerekli alanlar eksik."), quietUpdate_); return;
+            }
+            append(state == "none" ? t("This version ships no Enhanced packs.", "Bu sürüm geliştirilmiş paket içermiyor.")
+                   : state == "verified" ? t("Enhanced packs verified: every file matches the signed release.",
+                                             "Geliştirilmiş paketler doğrulandı: her dosya imzalı yayınla eşleşiyor.")
+                   : t("Enhanced packs installed and verified against the signed release.",
+                       "Geliştirilmiş paketler yüklendi ve imzalı yayına göre doğrulandı."));
+            return;
+        }
         if (updateAction_ == "--verify-current") {
             const QString installed = QFileInfo(object.value("install_path").toString()).canonicalFilePath();
             const QString current = QFileInfo(config_.value("install_root").toString() + "/current").canonicalFilePath();
@@ -1370,6 +1438,11 @@ class Launcher final : public QMainWindow {
         downloadUpdate_ = button(t("Download signed update", "İmzalı güncellemeyi indir"), updates, [this] { runUpdate("--download"); });
         installUpdate_ = button(t("Install signed update", "İmzalı güncellemeyi yükle"), updates, [this] { runUpdate("--install"); });
         rollback_ = button(t("Rollback native version", "Yerel sürümü geri al"), updates, [this] { runUpdate("--rollback"); });
+        repairPacks_ = button(t("Verify and repair Enhanced packs", "Geliştirilmiş paketleri doğrula ve onar"), p,
+                              [this] { runUpdate("--install-enhanced"); });
+        repairPacks_->setObjectName("repairEnhancedPacks");
+        repairPacks_->setToolTip(t("Checks the active updater-managed version's AI-restored UI and world texture packs against its signed release and downloads missing or damaged files.",
+                                   "Etkin, güncelleyiciyle yönetilen sürümün yapay zekâyla onarılmış arayüz ve dünya doku paketlerini imzalı yayınına göre denetler; eksik veya bozuk dosyaları indirir."));
         restart_ = button(t("Restart activated launcher", "Etkin başlatıcıyı yeniden başlat"), p, [this] { restartLauncher(); });
         notes_ = new QPlainTextEdit; notes_->setReadOnly(true); notes_->setAccessibleName(t("Release notes", "Sürüm notları"));
         notes_->setPlaceholderText(t("Release notes appear only after a successful real signed release check.", "Sürüm notları yalnızca gerçek imzalı yayın denetimi sonrası görünür.")); p->addWidget(notes_, 1);
@@ -1377,15 +1450,16 @@ class Launcher final : public QMainWindow {
         page(t("Settings", "Ayarlar"), p);
         form = new QFormLayout; p->addLayout(form);
         game_ = pathField(form, t("Native game ELF", "Yerel oyun ELF dosyası"), config_.value("executable").toString());
-        connect(game_, &QLineEdit::textChanged, this, [this] { invalidateGraphics(); });
+        connect(game_, &QLineEdit::textChanged, this, [this] { invalidateGraphics(); syncPacks(); });
         preferManaged_ = checkbox(form, t("Prefer activated managed native version", "Etkin yönetilen yerel sürümü tercih et"), "prefer_managed");
-        connect(preferManaged_, &QCheckBox::toggled, this, [this] { invalidateGraphics(); });
+        connect(preferManaged_, &QCheckBox::toggled, this, [this] { invalidateGraphics(); syncPacks(); });
         updater_ = pathField(form, t("Native updater ELF", "Yerel güncelleyici ELF dosyası"), config_.value("updater").toString());
         repository_ = new QLineEdit(config_.value("repository").toString());
         repository_->setAccessibleName(t("Release repository owner/repo", "Yayın deposu sahip/depo"));
         form->addRow(t("Release repository (owner/repo)", "Yayın deposu (sahip/depo)"), repository_);
         key_ = pathField(form, t("Pinned Ed25519 public PEM key", "Sabitlenmiş Ed25519 PEM açık anahtarı"), config_.value("trusted_key").toString());
         updateRoot_ = pathField(form, t("Native versioned install root", "Yerel sürümlü kurulum kökü"), config_.value("install_root").toString(), true);
+        connect(updateRoot_, &QLineEdit::textChanged, this, [this] { syncPacks(); });
         offlineRelease_ = pathField(form, t("Offline signed release directory", "Çevrimdışı imzalı yayın dizini"),
                                    config_.value("offline_release").toString(), true);
         form->addRow(label(t("Optional offline release uses the same pinned signature, hashes and safe updater activation as HTTPS releases. Leave empty for GitHub.",
@@ -1423,6 +1497,7 @@ class Launcher final : public QMainWindow {
         }
         const QString restoredSettings = runtimeControls_->restoreNewerSettings();
         runtimeControls_->reload();
+        syncPacks();
         createGhostPage();
         page(t("Logs", "Günlükler"), p);
         logDirectory_ = label(t("Log directory: ", "Günlük dizini: ") + launcherLogDirectory()
@@ -1550,6 +1625,7 @@ public:
             if (error == QProcess::FailedToStart) {
                 consumeUpdateError(true); backgroundDownload_ = false;
                 setBusy(property("nativeRunning").toBool()); failure(updateProcess_.errorString(), quietUpdate_);
+                QTimer::singleShot(0, this, [this] { continueStartup(); });
             }
         });
         connect(&updateProcess_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, &Launcher::updateFinished);
@@ -1621,8 +1697,11 @@ public:
             if (config_.value("assets").toString().isEmpty()) tabs_->setCurrentIndex(1);
             QTimer::singleShot(0, this, [this] { hardware_->setPlainText(QString::fromUtf8(QJsonDocument(probeHardware()).toJson())); });
             if (config_.value("background_check").toBool()) backgroundTimer_.start(60 * 60 * 1000);
-            if (config_.value("startup_check").toBool()) QTimer::singleShot(100, this, [this] { runUpdate("--check", true); });
-            QTimer::singleShot(200, this, [this] { if (!busy_) probeGraphics(); });
+            // No user choice for missing packs: the signed release lists them, so they are fetched like the rest of it.
+            startupProbe_ = true;
+            startupPackRepair_ = managedPacksMissing();
+            pendingStartupCheck_ = config_.value("startup_check").toBool();
+            QTimer::singleShot(200, this, [this] { continueStartup(); });
         }
     }
     void restartProof(const QString &root) {
@@ -1720,6 +1799,7 @@ public:
         if (!smokeAdditions()) return false;
         if (!smokeGhosts()) return false;
         if (!smokeRuntimeSettings()) return false;
+        if (!smokePackRepair()) return false;
         hardware_->setPlainText(QString::fromUtf8(QJsonDocument(probeHardware()).toJson()));
         language_->setCurrentIndex(1); if (!saveSettings(false)) return false;
         Launcher translated(true);
@@ -1823,6 +1903,37 @@ public:
         ghostTable_->selectRow(0);
         return true;
     }
+    // Automatic pack repair: a step that cannot start never stalls the startup chain; a running repair uses the
+    // launcher's own updater (never one under the managed tree) in the background, so Play stays available.
+    bool smokePackRepair() {
+        QTemporaryDir work;
+        const QString updater = QStandardPaths::findExecutable("true");
+        if (!work.isValid() || !isNativeElf(updater)) return smokeFail("pack repair fixture");
+        Launcher packs(true);
+        packs.repository_->clear();
+        packs.startupPackRepair_ = packs.pendingStartupCheck_ = true;
+        packs.continueStartup();
+        if (packs.startupPackRepair_ || packs.pendingStartupCheck_ || packs.busy_) return smokeFail("unstartable pack repair stalls startup");
+        // A managed tree whose own updater must never be run before the trusted one authenticated it.
+        const QString root = work.path() + "/root";
+        QFile key(work.path() + "/key.pem");
+        if (!QDir().mkpath(root + "/versions/9.9.9/bin") || !QFile::copy(updater, root + "/versions/9.9.9/bin/c4-updater")
+            || !QFile::link("versions/9.9.9", root + "/current") || !key.open(QIODevice::WriteOnly)) return smokeFail("pack repair tree");
+        key.close();
+        packs.repository_->setText("owner/repo"); packs.key_->setText(key.fileName());
+        packs.updateRoot_->setText(root); packs.updater_->setText(updater);
+        packs.pendingStartupCheck_ = true;
+        packs.runUpdate("--install-enhanced", true);
+        if (packs.updateProcess_.program() != updater || packs.updateProcess_.arguments().value(2) != "--install-enhanced")
+            return smokeFail("pack repair does not use the launcher's own updater");
+        if (!packs.busy_ || !packs.backgroundDownload_ || !packs.launch_->isEnabled()) return smokeFail("pack repair blocks Play");
+        if (!packs.updateProcess_.waitForFinished(10000)) return smokeFail("pack repair fixture hung");
+        QApplication::processEvents();
+        if (packs.pendingStartupCheck_ || packs.updateAction_ != "--check") return smokeFail("startup check does not follow pack repair");
+        packs.updateProcess_.waitForFinished(10000);
+        QApplication::processEvents();
+        return true;
+    }
     bool smokeRuntimeSettings() {
         // The game's runtime.conf (v2): launcher round-trips every key, edits only its own, matches v1 upgrade/refusal.
         const auto conf = c4::config_path();
@@ -1867,14 +1978,14 @@ public:
         full.fullscreen_mode = c4::FullscreenMode::Exclusive; full.refresh_rate = 144; full.language = "tr";
         full.music_volume = 40; full.effects_volume = 70; full.gamepad = false; full.gamepad_deadzone = 30;
         full.vibration = true; full.frame_interpolation = c4::FrameInterpolation::On;
-        full.ui_pack = QFile::encodeName(goodPack).toStdString(); full.ui_pack_enabled = false;
+        full.ui_pack = QFile::encodeName(goodPack).toStdString(); full.ui_pack_mode = c4::PackMode::Off;
         full.key_bindings = {82, 81, 80, 79, 9, 22, 44, 6}; // custom: F transforms
         full.world_texture_pack = QFile::encodeName(worldPack).toStdString();
-        full.world_texture_pack_enabled = c4::WorldTexturePackMode::On;
+        full.world_texture_pack_enabled = c4::PackMode::On;
         const QByteArray fullBytes = canonical(full);
         if (fullBytes.isEmpty() || !writeConf(fullBytes)) return smokeFail("runtime full fixture");
         for (const char *key : {"fullscreen_mode", "refresh_rate", "language", "music_volume", "effects_volume", "gamepad ",
-                                "gamepad_deadzone", "vibration", "frame_interpolation", "ui_pack ", "ui_pack_enabled",
+                                "gamepad_deadzone", "vibration", "frame_interpolation", "ui_pack ", "ui_pack_enabled", "ui_pack_mode",
                                 "bind_transform", "material_override", "source_cgm", "source_atq", "exposure_ev", "world_texture_pack ",
                                 "world_texture_pack_enabled", "soft_particles", "particle_glow", "hud_layout", "sharpen", "dof "})
             if (!fullBytes.contains(key)) return smokeFail("runtime fixture lacks a key");
@@ -1882,7 +1993,7 @@ public:
             Launcher loaded(true);
             auto &runtime = *loaded.runtimeControls_;
             if (!runtime.loadError().isEmpty() || !runtimeOwnedFieldsEqual(runtime.requested(), full))
-                return smokeFail("runtime.conf v2 values not shown");
+                return smokeFail("runtime.conf values not shown");
             auto *controls = loaded.findChild<QComboBox *>("runtimeControlsPreset");
             if (!controls || controls->currentIndex() != 2) return smokeFail("custom key bindings not shown");
             // The launcher's --quality resets graphics, so every persisted graphics field it has no control for is
@@ -1938,12 +2049,13 @@ public:
             auto *gamepad = loaded.findChild<QCheckBox *>("runtimeGamepad");
             auto *vibration = loaded.findChild<QCheckBox *>("runtimeVibration");
             auto *pack = loaded.findChild<QLineEdit *>("runtimeUiPack");
-            auto *packEnabled = loaded.findChild<QCheckBox *>("runtimeUiPackEnabled");
+            auto *packMode = loaded.findChild<QComboBox *>("runtimeUiPackMode");
             auto *world = loaded.findChild<QLineEdit *>("runtimeWorldTexturePack");
             auto *worldMode = loaded.findChild<QComboBox *>("runtimeWorldTexturePackMode");
-            if (!deadzone || !refresh || !mode || !interpolation || !language || !gamepad || !vibration || !pack || !packEnabled
+            if (!deadzone || !refresh || !mode || !interpolation || !language || !gamepad || !vibration || !pack || !packMode
                 || !world || !worldMode) return smokeFail("runtime controls missing");
             if (world->text() != worldPack || worldMode->currentIndex() != 2) return smokeFail("world texture pack not shown");
+            if (packMode->currentIndex() != 1 || !packMode->isEnabled()) return smokeFail("custom UI pack switch not shown");
             if (deadzone->minimum() != 5 || deadzone->maximum() != 90 || music->minimum() != 0 || music->maximum() != 100
                 || effects->maximum() != 100 || refresh->minimum() != 0 || refresh->maximum() != 1000)
                 return smokeFail("runtime control ranges differ from the game");
@@ -1957,7 +2069,7 @@ public:
             hud->setCurrentIndex(1);
             controls->setCurrentIndex(1); mode->setCurrentIndex(0); refresh->setValue(75);
             interpolation->setCurrentIndex(1); language->setCurrentIndex(0); deadzone->setValue(90); vibration->setChecked(false);
-            pack->setText(emptyPack); packEnabled->setChecked(true);
+            pack->setText(emptyPack); packMode->setCurrentIndex(2);
             if (loaded.saveSettings(false) || readConf() != canonical(expected)) return smokeFail("pack without manifest.json accepted");
             pack->setText(worldPack);
             if (loaded.saveSettings(false) || readConf() != canonical(expected)) return smokeFail("world pack accepted as UI pack");
@@ -1966,11 +2078,11 @@ public:
             worldMode->setCurrentIndex(1);
             if (!loaded.saveSettings(false)) return smokeFail("valid ui pack refused");
             expected.world_texture_pack = QFile::encodeName(goodPack).toStdString();
-            expected.world_texture_pack_enabled = c4::WorldTexturePackMode::Off;
+            expected.world_texture_pack_enabled = c4::PackMode::Off;
             expected.hud_layout = c4::HudLayout::Centered;
             expected.key_bindings = c4::wasd_key_bindings; expected.fullscreen_mode = c4::FullscreenMode::Borderless;
             expected.refresh_rate = 75; expected.frame_interpolation = c4::FrameInterpolation::Off; expected.language = "en";
-            expected.gamepad = true; expected.gamepad_deadzone = 90; expected.vibration = false; expected.ui_pack_enabled = true;
+            expected.gamepad = true; expected.gamepad_deadzone = 90; expected.vibration = false; expected.ui_pack_mode = c4::PackMode::On;
             if (readConf() != canonical(expected)) return smokeFail("new runtime controls not persisted exactly");
             if (controls->model()->flags(controls->model()->index(2, 0)) & Qt::ItemIsEnabled)
                 return smokeFail("custom key preset selectable without custom bindings");
@@ -1989,13 +2101,13 @@ public:
             c4::Settings expected;
             expected.game_dir = "/g"; expected.width = 800; expected.height = 600; expected.source_profile.stq = 2;
             expected.music_volume = 50;
-            if (!readConf().startsWith("version 2\n") || readConf() != canonical(expected)) return smokeFail("v1 upgrade write");
+            if (!readConf().startsWith("version 3\n") || readConf() != canonical(expected)) return smokeFail("v1 upgrade write");
             // 0.1.4 reads only version 1: its file is kept for a rollback.
             QFile v1Snapshot(confPath + ".v1.bak");
             if (!v1Snapshot.open(QIODevice::ReadOnly) || v1Snapshot.readAll() != v1) return smokeFail("v1 snapshot not kept");
         }
         // A later release's runtime.conf (newer version, extra fields) loads; its fields survive an edit byte-for-byte.
-        const QByteArray future("version 3\nwidth 1024\nnext_gen_field  \"a b\" 2\n");
+        const QByteArray future("version 4\nwidth 1024\nnext_gen_field  \"a b\" 2\n");
         if (!writeConf(future)) return smokeFail("future fixture");
         {
             Launcher later(true);
@@ -2003,7 +2115,7 @@ public:
             later.findChild<QSpinBox *>("runtimeMusicVolume")->setValue(60);
             if (!later.saveSettings(false)) return smokeFail("newer runtime.conf edit not saved");
             const QByteArray saved = readConf();
-            if (!saved.startsWith("version 3\n") || !saved.contains("\nwidth 1024\n") || !saved.contains("\nmusic_volume 60\n")
+            if (!saved.startsWith("version 4\n") || !saved.contains("\nwidth 1024\n") || !saved.contains("\nmusic_volume 60\n")
                 || !saved.endsWith("next_gen_field  \"a b\" 2\n")) return smokeFail("newer runtime.conf fields not preserved");
         }
         // Forward again after a rollback to 0.1.4: launcher start brings the kept newer settings back.
@@ -2011,7 +2123,7 @@ public:
             c4::Settings newer;
             newer.music_volume = 25;
             const QByteArray newerBytes = canonical(newer), olderBytes("version 1\nwidth 800\nheight 600\n");
-            QFile snapshot(confPath + ".v2.bak");
+            QFile snapshot(confPath + ".v3.bak");
             if (newerBytes.isEmpty() || !writeConf(olderBytes) || !snapshot.open(QIODevice::WriteOnly)
                 || snapshot.write(newerBytes) != newerBytes.size() || !snapshot.flush()) return smokeFail("rollback snapshot fixture");
             snapshot.close();
@@ -2023,7 +2135,7 @@ public:
             if (forward.runtimeControls_->requested().music_volume != 25) return smokeFail("restored settings not shown");
             // Rolled back to 0.1.4 in this launcher: it may neither write the newer format nor start the older game.
             const QString moved = runtimeConfSwitchMessage({{"action", "restored"}, {"legacy_reader", true}, {"path", confPath},
-                                                            {"kept", snapshot.fileName()}, {"kept_schema", 2}, {"restored_schema", 1}},
+                                                            {"kept", snapshot.fileName()}, {"kept_schema", 3}, {"restored_schema", 1}},
                                                            "0.1.4", false);
             if (!moved.contains("0.1.4") || !moved.contains(snapshot.fileName()) || !moved.contains(confPath)
                 || !runtimeConfSwitchMessage({{"action", "unchanged"}, {"legacy_reader", true}}, "0.1.4", false).isEmpty())

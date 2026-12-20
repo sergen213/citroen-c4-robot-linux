@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <utility>
 
 namespace c4::ui {
@@ -476,13 +477,22 @@ void GraphicsPanel::refresh_rows() {
             active_.language == "tr" ? "Türkçe" : "English",
             {"Language of this settings menu. The original game menus stay Turkish.",
              "Bu ayar menüsünün dili. Orijinal oyun menüleri Türkçe kalır."});
-        const bool has_pack = !draft_.ui_pack.empty();
-        add(Control::UiPack, {"Enhanced UI pack", "Gelişmiş arayüz paketi"},
-            has_pack ? on_off(draft_.ui_pack_enabled) : name("off"), has_pack ? draft_.ui_pack.filename().string() : "-",
-            {"Sharper restorations of the original menu art. Applies after restart.",
-             "Orijinal menü çizimlerinin daha net onarımları. Yeniden başlatınca uygulanır."},
-            has_pack, {"No pack configured: set ui_pack \"DIR\" in runtime.conf (C4_UI_PACK overrides).",
-                       "Paket yok: runtime.conf içinde ui_pack \"DİZİN\" ayarlayın (C4_UI_PACK önceliklidir)."});
+        const char* environment = std::getenv("C4_UI_PACK");
+        const bool has_pack = !draft_.ui_pack.empty() || (environment && *environment) ||
+                              bundled_pack_directory(current_executable(), "ui").has_value();
+        const auto state = on_off(selected_ui_pack(draft_).has_value());
+        const auto applied = selected_ui_pack(active_);
+        add(Control::UiPack, {"Enhanced UI", "Gelişmiş arayüz"},
+            draft_.ui_pack_mode == PackMode::Auto ? std::string(t({"Auto (", "Otomatik ("})) + state + ")"
+                                                  : on_off(draft_.ui_pack_mode == PackMode::On),
+            !applied ? on_off(false)
+            : applied == bundled_pack_directory(current_executable(), "ui") ? std::string(t({"Bundled", "Oyunla gelen"}))
+                                                                           : applied->filename().string(),
+            {"AI-restored menu and HUD art bundled with the game. Auto is off for the Original preset. Applies after restart.",
+             "Oyunla gelen, yapay zekâyla onarılmış menü ve gösterge çizimleri. Otomatik, Orijinal ayarında kapalıdır. "
+             "Yeniden başlatınca uygulanır."},
+            has_pack, {"The Enhanced UI pack files are missing from this installation.",
+                       "Gelişmiş arayüz paketi dosyaları bu kurulumda eksik."});
         break;
     }
     case Tab::Status: {
@@ -689,7 +699,7 @@ void GraphicsPanel::change(Control control, int direction) {
         refresh_status();
         live_changed(); return;
     case Control::UiPack:
-        draft_.ui_pack_enabled = !draft_.ui_pack_enabled;
+        draft_.ui_pack_mode = static_cast<PackMode>((static_cast<int>(draft_.ui_pack_mode) + direction + 3) % 3);
         notice_ = {"Saved. The UI pack change applies after restart.", "Kaydedildi. Arayüz paketi değişikliği yeniden başlatınca uygulanır."};
         live_changed(); return;
     case Control::StatusPage:

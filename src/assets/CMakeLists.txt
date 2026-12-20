@@ -1,5 +1,8 @@
 add_library(native_assets STATIC Resources.cpp Images.cpp GpuImage.cpp GpuImageRuntime.cpp GpuImageBc.cpp Meshes.cpp Animation.cpp LegacyModels.cpp World.cpp)
 target_include_directories(native_assets PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# Decodes the restored Enhanced pack images (PNG); libpng ships in the release runtime already.
+find_package(PNG REQUIRED)
+target_link_libraries(native_assets PRIVATE PNG::PNG)
 target_compile_features(native_assets PUBLIC cxx_std_20)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(native_assets PRIVATE -ffp-contract=off)
@@ -18,7 +21,7 @@ target_compile_definitions(citroen-c4-robot PRIVATE
 
 if(BUILD_TESTING)
     add_executable(native_assets_test ../../tests/test_assets.cpp)
-    target_link_libraries(native_assets_test PRIVATE native_assets)
+    target_link_libraries(native_assets_test PRIVATE native_assets PNG::PNG)
     add_test(NAME native_assets_behavior COMMAND native_assets_test)
     add_executable(native_animation_test ../../tests/test_animation.cpp ../core/render_scene.cpp
         ../core/world_texture_pack.cpp)

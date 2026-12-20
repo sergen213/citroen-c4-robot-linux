@@ -15,7 +15,7 @@ class QLineEdit;
 class QSpinBox;
 class QWidget;
 
-// runtime.conf v2 fields the game owns and the launcher edits before launch (window mode, refresh,
+// runtime.conf fields the game owns and the launcher edits before launch (window mode, refresh,
 // frame interpolation, language, HUD layout, audio, gamepad, key preset, Enhanced UI and world texture packs). Reading and writing go
 // through the game's own load_settings/save_settings, so schema, ranges and v1 upgrade/refusal match it.
 // The other runtime.conf keys keep their game-written values; the launcher passes width, height, vsync,
@@ -52,6 +52,8 @@ public:
     // options), derived from the game's own writer: the launcher's --quality resets the game's graphics state.
     QStringList arguments(QString& error) const;
     void setFullscreen(bool fullscreen);
+    // Game executable the next launch starts: its bundled packs decide whether the pack switches are usable.
+    void setGameExecutable(const QString& executable);
     c4::Settings requested() const;
 
 private:
@@ -78,10 +80,11 @@ private:
     QSpinBox* deadzone_{};
     QCheckBox* vibration_{};
     QComboBox* controls_{};
-    QLineEdit* uiPack_{};
-    QCheckBox* uiPackEnabled_{};
+    QString gameExecutable_;
+    QComboBox* uiPackMode_{};
     QLabel* uiPackStatus_{};
-    QLineEdit* worldPack_{};
     QComboBox* worldPackMode_{};
     QLabel* worldPackStatus_{};
+    QLineEdit* uiPack_{};
+    QLineEdit* worldPack_{};
 };

@@ -33,7 +33,9 @@
 #include <cerrno>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -44,6 +46,9 @@ constexpr qint64 MiB = 1024 * 1024;
 constexpr qint64 MaxPackage = 512 * MiB;
 constexpr qint64 MaxFile = 128 * MiB;
 constexpr qint64 MaxTotal = 1024 * MiB;
+constexpr qint64 MaxEnhancedPackage = 1024 * MiB;
+const QString PackageName = QStringLiteral("native-linux-x86_64.tar.gz");
+const QString EnhancedAsset = QStringLiteral("enhanced-packs-linux.tar");
 volatile std::sig_atomic_t cancelled = 0;
 void onSignal(int) { cancelled = 1; }
 void require(bool ok, const QString &message) {
@@ -167,13 +172,58 @@ bool payloadPath(const QString &path) {
     return projectFiles.contains(path) || authoredShaders().contains(path) || patternFile(path) ||
            c4_update::authorizedRuntimePath(path);
 }
+// AI-restored Enhanced packs live outside versions/ (enhanced/<V>/{ui,world}); see the signed `enhanced` section.
+bool enhancedPath(const QString &path) {
+    static const QRegularExpression pattern(QStringLiteral(
+        "^(?:ui|world)/(?:manifest\\.json|[A-Za-z0-9][A-Za-z0-9._-]{0,200}\\.png)$"));
+    return safePath(path) && pattern.match(path).hasMatch();
+}
+bool validSha(const QString &value) {
+    static const QRegularExpression sha(QStringLiteral("^[0-9a-f]{64}$"));
+    return sha.match(value).hasMatch();
+}
 bool executablePath(const QString &path) {
     return path == "bin/citroen-c4-robot" || path == "bin/c4-launcher" ||
            path == "bin/c4-updater" || path == "tools/innoextract" ||
            path == "runtime/bin/python3";
 }
 struct FileRecord { QString path, sha; qint64 size; };
-struct Manifest { QString version, sha; qint64 size; QList<FileRecord> files; QByteArray bytes, signature; };
+struct Enhanced { QString sha; qint64 size; QList<FileRecord> files; };
+struct Manifest {
+    QString version, sha;
+    qint64 size = 0;
+    QList<FileRecord> files;
+    QByteArray bytes, signature;
+    std::optional<Enhanced> enhanced; // Ignored by 0.1.5 updaters, which read only the core keys.
+};
+Enhanced enhancedSection(const QJsonValue &value) {
+    require(value.isObject(), "Invalid enhanced pack section");
+    const auto section = value.toObject();
+    require(section.value("package").isObject() && section.value("files").isArray(), "Invalid enhanced pack section");
+    const auto package = section.value("package").toObject();
+    require(string(package, "name") == EnhancedAsset, "Unexpected enhanced pack name");
+    Enhanced e{string(package, "sha256"), number(package, "size", MaxEnhancedPackage), {}};
+    require(e.size > 0 && validSha(e.sha), "Invalid enhanced pack size/hash");
+    const auto list = section.value("files").toArray();
+    require(!list.isEmpty() && list.size() <= 10000, "Invalid enhanced pack inventory count");
+    QSet<QString> seen;
+    qint64 total = 0;
+    for (const auto &item : list) {
+        require(item.isObject(), "Invalid enhanced pack inventory entry");
+        const auto entry = item.toObject();
+        FileRecord record{string(entry, "path"), string(entry, "sha256"), number(entry, "size", MaxFile)};
+        require(enhancedPath(record.path) && validSha(record.sha) && !seen.contains(record.path), "Unsafe/duplicate enhanced pack path or hash");
+        seen.insert(record.path);
+        total += record.size;
+        require(total <= e.size, "Enhanced pack inventory exceeds its package size");
+        e.files.append(std::move(record));
+    }
+    for (const QString kind : {"ui", "world"}) {
+        const bool listed = std::any_of(seen.begin(), seen.end(), [&](const QString &path) { return path.startsWith(kind + '/'); });
+        require(!listed || seen.contains(kind + "/manifest.json"), "Enhanced pack kind lacks its manifest.json: " + kind);
+    }
+    return e;
+}
 Manifest manifest(const QByteArray &bytes, const QByteArray &signature, const QString &key) {
     verifySignature(bytes, signature, key); // Never parse unverified release metadata.
     auto data = object(bytes);
@@ -183,11 +233,10 @@ Manifest manifest(const QByteArray &bytes, const QByteArray &signature, const QS
     require(validVersion(m.version), "Invalid release version");
     require(data.value("package").isObject(), "Missing package");
     const auto package = data.value("package").toObject();
-    require(string(package, "name") == "native-linux-x86_64.tar.gz", "Unexpected package name");
+    require(string(package, "name") == PackageName, "Unexpected package name");
     m.size = number(package, "size", MaxPackage);
     m.sha = string(package, "sha256");
-    static const QRegularExpression sha(QStringLiteral("^[0-9a-f]{64}$"));
-    require(m.size > 0 && sha.match(m.sha).hasMatch(), "Invalid package size/hash");
+    require(m.size > 0 && validSha(m.sha), "Invalid package size/hash");
     require(data.value("files").isArray(), "Missing file inventory");
     const auto list = data.value("files").toArray();
     require(!list.isEmpty() && list.size() <= 10000, "Invalid file inventory count");
@@ -197,7 +246,7 @@ Manifest manifest(const QByteArray &bytes, const QByteArray &signature, const QS
         require(value.isObject(), "Invalid inventory entry");
         const auto entry = value.toObject();
         FileRecord item{string(entry, "path"), string(entry, "sha256"), number(entry, "size", MaxFile)};
-        require(payloadPath(item.path) && sha.match(item.sha).hasMatch() && !seen.contains(item.path), "Unsafe/duplicate inventory path or hash");
+        require(payloadPath(item.path) && validSha(item.sha) && !seen.contains(item.path), "Unsafe/duplicate inventory path or hash");
         // Reject a file that is another listed file's parent, in either order.
         for (const auto &prior : seen) require(!item.path.startsWith(prior + '/') && !prior.startsWith(item.path + '/'), "Conflicting file inventory paths");
         seen.insert(item.path);
@@ -209,6 +258,7 @@ Manifest manifest(const QByteArray &bytes, const QByteArray &signature, const QS
     qsizetype shaderCount = 0;
     for (const auto &shader : authoredShaders()) shaderCount += seen.contains(shader) ? 1 : 0;
     require(shaderCount == 0 || shaderCount == authoredShaders().size(), "Authored Vulkan shader payload must be complete or absent");
+    if (data.contains("enhanced")) m.enhanced = enhancedSection(data.value("enhanced"));
     m.bytes = bytes;
     m.signature = signature;
     return m;
@@ -314,8 +364,14 @@ void download(QNetworkAccessManager &manager, QUrl url, QIODevice &output, qint6
         std::unique_ptr<QNetworkReply> reply(manager.get(request));
         reply->setReadBufferSize(65536);
         QEventLoop loop;
+        // A transfer fails when no byte arrives for StallMs, or when it outlasts a deadline generous enough for
+        // CAP bytes at 32 KiB/s, so slow but steady links still complete large packages.
+        constexpr int StallMs = 120000;
+        const qint64 deadlineMs = 600000 + cap / 32;
         QTimer timer, cancelTimer;
+        QElapsedTimer elapsed;
         timer.setSingleShot(true);
+        elapsed.start();
         QString failure;
         qint64 received = 0;
         auto drain = [&] {
@@ -329,15 +385,19 @@ void download(QNetworkAccessManager &manager, QUrl url, QIODevice &output, qint6
                 else {
                     received += bytes.size();
                     if (progress) progress->wrote(bytes.size());
+                    timer.start(StallMs);
                 }
                 if (!failure.isEmpty()) reply->abort();
             }
         };
         QObject::connect(reply.get(), &QNetworkReply::readyRead, &loop, drain);
         QObject::connect(reply.get(), &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        QObject::connect(&timer, &QTimer::timeout, &loop, [&] { failure = "Download timed out"; reply->abort(); });
-        QObject::connect(&cancelTimer, &QTimer::timeout, &loop, [&] { if (cancelled) { failure = "Download cancelled"; reply->abort(); } });
-        timer.start(120000);
+        QObject::connect(&timer, &QTimer::timeout, &loop, [&] { failure = "Download stalled: no data for 120 s"; reply->abort(); });
+        QObject::connect(&cancelTimer, &QTimer::timeout, &loop, [&] {
+            if (cancelled) { failure = "Download cancelled"; reply->abort(); }
+            else if (elapsed.elapsed() > deadlineMs) { failure = "Download exceeded its time limit"; reply->abort(); }
+        });
+        timer.start(StallMs);
         cancelTimer.start(100);
         loop.exec();
         drain();
@@ -360,23 +420,52 @@ QByteArray fetch(QNetworkAccessManager &manager, const QUrl &url, qint64 cap) {
     download(manager, url, buffer, cap);
     return bytes;
 }
-struct Release { Manifest metadata; QString notes, url; QUrl package; QString local; };
-Release findRelease(QNetworkAccessManager &manager, const Config &c, const QString &offline) {
-    if (!offline.isEmpty()) {
-        require(QDir::isAbsolutePath(offline) && QFileInfo(offline).isDir(), "--release-dir must be an absolute local directory");
-        auto m = manifest(localBytes(offline + "/manifest.json", 4 * MiB), localBytes(offline + "/manifest.sig", 64), c.key);
-        require(c.channel == "experimental" || !m.version.contains('-'), "Prerelease is incompatible with stable channel");
-        return {std::move(m), "Offline signed release", "", {}, offline + "/native-linux-x86_64.tar.gz"};
-    }
+// Where a release's assets come from: a local signed fixture directory, or GitHub URLs.
+struct Release { Manifest metadata; QString notes, url; QUrl package, enhanced; QString local, enhancedLocal; };
+QString offlineDirectory(const QString &offline) {
+    require(QDir::isAbsolutePath(offline) && QFileInfo(offline).isDir(), "--release-dir must be an absolute local directory");
+    return offline;
+}
+QJsonArray releaseListing(QNetworkAccessManager &manager, const Config &c) {
     // ponytail: inspect the newest 100 GitHub releases; paginate if this project's release cadence outgrows that window.
     const auto bytes = fetch(manager, QUrl("https://api.github.com/repos/" + c.repository + "/releases?per_page=100"), 8 * MiB);
     QJsonParseError error;
     const auto doc = QJsonDocument::fromJson(bytes, &error);
     require(error.error == QJsonParseError::NoError && doc.isArray(), "Invalid GitHub release response");
+    return doc.array();
+}
+QUrl assetUrl(const QJsonObject &asset, const Config &c) {
+    const QUrl url(asset.value("browser_download_url").toString());
+    require(trustedUrl(url) && url.host() == "github.com" && url.path().startsWith('/' + c.repository + "/releases/download/"), "Invalid GitHub asset URL");
+    return url;
+}
+// The pack asset of the already-installed version (tag v<V>); never looks for a newer release.
+QUrl enhancedAssetFor(QNetworkAccessManager &manager, const Config &c, const QString &version) {
+    QUrl found;
+    for (const auto &value : releaseListing(manager, c)) {
+        const auto release = value.toObject();
+        if (!release.value("draft").isBool() || release.value("draft").toBool() || release.value("tag_name").toString() != 'v' + version) continue;
+        for (const auto &assetValue : release.value("assets").toArray()) {
+            const auto asset = assetValue.toObject();
+            if (asset.value("name").toString() != EnhancedAsset) continue;
+            require(found.isEmpty(), "Duplicate enhanced pack release assets");
+            found = assetUrl(asset, c);
+        }
+    }
+    require(!found.isEmpty(), "Release v" + version + " has no " + EnhancedAsset + " asset");
+    return found;
+}
+Release findRelease(QNetworkAccessManager &manager, const Config &c, const QString &offline) {
+    if (!offline.isEmpty()) {
+        offlineDirectory(offline);
+        auto m = manifest(localBytes(offline + "/manifest.json", 4 * MiB), localBytes(offline + "/manifest.sig", 64), c.key);
+        require(c.channel == "experimental" || !m.version.contains('-'), "Prerelease is incompatible with stable channel");
+        return {std::move(m), "Offline signed release", "", {}, {}, offline + '/' + PackageName, offline + '/' + EnhancedAsset};
+    }
     QString best;
     QJsonObject selected;
     QHash<QString, QUrl> chosenAssets;
-    for (const auto &value : doc.array()) {
+    for (const auto &value : releaseListing(manager, c)) {
         const auto release = value.toObject();
         if (!release.value("draft").isBool() || release.value("draft").toBool() || !release.value("prerelease").isBool()) continue;
         QString version = release.value("tag_name").toString();
@@ -386,14 +475,13 @@ Release findRelease(QNetworkAccessManager &manager, const Config &c, const QStri
         for (const auto &assetValue : release.value("assets").toArray()) {
             const auto asset = assetValue.toObject();
             const auto name = asset.value("name").toString();
-            if (name == "manifest.json" || name == "manifest.sig" || name == "native-linux-x86_64.tar.gz") {
+            if (name == "manifest.json" || name == "manifest.sig" || name == PackageName || name == EnhancedAsset) {
                 require(!assets.contains(name), "Duplicate release asset names");
-                const QUrl url(asset.value("browser_download_url").toString());
-                require(trustedUrl(url) && url.host() == "github.com" && url.path().startsWith('/' + c.repository + "/releases/download/"), "Invalid GitHub asset URL");
-                assets.insert(name, url);
+                assets.insert(name, assetUrl(asset, c));
             }
         }
-        if (assets.size() != 3 || (!best.isEmpty() && compareVersion(version, best) <= 0)) continue;
+        if (!assets.contains("manifest.json") || !assets.contains("manifest.sig") || !assets.contains(PackageName) ||
+            (!best.isEmpty() && compareVersion(version, best) <= 0)) continue;
         best = version;
         selected = release;
         chosenAssets = assets;
@@ -401,7 +489,8 @@ Release findRelease(QNetworkAccessManager &manager, const Config &c, const QStri
     require(!best.isEmpty(), "No compatible signed native Linux x86_64 release found");
     auto m = manifest(fetch(manager, chosenAssets.value("manifest.json"), 4 * MiB), fetch(manager, chosenAssets.value("manifest.sig"), 64), c.key);
     require(m.version == best, "Signed version differs from GitHub tag");
-    return {std::move(m), selected.value("body").toString(), selected.value("html_url").toString(), chosenAssets.value("native-linux-x86_64.tar.gz"), {}};
+    return {std::move(m), selected.value("body").toString(), selected.value("html_url").toString(),
+            chosenAssets.value(PackageName), chosenAssets.value(EnhancedAsset), {}, {}};
 }
 QString activeVersion(const QString &root, const QString &link = "current") {
     const auto path = root + '/' + link;
@@ -465,14 +554,16 @@ void syncDirectory(const QString &directory) {
     ::close(fd);
     require(result == 0, "Cannot sync installation directory");
 }
-void extract(const QString &package, const QString &destination, const Manifest &m) {
+// Extracts exactly FILES (regular entries only, each listed once with its signed size and hash).
+// The core package is gzip-compressed; the Enhanced pack asset is a plain tar (no filter accepted).
+void extractFiles(const QString &package, const QString &destination, const QList<FileRecord> &files, bool gzip, bool (*allowed)(const QString &)) {
     std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), archive_read_free);
     require(reader != nullptr, "Cannot allocate archive reader");
-    archive_read_support_filter_gzip(reader.get());
+    if (gzip) archive_read_support_filter_gzip(reader.get());
     archive_read_support_format_tar(reader.get());
-    require(archive_read_open_filename(reader.get(), QFile::encodeName(package).constData(), 65536) == ARCHIVE_OK, "Cannot open native tar package");
+    require(archive_read_open_filename(reader.get(), QFile::encodeName(package).constData(), 65536) == ARCHIVE_OK, "Cannot open tar package");
     QHash<QString, const FileRecord *> expected;
-    for (const auto &file : m.files) expected.insert(file.path, &file);
+    for (const auto &file : files) expected.insert(file.path, &file);
     QSet<QString> seen;
     archive_entry *entry = nullptr;
     int status = 0;
@@ -482,7 +573,7 @@ void extract(const QString &package, const QString &destination, const Manifest 
         const auto raw = archive_entry_pathname(entry);
         require(raw != nullptr, "Archive path missing");
         const auto path = QString::fromUtf8(raw);
-        require(path.toUtf8() == QByteArray(raw) && payloadPath(path) && expected.contains(path) && !seen.contains(path), "Unsafe, duplicate or unlisted archive entry");
+        require(path.toUtf8() == QByteArray(raw) && allowed(path) && expected.contains(path) && !seen.contains(path), "Unsafe, duplicate or unlisted archive entry");
         require(archive_entry_filetype(entry) == AE_IFREG && archive_entry_symlink(entry) == nullptr && archive_entry_hardlink(entry) == nullptr && archive_entry_sparse_count(entry) == 0, "Archive links/sparse/special entries are forbidden");
         const auto &record = *expected.value(path);
         require(archive_entry_size(entry) == record.size, "Archive entry size mismatch");
@@ -506,11 +597,171 @@ void extract(const QString &package, const QString &destination, const Manifest 
     }
     require(status == ARCHIVE_EOF && seen.size() == expected.size(), "Malformed or incomplete archive");
     require(archive_read_close(reader.get()) == ARCHIVE_OK, "Archive close failed");
-    writeFile(destination + "/.c4-manifest.json", m.bytes);
-    writeFile(destination + "/.c4-manifest.sig", m.signature);
-    // Persist nested directories before the top-level version rename.
+}
+// Persist nested directories before the top-level rename.
+void syncTree(const QString &destination) {
     for (const auto &entry : std::filesystem::recursive_directory_iterator(destination.toStdString())) if (entry.is_directory()) syncDirectory(QString::fromStdString(entry.path().string()));
     syncDirectory(destination);
+}
+void extract(const QString &package, const QString &destination, const Manifest &m) {
+    extractFiles(package, destination, m.files, true, payloadPath);
+    writeFile(destination + "/.c4-manifest.json", m.bytes);
+    writeFile(destination + "/.c4-manifest.sig", m.signature);
+    syncTree(destination);
+}
+// Copies a local release asset or downloads it into DESTINATION, reporting progress against the signed size.
+void transfer(QNetworkAccessManager &manager, const QString &local, const QUrl &url, const QString &destination, qint64 size) {
+    PackageProgress progress(size);
+    QFile output(destination);
+    require(output.open(QIODevice::WriteOnly | QIODevice::NewOnly), "Cannot create download staging file");
+    if (!local.isEmpty()) {
+        QFile input(local);
+        require(input.open(QIODevice::ReadOnly) && input.size() == size, "Cannot copy local release asset or size mismatch: " + local);
+        std::array<char, 65536> buffer{};
+        qint64 total = 0;
+        while (!input.atEnd()) {
+            checkCancel();
+            const auto count = input.read(buffer.data(), static_cast<qint64>(buffer.size()));
+            total += count;
+            require(count > 0 && total <= size && output.write(buffer.data(), count) == count, "Local release asset read/write failed");
+            progress.wrote(count);
+        }
+    } else {
+        download(manager, url, output, size, &progress);
+    }
+    durableFile(output);
+    progress.finish();
+}
+// enhanced/<V> must hold exactly the signed files (0644, any link count) under exactly their parent directories.
+void verifyPackTree(const QString &directory, const Enhanced &e) {
+    noSymlinks(directory);
+    struct stat st{};
+    require(::lstat(QFile::encodeName(directory).constData(), &st) == 0 && S_ISDIR(st.st_mode), "Enhanced pack directory missing");
+    QHash<QString, const FileRecord *> expected;
+    QSet<QString> directories;
+    for (const auto &file : e.files) {
+        expected.insert(file.path, &file);
+        directories.insert(file.path.section('/', 0, 0));
+    }
+    const std::filesystem::path base(directory.toStdString());
+    for (const auto &entry : std::filesystem::recursive_directory_iterator(base)) {
+        checkCancel();
+        const auto relative = QString::fromStdString(entry.path().lexically_relative(base).generic_string());
+        struct stat item{};
+        require(::lstat(QFile::encodeName(QString::fromStdString(entry.path().string())).constData(), &item) == 0, "Cannot inspect enhanced pack");
+        if (S_ISDIR(item.st_mode)) require(directories.contains(relative), "Unlisted enhanced pack directory: " + relative);
+        else require(S_ISREG(item.st_mode) && expected.contains(relative), "Unlisted/special enhanced pack entry: " + relative);
+    }
+    for (const auto &file : e.files) {
+        const auto path = directory + '/' + file.path;
+        struct stat item{};
+        require(::lstat(QFile::encodeName(path).constData(), &item) == 0 && S_ISREG(item.st_mode) && (item.st_mode & 07777) == 0644 &&
+                item.st_size == file.size && fileDigest(path, file.size) == file.sha, "Enhanced pack file integrity failure: " + file.path);
+    }
+}
+bool packTreeValid(const QString &directory, const Enhanced &e) {
+    try {
+        verifyPackTree(directory, e);
+        return true;
+    } catch (const std::exception &) {
+        if (cancelled) throw;
+        return false;
+    }
+}
+// Hard-links every signed file found (by size, then sha256) in another version's pack into TREE.
+// Returns false, linking nothing, unless all files are available, so unchanged packs need no download.
+// Unreadable or odd candidates are skipped: reuse is only an optimisation over the verified download.
+bool linkPack(const QString &parent, const QString &version, const Enhanced &e, const QString &tree) {
+    QMultiHash<qint64, QString> candidates;
+    std::error_code error;
+    const auto entries = [&error](const QString &directory) {
+        std::vector<std::filesystem::path> paths;
+        std::filesystem::directory_iterator it(directory.toStdString(), error), end;
+        for (; !error && it != end; it.increment(error)) paths.push_back(it->path());
+        if (error) paths.clear();
+        error.clear();
+        return paths;
+    };
+    for (const auto &other : entries(parent)) {
+        const auto name = QString::fromStdString(other.filename().string());
+        if (name == version || !validVersion(name)) continue;
+        for (const QString kind : {"ui", "world"}) {
+            const auto kindDir = parent + '/' + name + '/' + kind;
+            struct stat st{};
+            if (::lstat(QFile::encodeName(parent + '/' + name).constData(), &st) != 0 || !S_ISDIR(st.st_mode) ||
+                ::lstat(QFile::encodeName(kindDir).constData(), &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+            for (const auto &file : entries(kindDir)) {
+                const auto path = QString::fromStdString(file.string());
+                if (::lstat(QFile::encodeName(path).constData(), &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == ::geteuid() &&
+                    (st.st_mode & 07777) == 0644) candidates.insert(st.st_size, path);
+            }
+        }
+    }
+    QHash<QString, QString> digests;
+    QList<std::pair<QString, QString>> plan;
+    for (const auto &file : e.files) {
+        QString source;
+        for (const auto &path : candidates.values(file.size)) {
+            if (!digests.contains(path)) {
+                try {
+                    digests.insert(path, fileDigest(path, file.size));
+                } catch (const std::exception &) {
+                    if (cancelled) throw;
+                    digests.insert(path, {});
+                }
+            }
+            if (digests.value(path) == file.sha) { source = path; break; }
+        }
+        if (source.isEmpty()) return false;
+        plan.append({source, tree + '/' + file.path});
+    }
+    for (const auto &[source, target] : plan) {
+        if (!QDir().mkpath(QFileInfo(target).absolutePath()) ||
+            ::link(QFile::encodeName(source).constData(), QFile::encodeName(target).constData()) != 0) {
+            // E.g. another filesystem: start the staging tree over for the verified extraction.
+            require(QDir(tree).removeRecursively() && QDir().mkdir(tree), "Cannot reset enhanced staging directory");
+            return false;
+        }
+    }
+    return true;
+}
+struct PackSource { QString local; std::function<QUrl()> remote; };
+// Makes <root>/enhanced/<V> match the signed `enhanced` section of M. Returns none|verified|installed.
+QString ensureEnhanced(QNetworkAccessManager &manager, const Config &c, const Manifest &m, const PackSource &source) {
+    if (!m.enhanced) return "none";
+    const auto &e = *m.enhanced;
+    const auto parent = c.root + "/enhanced";
+    noSymlinks(parent);
+    require(QDir().mkpath(parent), "Cannot create enhanced pack directory");
+    const auto final = parent + '/' + m.version;
+    const bool present = QFileInfo::exists(final) || QFileInfo(final).isSymLink();
+    if (present && packTreeValid(final, e)) return "verified";
+    checkCancel();
+    QTemporaryDir stage(c.root + "/.staging-XXXXXX");
+    require(stage.isValid(), "Cannot create private staging directory");
+    const auto tree = stage.path() + "/tree";
+    require(QDir().mkdir(tree), "Cannot create extraction staging directory");
+    if (!linkPack(parent, m.version, e, tree)) {
+        const auto package = stage.path() + '/' + EnhancedAsset;
+        updateStage("enhanced");
+        transfer(manager, source.local, source.local.isEmpty() ? source.remote() : QUrl(), package, e.size);
+        require(fileDigest(package, e.size) == e.sha, "Enhanced pack SHA256 mismatch");
+        extractFiles(package, tree, e.files, false, enhancedPath);
+    }
+    syncTree(tree);
+    verifyPackTree(tree, e);
+    checkCancel();
+    // An invalid existing pack is moved into staging and removed with it.
+    if (present) require(::rename(QFile::encodeName(final).constData(), QFile::encodeName(stage.path() + "/invalid").constData()) == 0, "Cannot remove invalid enhanced pack");
+    require(::rename(QFile::encodeName(tree).constData(), QFile::encodeName(final).constData()) == 0, "Cannot install enhanced pack");
+    syncDirectory(parent);
+    return "installed";
+}
+PackSource packSource(const Release &release) {
+    return {release.enhancedLocal, [url = release.enhanced] {
+        require(!url.isEmpty(), "Release has no " + EnhancedAsset + " asset");
+        return url;
+    }};
 }
 void activate(const QString &root, const QString &version, const QString &link) {
     const auto temporary = root + "/.activate-" + link;
@@ -595,27 +846,7 @@ bool prepareRelease(QNetworkAccessManager &manager, const Config &c, const Relea
     QTemporaryDir stage(c.root + "/.staging-XXXXXX");
     require(stage.isValid(), "Cannot create private staging directory");
     const auto package = stage.path() + "/package.tar.gz";
-    PackageProgress progress(m.size);
-    if (!release.local.isEmpty()) {
-        QFile input(release.local), output(package);
-        require(input.open(QIODevice::ReadOnly) && input.size() == m.size && output.open(QIODevice::WriteOnly | QIODevice::NewOnly), "Cannot copy local release package or size mismatch");
-        std::array<char, 65536> buffer{};
-        qint64 total = 0;
-        while (!input.atEnd()) {
-            checkCancel();
-            const auto count = input.read(buffer.data(), static_cast<qint64>(buffer.size()));
-            total += count;
-            require(count > 0 && total <= m.size && output.write(buffer.data(), count) == count, "Local package read/write failed");
-            progress.wrote(count);
-        }
-        durableFile(output);
-    } else {
-        QFile output(package);
-        require(output.open(QIODevice::WriteOnly | QIODevice::NewOnly), "Cannot create download staging file");
-        download(manager, release.package, output, m.size, &progress);
-        durableFile(output);
-    }
-    progress.finish();
+    transfer(manager, release.local, release.package, package, m.size);
     updateStage("verify");
     require(fileDigest(package, m.size) == m.sha, "Package SHA256 mismatch");
     const auto tree = stage.path() + "/tree";
@@ -631,9 +862,11 @@ bool prepareRelease(QNetworkAccessManager &manager, const Config &c, const Relea
 }
 QJsonObject install(QNetworkAccessManager &manager, const Config &c, const Release &release, const QString &current) {
     prepareRelease(manager, c, release, current);
+    // Packs come before activation, also for an already preserved or active version (repair).
+    const auto enhanced = ensureEnhanced(manager, c, release.metadata, packSource(release));
     const auto &version = release.metadata.version;
     const bool updated = current != version;
-    QJsonObject result{{"version", version}, {"install_path", c.root + "/versions/" + version}, {"updated", updated}};
+    QJsonObject result{{"version", version}, {"install_path", c.root + "/versions/" + version}, {"updated", updated}, {"enhanced", enhanced}};
     if (updated) result["runtime_conf"] = activateWithSettings(c, current, version);
     return result;
 }
@@ -654,12 +887,13 @@ int main(int argc, char **argv) {
                 auto &target = arg == "--config" ? configPath : offline;
                 require(target.isEmpty(), "Duplicate CLI option");
                 target = args[++i];
-            } else if (arg == "--check" || arg == "--download" || arg == "--install" || arg == "--rollback" || arg == "--verify-current") {
+            } else if (arg == "--check" || arg == "--download" || arg == "--install" || arg == "--rollback" || arg == "--verify-current" ||
+                       arg == "--install-enhanced") {
                 require(action.isEmpty(), "Choose exactly one updater action");
                 action = arg;
             } else require(false, "Unknown updater argument: " + arg);
         }
-        require(!configPath.isEmpty() && !action.isEmpty(), "Usage: c4-updater --config PATH --check|--download|--install|--rollback|--verify-current [--release-dir ABSOLUTE_SIGNED_FIXTURE]");
+        require(!configPath.isEmpty() && !action.isEmpty(), "Usage: c4-updater --config PATH --check|--download|--install|--rollback|--verify-current|--install-enhanced [--release-dir ABSOLUTE_SIGNED_FIXTURE]");
         const auto c = config(configPath);
         privateRoot(c.root);
         QLockFile lock(c.root + "/.update.lock");
@@ -667,11 +901,20 @@ int main(int argc, char **argv) {
         require(lock.tryLock(0), "Another updater owns the install lock");
         recoverActivation(c);
         const auto current = activeVersion(c.root);
-        if (!current.isEmpty() && action != "--rollback") installed(c, current, true);
+        Manifest active;
+        if (!current.isEmpty() && action != "--rollback") active = installed(c, current, true);
         QJsonObject result;
         if (action == "--verify-current") {
             require(offline.isEmpty() && !current.isEmpty(), "--verify-current requires an active installed version and does not accept --release-dir");
-            result = {{"version", current}, {"install_path", c.root + "/versions/" + current}, {"verified", true}};
+            // A missing or damaged pack never fails the core verification; --install-enhanced repairs it.
+            const auto enhanced = !active.enhanced ? "none" : packTreeValid(c.root + "/enhanced/" + current, *active.enhanced) ? "verified" : "missing";
+            result = {{"version", current}, {"install_path", c.root + "/versions/" + current}, {"verified", true}, {"enhanced", enhanced}};
+        } else if (action == "--install-enhanced") {
+            require(!current.isEmpty(), "--install-enhanced requires an active installed version");
+            QNetworkAccessManager manager;
+            const PackSource source{offline.isEmpty() ? QString() : offlineDirectory(offline) + '/' + EnhancedAsset,
+                                    [&] { return enhancedAssetFor(manager, c, current); }};
+            result = {{"version", current}, {"enhanced", ensureEnhanced(manager, c, active, source)}};
         } else if (action == "--rollback") {
             require(offline.isEmpty(), "--release-dir is not valid for rollback");
             const auto previous = activeVersion(c.root, "previous");
@@ -687,6 +930,8 @@ int main(int argc, char **argv) {
             if (action == "--check") result = {{"release", release.url}, {"version", release.metadata.version}, {"notes", release.notes}, {"installed_version", current}, {"update_available", current.isEmpty() || compareVersion(release.metadata.version, current) > 0}};
             else if (action == "--download") {
                 const bool already = prepareRelease(manager, c, release, current);
+                // The 0.1.5 launcher requires exactly these 4 reply keys; the pack state is not reported here.
+                ensureEnhanced(manager, c, release.metadata, packSource(release));
                 const auto path = QFileInfo(c.root + "/versions/" + release.metadata.version).canonicalFilePath();
                 require(!path.isEmpty(), "Preserved candidate path is unavailable");
                 result = {{"version", release.metadata.version}, {"download_path", path}, {"downloaded", true}, {"already_downloaded", already}};

@@ -12,7 +12,7 @@ namespace c4::assets {
 // Cubemap width/height are per face; original normalized MDL UVs are retained.
 // Meshes retain original local axes, UVs and normals. Animation is exposed separately.
 struct Vertex { float x, y, z, u, v; float nx{}, ny{}, nz{}; };
-enum class ImageSourceFormat : std::uint8_t { Unknown, Dds, Tga, Bmp, ModelSkin };
+enum class ImageSourceFormat : std::uint8_t { Unknown, Dds, Tga, Bmp, ModelSkin, Png };
 struct ImageMipLevel { std::uint32_t width{}, height{}; std::size_t offset{}; };
 struct Image {
     std::uint32_t width{}, height{};

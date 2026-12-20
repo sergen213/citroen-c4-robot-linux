@@ -347,16 +347,16 @@ void check_graphics_requests(c4::ui::GraphicsPanel& panel, c4::ui::Resources& re
         draft.graphics.preset = quality::Preset::Enhanced;
         assert(rows[0].value(context) == "Auto (On)");
         rows[0].change(draft, context, 1);
-        assert(draft.world_texture_pack_enabled == c4::WorldTexturePackMode::Off && rows[0].value(context) == "Off");
+        assert(draft.world_texture_pack_enabled == c4::PackMode::Off && rows[0].value(context) == "Off");
         rows[0].change(draft, context, 1);
-        assert(draft.world_texture_pack_enabled == c4::WorldTexturePackMode::On && rows[0].value(context) == "On");
+        assert(draft.world_texture_pack_enabled == c4::PackMode::On && rows[0].value(context) == "On");
         rows[0].change(draft, context, 1);
-        assert(draft.world_texture_pack_enabled == c4::WorldTexturePackMode::Auto);
+        assert(draft.world_texture_pack_enabled == c4::PackMode::Auto);
         rows[0].change(draft, context, -1);
-        assert(draft.world_texture_pack_enabled == c4::WorldTexturePackMode::On);
+        assert(draft.world_texture_pack_enabled == c4::PackMode::On);
         auto turkish_context = context;
         turkish_context.turkish = true;
-        draft.world_texture_pack_enabled = c4::WorldTexturePackMode::Auto;
+        draft.world_texture_pack_enabled = c4::PackMode::Auto;
         assert(rows[0].value(turkish_context).starts_with("Otomatik ("));
     }
 

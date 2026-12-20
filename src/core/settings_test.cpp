@@ -109,6 +109,18 @@ template<class F> void rejects(F operation) {
     assert(rejected);
 }
 
+std::string file_text(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+void write_text(const std::filesystem::path& path, const std::string& text) {
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    file << text;
+    file.close();
+    assert(file.good());
+}
+
 void corrupt(const std::filesystem::path& path, const std::string& text) {
     std::ofstream file(path, std::ios::trunc);
     file << text;
@@ -281,7 +293,7 @@ void test_native_settings_v2(const std::filesystem::path& path) {
     {
         std::ifstream saved(path);
         const std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
-        assert(text.starts_with("version 2\n"));
+        assert(text.starts_with("version 3\n"));
         for (const char* key : {"fullscreen_mode", "refresh_rate", "language", "music_volume", "effects_volume",
                                 "gamepad", "vibration", "ui_pack", "bind_", "frame_interpolation",
                                 "world_texture_pack"})
@@ -300,7 +312,7 @@ void test_native_settings_v2(const std::filesystem::path& path) {
     requested.vibration = true;
     requested.frame_interpolation = c4::FrameInterpolation::Off;
     requested.ui_pack = "/packs/c4 ui";
-    requested.ui_pack_enabled = false;
+    requested.ui_pack_mode = c4::PackMode::Off;
     c4::save_settings(path, requested);
     const auto restored = c4::load_settings(path);
     assert(restored.fullscreen && restored.fullscreen_mode == c4::FullscreenMode::Exclusive);
@@ -309,15 +321,93 @@ void test_native_settings_v2(const std::filesystem::path& path) {
     assert(restored.key_bindings == c4::wasd_key_bindings);
     assert(!restored.gamepad && restored.gamepad_deadzone == 35 && restored.vibration);
     assert(restored.frame_interpolation == c4::FrameInterpolation::Off);
-    assert(restored.ui_pack == "/packs/c4 ui" && !restored.ui_pack_enabled);
+    assert(restored.ui_pack == "/packs/c4 ui" && restored.ui_pack_mode == c4::PackMode::Off);
     {
+        // UI pack: Auto follows the preset like the world pack; the environment always wins.
         Environment none("C4_UI_PACK", "");
         assert(!c4::selected_ui_pack(restored));
         auto enabled = restored;
-        enabled.ui_pack_enabled = true;
+        enabled.ui_pack_mode = c4::PackMode::On;
         assert(c4::selected_ui_pack(enabled) == std::filesystem::path("/packs/c4 ui"));
+        enabled.ui_pack_mode = c4::PackMode::Auto;
+        assert(!c4::selected_ui_pack(enabled)); // Original preset.
+        enabled.graphics.preset = quality::Preset::Enhanced;
+        assert(c4::selected_ui_pack(enabled) == std::filesystem::path("/packs/c4 ui"));
+        enabled.ui_pack.clear(); // No bundled pack beside this test binary.
+        assert(!c4::selected_ui_pack(enabled));
         Environment override_pack("C4_UI_PACK", "/override");
         assert(c4::selected_ui_pack(restored) == std::filesystem::path("/override"));
+    }
+    {
+        // Schema 2 files (0.1.5) keep their meaning: a configured enabled pack applies in every preset,
+        // ui_pack_enabled off stays off, and an untouched file follows the preset.
+        write_text(path, "version 2\nui_pack \"/packs/old\"\n");
+        assert(c4::load_settings(path).ui_pack_mode == c4::PackMode::On);
+        write_text(path, "version 2\nui_pack \"/packs/old\"\nui_pack_enabled off\n");
+        assert(c4::load_settings(path).ui_pack_mode == c4::PackMode::Off);
+        write_text(path, "version 2\nui_pack_enabled off\n");
+        assert(c4::load_settings(path).ui_pack_mode == c4::PackMode::Off);
+        write_text(path, "version 2\nwidth 800\n");
+        assert(c4::load_settings(path).ui_pack_mode == c4::PackMode::Auto);
+        // Exact output of the 0.1.5 writer (v0.1.5 c4::save_settings) after its UI pack checkbox changed a file
+        // this release saved: it rewrites ui_pack_enabled and keeps ui_pack_mode verbatim. Its edit wins.
+        const std::string head = "version 3\ngame_dir \"\"\nrenderer \"opengl\"\nwidth 1280\nheight 720\nfullscreen off\n"
+                                 "vsync on\nframe_limit 60\nrt_effects 0\nquality original\nui_pack \"/packs/c4 ui\"\n";
+        write_text(path, head + "ui_pack_enabled off\nui_pack_mode on\n"); // 0.1.6 On, then unchecked in 0.1.5.
+        assert(c4::load_settings(path).ui_pack_mode == c4::PackMode::Off);
+        write_text(path, head + "ui_pack_mode off\n"); // 0.1.6 Off, then checked in 0.1.5.
+        assert(c4::load_settings(path).ui_pack_mode == c4::PackMode::On);
+        // Untouched by 0.1.5, this release's own choice stays.
+        write_text(path, head + "ui_pack_enabled off\nui_pack_mode off\n");
+        assert(c4::load_settings(path).ui_pack_mode == c4::PackMode::Off);
+        write_text(path, head + "ui_pack_mode auto\n");
+        assert(c4::load_settings(path).ui_pack_mode == c4::PackMode::Auto);
+        // Each mode survives a save; schema 2 readers still see ui_pack_enabled off for Off.
+        for (const auto mode : {c4::PackMode::Auto, c4::PackMode::Off, c4::PackMode::On}) {
+            for (const char* pack : {"", "/packs/c4 ui"}) {
+                c4::Settings saved;
+                saved.ui_pack = pack;
+                saved.ui_pack_mode = mode;
+                c4::save_settings(path, saved);
+                const auto loaded = c4::load_settings(path);
+                assert(loaded.ui_pack_mode == mode && loaded.ui_pack == pack);
+                assert((file_text(path).find("ui_pack_enabled off\n") != std::string::npos) ==
+                       (mode == c4::PackMode::Off));
+            }
+        }
+    }
+    {
+        // Bundled packs: PREFIX/share beside PREFIX/bin, else ROOT/enhanced/V for ROOT/versions/V/bin.
+        Directory root;
+        const auto manifest = [](const std::filesystem::path& directory) {
+            std::filesystem::create_directories(directory);
+            write_text(directory / "manifest.json", "{}");
+        };
+        const auto appimage = root.path / "usr/bin/citroen-c4-robot";
+        assert(!c4::bundled_pack_directory(appimage, "ui"));
+        manifest(root.path / "usr/share/citroen-c4-robot/enhanced/ui");
+        assert(c4::bundled_pack_directory(appimage, "ui") == root.path / "usr/share/citroen-c4-robot/enhanced/ui");
+        assert(!c4::bundled_pack_directory(appimage, "world"));
+        const auto managed = root.path / "native/versions/0.1.6/bin/citroen-c4-robot";
+        manifest(root.path / "native/enhanced/0.1.5/world");
+        assert(!c4::bundled_pack_directory(managed, "world")); // Another version's packs never apply.
+        manifest(root.path / "native/enhanced/0.1.6/world");
+        assert(c4::bundled_pack_directory(managed, "world") == root.path / "native/enhanced/0.1.6/world");
+        assert(!c4::bundled_pack_directory(root.path / "native/other/0.1.6/bin/citroen-c4-robot", "world"));
+        // Managed packs are used only as the real tree c4-updater verified: a symlinked component falls back to
+        // the original art until the updater replaces it.
+        const auto linked = root.path / "native/versions/0.1.7/bin/citroen-c4-robot";
+        std::filesystem::create_directory_symlink(root.path / "native/enhanced/0.1.6", root.path / "native/enhanced/0.1.7");
+        assert(!c4::bundled_pack_directory(linked, "world"));
+        std::filesystem::remove(root.path / "native/enhanced/0.1.7");
+        manifest(root.path / "native/enhanced/0.1.7/ui");
+        std::filesystem::create_directory_symlink(root.path / "native/enhanced/0.1.6/world", root.path / "native/enhanced/0.1.7/world");
+        assert(c4::bundled_pack_directory(linked, "ui") && !c4::bundled_pack_directory(linked, "world"));
+        std::filesystem::remove(root.path / "native/enhanced/0.1.7/ui/manifest.json");
+        std::filesystem::create_symlink(root.path / "native/enhanced/0.1.6/world/manifest.json",
+                                        root.path / "native/enhanced/0.1.7/ui/manifest.json");
+        assert(!c4::bundled_pack_directory(linked, "ui"));
+        assert(!c4::bundled_pack_directory({}, "ui"));
     }
     {
         // World texture pack: Auto follows the preset (Original off), explicit modes win,
@@ -329,16 +419,16 @@ void test_native_settings_v2(const std::filesystem::path& path) {
         assert(!c4::selected_world_texture_pack(world));
         world.graphics.preset = quality::Preset::Enhanced;
         assert(c4::selected_world_texture_pack(world) == std::filesystem::path("/packs/c4 world"));
-        world.world_texture_pack_enabled = c4::WorldTexturePackMode::Off;
+        world.world_texture_pack_enabled = c4::PackMode::Off;
         assert(!c4::selected_world_texture_pack(world));
         world.graphics.preset = quality::Preset::Original;
-        world.world_texture_pack_enabled = c4::WorldTexturePackMode::On;
+        world.world_texture_pack_enabled = c4::PackMode::On;
         assert(c4::selected_world_texture_pack(world) == std::filesystem::path("/packs/c4 world"));
         c4::save_settings(path, world);
         const auto loaded = c4::load_settings(path);
         assert(loaded.world_texture_pack == "/packs/c4 world");
-        assert(loaded.world_texture_pack_enabled == c4::WorldTexturePackMode::On);
-        world.world_texture_pack_enabled = c4::WorldTexturePackMode::Auto;
+        assert(loaded.world_texture_pack_enabled == c4::PackMode::On);
+        world.world_texture_pack_enabled = c4::PackMode::Auto;
         c4::save_settings(path, world);
         {
             std::ifstream saved(path);
@@ -374,6 +464,8 @@ void test_native_settings_v2(const std::filesystem::path& path) {
                              "version 2\nworld_texture_pack unquoted\n",
                              "version 2\nworld_texture_pack_enabled yes\n",
                              "version 1\nworld_texture_pack_enabled on\n",
+                             "version 2\nui_pack_mode on\n", "version 3\nui_pack_mode yes\n",
+                             "version 3\nui_pack_mode on\nui_pack_mode off\n",
                              "version 2\nbind_jump 7\n", "version 2\nbind_jump 41\n",
                              "version 2\nbind_camera 82\n", "version 2\nbind_left 3\n",
                              "version 2\nlanguage tr\nlanguage en\n"})
@@ -487,55 +579,46 @@ void test_material_overrides(const std::filesystem::path& path) {
 } // namespace
 
 namespace {
-std::string file_text(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-}
-
-void write_text(const std::filesystem::path& path, const std::string& text) {
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
-    file << text;
-    file.close();
-    assert(file.good());
-}
 
 void remove_snapshots(const std::filesystem::path& path) {
-    for (int schema = 1; schema <= 4; ++schema) std::filesystem::remove(c4::runtime_conf_snapshot(path, schema));
+    for (int schema = 1; schema <= 5; ++schema) std::filesystem::remove(c4::runtime_conf_snapshot(path, schema));
 }
 
 // Newer-schema fields survive older readers byte-for-byte; same/older-schema mistakes stay fatal.
 void test_future_schema(const std::filesystem::path& path) {
     remove_snapshots(path);
     const std::string future_lines = "hdr_future  \"a  b\" 2\nnext_gen_field 7\n";
-    write_text(path, "version 3\nwidth 1024\nhdr_future  \"a  b\" 2\nlanguage tr\nnext_gen_field 7\n");
+    write_text(path, "version 4\nwidth 1024\nhdr_future  \"a  b\" 2\nlanguage tr\nnext_gen_field 7\n");
     auto loaded = c4::load_settings(path);
     assert(loaded.width == 1024 && loaded.language == "tr");
-    assert(loaded.future_version == 3 && loaded.future_fields == future_lines);
+    assert(loaded.future_version == 4 && loaded.future_fields == future_lines);
     loaded.music_volume = 40;
     c4::save_settings(path, loaded);
     const auto saved = file_text(path);
-    assert(saved.starts_with("version 3\n") && saved.ends_with(future_lines));
+    assert(saved.starts_with("version 4\n") && saved.ends_with(future_lines));
     auto again = c4::load_settings(path);
-    assert(again.music_volume == 40 && again.future_version == 3 && again.future_fields == future_lines);
+    assert(again.music_volume == 40 && again.future_version == 4 && again.future_fields == future_lines);
     c4::save_settings(path, again);
     assert(file_text(path) == saved); // A re-save of an unchanged newer file is byte-identical.
-    assert(!std::filesystem::exists(c4::runtime_conf_snapshot(path, 2))); // Same schema: no snapshot.
+    assert(!std::filesystem::exists(c4::runtime_conf_snapshot(path, 3))); // Same schema: no snapshot.
     // The version line may follow a newer field; the decision waits for it.
-    write_text(path, "future_key 1\nversion 4\n");
+    write_text(path, "future_key 1\nversion 5\n");
     loaded = c4::load_settings(path);
-    assert(loaded.future_version == 4 && loaded.future_fields == "future_key 1\n");
-    // Version 2 files written by this release never carry future fields and keep version 2.
-    write_text(path, "version 2\nwidth 800\n");
+    assert(loaded.future_version == 5 && loaded.future_fields == "future_key 1\n");
+    // Version 3 files written by this release never carry future fields and keep version 3.
+    write_text(path, "version 3\nwidth 800\n");
     loaded = c4::load_settings(path);
     assert(loaded.future_version == 0 && loaded.future_fields.empty());
     c4::save_settings(path, loaded);
-    assert(file_text(path).starts_with("version 2\n"));
+    assert(file_text(path).starts_with("version 3\n"));
+    // 0.1.5 (schema 2) keeps this release's ui_pack_mode verbatim as a newer-schema field.
     for (const char* text : {"version 2\nfuture_key 1\n", "future_key 1\nversion 2\n", "version 1\nfuture_key 1\n",
-                             "version 3\nfuture_key 1\nfuture_key 2\n", "version 3\nfuture_key\n",
-                             "version 3\nfuture_key   \nwidth 640\n", "version 3\nFuture_key 1\n", "version 3\n#note 1\n",
-                             "version 3\n2key 1\n", "version 3\nwidth 9000\n", "version 3\nwidth 640\nwidth 800\n",
-                             "version 3\nlanguage de\n", "version 3\nversion 3\n", "version 1000\n", "version 0\n",
-                             "version 3\nbind_jump 82\n"})
+                             "version 3\nfuture_key 1\n", "future_key 1\nversion 3\n",
+                             "version 4\nfuture_key 1\nfuture_key 2\n", "version 4\nfuture_key\n",
+                             "version 4\nfuture_key   \nwidth 640\n", "version 4\nFuture_key 1\n", "version 4\n#note 1\n",
+                             "version 4\n2key 1\n", "version 4\nwidth 9000\n", "version 4\nwidth 640\nwidth 800\n",
+                             "version 4\nlanguage de\n", "version 4\nversion 4\n", "version 1000\n", "version 0\n",
+                             "version 4\nbind_jump 82\n"})
         corrupt(path, text);
     std::filesystem::remove(path);
 }
@@ -568,21 +651,21 @@ void test_runtime_conf_generations(const std::filesystem::path& path) {
     c4::save_settings(path, settings);
     assert(file_text(v1_snapshot) == v1);
     const std::string v2 = file_text(path);
-    assert(v2.starts_with("version 2\n") && v2.find("music_volume 35\n") != std::string::npos);
+    assert(v2.starts_with("version 3\n") && v2.find("music_volume 35\n") != std::string::npos);
 
     // Rollback to a schema 1 reader: the newer file is kept, the schema 1 settings come back.
     auto change = c4::select_runtime_conf(path, true);
-    assert(change.action == Action::Restored && change.kept_schema == 2 && change.restored_schema == 1);
-    assert(change.kept == c4::runtime_conf_snapshot(path, 2));
+    assert(change.action == Action::Restored && change.kept_schema == 3 && change.restored_schema == 1);
+    assert(change.kept == c4::runtime_conf_snapshot(path, 3));
     assert(file_text(path) == v1 && file_text(change.kept) == v2 && !std::filesystem::exists(v1_snapshot));
     assert(c4::select_runtime_conf(path, true).action == Action::Unchanged);
     // The older release changes its settings; forward again restores the newer ones and keeps these.
     const std::string v1_edited = "version 1\nwidth 800\nheight 600\n";
     write_text(path, v1_edited);
     change = c4::select_runtime_conf(path, false);
-    assert(change.action == Action::Restored && change.kept == v1_snapshot && change.restored_schema == 2);
+    assert(change.action == Action::Restored && change.kept == v1_snapshot && change.restored_schema == 3);
     assert(file_text(path) == v2 && file_text(v1_snapshot) == v1_edited);
-    assert(!std::filesystem::exists(c4::runtime_conf_snapshot(path, 2)));
+    assert(!std::filesystem::exists(c4::runtime_conf_snapshot(path, 3)));
     assert(c4::load_settings(path).music_volume == 35);
     assert(c4::select_runtime_conf(path, false).action == Action::Unchanged);
     // Second rollback picks the edited schema 1 settings.
@@ -597,11 +680,11 @@ void test_runtime_conf_generations(const std::filesystem::path& path) {
     assert(c4::select_runtime_conf(path, false).action == Action::Unchanged && !std::filesystem::exists(path));
 
     // Forward restores the newest snapshot; a newer-schema file is left to the tolerant reader.
-    write_text(c4::runtime_conf_snapshot(path, 3), "version 3\nwidth 1600\nnext_gen_field 1\n");
+    write_text(c4::runtime_conf_snapshot(path, 4), "version 4\nwidth 1600\nnext_gen_field 1\n");
     write_text(path, v1);
     change = c4::select_runtime_conf(path, false);
-    assert(change.action == Action::Restored && change.restored_schema == 3);
-    assert(c4::load_settings(path).width == 1600 && file_text(c4::runtime_conf_snapshot(path, 2)) == v2);
+    assert(change.action == Action::Restored && change.restored_schema == 4);
+    assert(c4::load_settings(path).width == 1600 && file_text(c4::runtime_conf_snapshot(path, 3)) == v2);
     assert(c4::select_runtime_conf(path, false).action == Action::Unchanged);
 
     assert(c4::legacy_runtime_conf_reader("0.1.4") && c4::legacy_runtime_conf_reader("0.0.9"));

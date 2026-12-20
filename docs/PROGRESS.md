@@ -6,6 +6,32 @@ This is **original-game analysis plus native gameplay/inspection/installation im
 
 Evidence labels are CONFIRMED / HIGH CONFIDENCE / HYPOTHESIS / UNKNOWN. Status uses **implemented; verification pending**, **partially verified**, **not implemented**, or **blocked on evidence/configuration**. Scope remains the complete `Goal`, including the first-class launcher; unknown behavior is investigated rather than replaced with plausible mechanics.
 
+### 0.1.6 — bundled Enhanced packs
+
+Status: implemented and verified in a test-signed package; not yet published. Evidence: [work/pack-bundling/report.md](../work/pack-bundling/report.md).
+
+- **Packs.** The AI-restored UI pack (171 images) and world texture pack (34 textures) ship with the game.
+  - They are converted to PNG when the release is built, and every pixel is checked against the TGA they were made from.
+  - Size: 173 MB instead of 475 MB. The AppImage grows from 66.0 MB to 238.5 MB.
+  - The game decodes PNG with libpng, which was already in the runtime bundle.
+- **Settings.** `ui_pack_mode auto|off|on` (runtime.conf version 3).
+  - Auto follows the preset like the world textures: never in Original.
+  - Old version 2 files keep their meaning.
+  - The launcher Graphics page has both switches; the in-game rows match them through runtime.conf.
+- **Updates.**
+  - The core update package stays pack-free, so the 0.1.5 updater installs 0.1.6.
+  - The packs are a separate release file, `enhanced-packs-linux.tar`, whose hashes are in the signed manifest.
+  - The 0.1.6 launcher fetches it automatically when it is missing; the Updates page also has "Verify and repair Enhanced packs".
+
+| Check | Result | Evidence |
+|---|---|---|
+| Full CTest | 45 tests, 0 failed, 2 skipped | `work/pack-bundling/ctest-full-locked.log` |
+| Original unchanged | 0.1.5 and 0.1.6 with both packs: identical menu and race frames | `work/pack-bundling/captures/results.txt`, report §5 |
+| PNG = TGA | identical menu and race frames | same |
+| Genuine 0.1.5 updater → 0.1.6, then automatic pack install by the 0.1.6 launcher | all exit 0; both updaters verify | `work/pack-bundling/old-updater-proof.log`, `launcher-fetch-proof.log` |
+| AppImage launcher switches On/Off/Auto | runtime.conf and game logs follow | `work/pack-bundling/screens/`, report §6 |
+| 4K hardware, OpenGL and Vulkan, private KWin | packs loaded, Vulkan validation 0 errors | `work/pack-bundling/hw4k/` |
+
 ### 0.1.5 — test tools, settings, Enhanced options, performance, fidelity fixes
 
 Status: release 0.1.5, dated 2026-12-19. Git commits `5f810c5` to `f61ea6a`, plus the final Enhanced work committed with the release.

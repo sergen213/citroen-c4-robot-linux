@@ -6,18 +6,41 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
+
+PACK_ASSET = 'enhanced-packs-linux.tar'
 
 
 def run(*args):
     return subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def pack_tar(entries, compress=False):
+    """Enhanced pack asset: (path, bytes) members; bytes None adds a directory entry."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode='w:gz' if compress else 'w', format=tarfile.USTAR_FORMAT) as archive:
+        for name, data in entries:
+            entry = tarfile.TarInfo(name)
+            if data is None:
+                entry.type = tarfile.DIRTYPE
+                archive.addfile(entry)
+            else:
+                entry.size, entry.mode = len(data), 0o644
+                archive.addfile(entry, io.BytesIO(data))
+    return buffer.getvalue()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--updater', required=True)
+    parser.add_argument('--legacy-updater', help='optional published 0.1.5 c4-updater: proves it installs a release carrying packs')
     args = parser.parse_args()
     updater = str(Path(args.updater).resolve())
     with tempfile.TemporaryDirectory(prefix='c4-update-safety-') as temp:
@@ -61,6 +84,9 @@ def main():
             'pattern-doc-depth': 'share/doc/citroen-c4-robot/docs/sub/evil.md',
             'pattern-doc-leading-dash': 'share/doc/citroen-c4-robot/-evil.md',
             'pattern-doc-other-root': 'share/doc/other/evil.md',
+            # Pack files never belong to the core inventory (0.1.5 updaters reject them there).
+            'pack-in-core-appimage-path': 'share/citroen-c4-robot/enhanced/ui/manifest.json',
+            'pack-in-core-managed-path': 'enhanced/ui/menu.png',
         }
         for group in sorted({str(Path(name).parent) for name in policy['plugins']}):
             unauthorized_paths['unauthorized-' + Path(group).name] = group + '/evil.so'
@@ -77,9 +103,10 @@ def main():
         })
         executable_paths = set(payload) | {'tools/innoextract', 'runtime/bin/python3'}
 
-        def release(version, attack=None, bad_signature=False, runtime=False):
-            directory = base / f'release-{version}-{attack or "ok"}-{bad_signature}'
-            directory.mkdir()
+        def release(version, attack=None, bad_signature=False, runtime=False, enhanced=None, members=None,
+                    compress_pack=False, mutate=None):
+            """ENHANCED: signed pack files; MEMBERS: different tar contents; MUTATE(manifest) edits it before signing."""
+            directory = Path(tempfile.mkdtemp(prefix=f'release-{version}-', dir=base))
             package = directory / 'native-linux-x86_64.tar.gz'
             files = dict(payload)
             if runtime:
@@ -115,6 +142,14 @@ def main():
                 manifest['files'][0]['size'] = 1024 ** 3 + 1
             if attack == 'hash':
                 manifest['files'][0]['sha256'] = '0' * 64
+            if enhanced is not None:
+                pack = directory / PACK_ASSET
+                pack.write_bytes(pack_tar(sorted(enhanced.items()) if members is None else members, compress_pack))
+                manifest['enhanced'] = dict(
+                    package=dict(name=PACK_ASSET, size=pack.stat().st_size, sha256=digest(pack.read_bytes())),
+                    files=[dict(path=name, size=len(data), sha256=digest(data)) for name, data in sorted(enhanced.items())])
+            if mutate:
+                mutate(manifest)
             metadata = directory / 'manifest.json'
             metadata.write_text(json.dumps(manifest))
             run('openssl', 'pkeyutl', '-sign', '-rawin', '-inkey', str(key), '-in', str(metadata), '-out', str(directory / 'manifest.sig'))
@@ -222,6 +257,9 @@ def main():
         verified = invoke('--verify-current')
         assert verified['verified'] is True
         assert verified['version'] == '2.0.0'
+        assert verified['enhanced'] == 'none'
+        assert invoke('--install-enhanced') == dict(version='2.0.0', enhanced='none')
+        assert not root.joinpath('enhanced').exists() or not any(root.joinpath('enhanced').iterdir())
         assert Path(verified['install_path']).resolve() == root.joinpath('versions/2.0.0').resolve()
         extra = root / 'current' / 'unlisted'
         extra.write_bytes(b'not in the signed inventory')
@@ -320,7 +358,211 @@ def main():
         assert not conf.exists() and snapshot(2).read_bytes() == newer
         assert invoke('--rollback')['runtime_conf'] == dict(action='unchanged', legacy_reader=False, path=str(conf))
         assert not conf.exists() and snapshot(2).read_bytes() == newer
-    print('secure updater offline signature/archive/download/cache/install/rollback checks passed')
+
+        # Enhanced packs: a separate signed-by-hash asset installed to <root>/enhanced/<V>, never into versions/<V>.
+        def use_root(name):
+            config.write_text(json.dumps(dict(repository='offline/fixture', trusted_key=str(public),
+                                              install_root=str(base / name), channel='stable')))
+            return base / name
+
+        packs = {
+            'ui/manifest.json': b'{"format":"c4-ui-pack","version":1,"entries":[]}\n',
+            'ui/GO_sonuc_evet0.tga.png': b'\x89PNG ui fixture\n',
+            'world/manifest.json': b'{"format":"c4-ui-pack","version":1,"kind":"world","entries":[]}\n',
+            'world/C_lastik_tex_256.dds-d8074908.png': b'\x89PNG world fixture\n',
+        }
+
+        def pack_state(directory):
+            return {str(path.relative_to(directory)): path.read_bytes()
+                    for path in sorted(directory.rglob('*')) if not path.is_dir()}
+
+        def add_file(path, size=1, sha='0' * 64):
+            return lambda manifest: manifest['enhanced']['files'].append(dict(path=path, size=size, sha256=sha))
+
+        def set_package(key, value):
+            return lambda manifest: manifest['enhanced']['package'].__setitem__(key, value)
+
+        def drop_file(path):
+            return lambda manifest: manifest['enhanced'].__setitem__(
+                'files', [row for row in manifest['enhanced']['files'] if row['path'] != path])
+
+        bad_sections = {
+            'traversal': add_file('ui/../ui/x.png'), 'nested': add_file('ui/sub/x.png'),
+            'other-kind': add_file('audio/x.png'), 'hidden': add_file('ui/.x.png'),
+            'extension': add_file('ui/x.tga'), 'absolute': add_file('/ui/x.png'),
+            'backslash': add_file('ui\\x.png'), 'newline': add_file('ui/x.png\n'),
+            'manifest-case': add_file('ui/manifest.JSON'), 'bare-kind': add_file('ui'),
+            'file-too-large': add_file('ui/x.png', size=128 * 1024 ** 2 + 1),
+            'bad-file-hash': add_file('ui/x.png', sha='A' * 64),
+            'duplicate': lambda manifest: manifest['enhanced']['files'].append(dict(manifest['enhanced']['files'][0])),
+            'missing-world-manifest': drop_file('world/manifest.json'),
+            'empty': lambda manifest: manifest['enhanced'].__setitem__('files', []),
+            'package-name': set_package('name', PACK_ASSET + '.gz'),
+            'package-hash': set_package('sha256', 'A' * 64),
+            'package-too-large': set_package('size', 1024 ** 3 + 1),
+            'files-exceed-package': set_package('size', 1),
+            'not-object': lambda manifest: manifest.__setitem__('enhanced', []),
+        }
+        enhanced_root = use_root('enhanced-installed')
+        for name, mutate in bad_sections.items():
+            directory = release('1.0.0', enhanced=packs, mutate=mutate)
+            invoke('--check', directory, success=False)
+            invoke('--install', directory, success=False)
+            assert not enhanced_root.joinpath('current').exists(), name
+        # A kind may be absent when none of its files is listed.
+        ui_only = {name: data for name, data in packs.items() if name.startswith('ui/')}
+        assert invoke('--check', release('1.0.0', enhanced=ui_only))['version'] == '1.0.0'
+
+        first_packs = release('1.0.0', enhanced=packs)
+        events = []
+        answer = invoke('--install', first_packs, events=events)
+        assert answer['enhanced'] == 'installed' and answer['updated'] is True, answer
+        managed = enhanced_root / 'enhanced/1.0.0'
+        assert pack_state(managed) == packs
+        assert all(managed.joinpath(name).stat().st_mode & 0o7777 == 0o644 for name in packs)
+        # versions/<V> stays exactly the signed core payload: the 0.1.5 updater's verify still accepts it.
+        versions_dir = enhanced_root / 'versions'
+        assert not any('enhanced' in str(path.relative_to(versions_dir)) or path.suffix == '.png' for path in versions_dir.rglob('*'))
+        stages = [event['stage'] for event in events if event['event'] == 'update_stage']
+        assert stages == ['verify', 'extract', 'preserve', 'enhanced'], stages
+        pack_size = first_packs.joinpath(PACK_ASSET).stat().st_size
+        totals = [event['total_bytes'] for event in events if event['event'] == 'download_progress']
+        assert totals[-1] == pack_size and pack_size in totals and totals[0] != pack_size
+        assert all(len(event) == 3 for event in events if event['event'] == 'download_progress')
+        assert invoke('--verify-current') | dict(install_path='') == dict(
+            version='1.0.0', install_path='', verified=True, enhanced='verified')
+        assert invoke('--install-enhanced') == dict(version='1.0.0', enhanced='verified')
+        # Same-version --download keeps its exact 4-key reply (the 0.1.5 launcher requires it).
+        assert set(invoke('--download', first_packs)) == {'version', 'download_path', 'downloaded', 'already_downloaded'}
+
+        # A tampered, extended or replaced pack is reported (core still verifies) and repaired.
+        target = managed / 'ui/GO_sonuc_evet0.tga.png'
+        damage = {
+            'content': lambda: target.write_bytes(b'\x89PNG tampered\n'),
+            'mode': lambda: target.chmod(0o755),
+            'extra-file': lambda: managed.joinpath('ui/extra.png').write_bytes(b'unlisted'),
+            'extra-dir': lambda: managed.joinpath('ui/sub').mkdir(),
+            'symlink': lambda: (target.unlink(), target.symlink_to(managed / 'world/C_lastik_tex_256.dds-d8074908.png')),
+            'missing': lambda: target.unlink(),
+            'whole-dir-symlink': lambda: (shutil.rmtree(managed), managed.symlink_to(base)),
+        }
+        for name, apply in damage.items():
+            apply()
+            answer = invoke('--verify-current')
+            assert answer['verified'] is True and answer['enhanced'] == 'missing', name
+            repaired = invoke('--install', first_packs) if name == 'content' else invoke('--install-enhanced', first_packs)
+            assert repaired['enhanced'] == 'installed', (name, repaired)
+            assert not managed.is_symlink() and pack_state(managed) == packs, name
+            assert invoke('--verify-current')['enhanced'] == 'verified', name
+        assert base.joinpath('installed').exists()  # the symlinked directory was set aside, never followed
+
+        # Offline --install-enhanced verifies the whole tar and each extracted member.
+        shutil.rmtree(managed)
+        good_tar = first_packs.joinpath(PACK_ASSET).read_bytes()
+        bad_tars = {
+            'hash': good_tar[:-1] + bytes([good_tar[-1] ^ 1]),
+            'truncated': good_tar[:-512],
+            'missing': None,
+        }
+        for name, data in bad_tars.items():
+            pack = first_packs / PACK_ASSET
+            if data is None:
+                pack.unlink()
+            else:
+                pack.write_bytes(data)
+            invoke('--install-enhanced', first_packs, success=False)
+            assert not managed.exists(), name
+        first_packs.joinpath(PACK_ASSET).write_bytes(good_tar)
+        signed_rows = sorted(packs.items())
+        bad_members = {
+            'unlisted': signed_rows + [('ui/extra.png', b'x')],
+            'missing': signed_rows[1:],
+            'duplicate': signed_rows + signed_rows[:1],
+            'directory': [('ui', None)] + signed_rows,
+            'swapped': [(signed_rows[0][0], signed_rows[1][1])] + signed_rows[1:],
+            'traversal': signed_rows + [('../escape.png', b'x')],
+        }
+        # Signed tar hash matches but its members do not: extraction refuses, and the install activates nothing.
+        for index, (name, members) in enumerate([*bad_members.items(), ('gzip', None)], start=1):
+            directory = release(f'1.0.{index}', enhanced=packs, members=members, compress_pack=name == 'gzip')
+            answer = invoke('--install', directory, success=False)
+            assert enhanced_root.joinpath('current').readlink() == Path('versions/1.0.0'), (name, answer)
+            assert not enhanced_root.joinpath(f'enhanced/1.0.{index}').exists(), name
+            assert not managed.exists() and not base.joinpath('escape.png').exists(), name
+        first_packs.joinpath(PACK_ASSET).write_bytes(good_tar)
+        assert invoke('--install-enhanced', first_packs) == dict(version='1.0.0', enhanced='installed')
+        assert pack_state(managed) == packs
+        # Changed packs cannot be linked, so a broken asset fails the install.
+        changed = dict(packs, **{'ui/GO_sonuc_evet0.tga.png': b'\x89PNG ui fixture v2\n'})
+        answer = invoke('--install', release('2.0.0', enhanced=changed, members=sorted(changed.items())[1:]), success=False)
+        assert enhanced_root.joinpath('current').readlink() == Path('versions/1.0.0'), answer
+        assert not enhanced_root.joinpath('enhanced/2.0.0').exists()
+
+        # Unchanged packs of a newer release are hard-linked from the installed version: no pack transfer.
+        second_packs = release('1.1.0', enhanced=packs)
+        second_packs.joinpath(PACK_ASSET).unlink()
+        events = []
+        downloaded = invoke('--download', second_packs, events=events)
+        assert set(downloaded) == {'version', 'download_path', 'downloaded', 'already_downloaded'}, downloaded
+        assert 'enhanced' not in [event.get('stage') for event in events]
+        linked = enhanced_root / 'enhanced/1.1.0'
+        assert pack_state(linked) == packs
+        assert all(linked.joinpath(name).stat().st_nlink == 2 for name in packs)
+        assert enhanced_root.joinpath('current').readlink() == Path('versions/1.0.0')
+        answer = invoke('--install', second_packs)
+        assert answer['enhanced'] == 'verified' and answer['updated'] is True, answer
+        assert invoke('--verify-current')['enhanced'] == 'verified'  # link count > 1 is allowed
+        # A tampered candidate is never linked: the asset is required again.
+        third_packs = release('1.2.0', enhanced=packs)
+        third_tar = third_packs.joinpath(PACK_ASSET).read_bytes()
+        third_packs.joinpath(PACK_ASSET).unlink()
+        world = 'world/C_lastik_tex_256.dds-d8074908.png'
+        linked.joinpath(world).write_bytes(b'\x89PNG tampered world\n')  # shared inode: 1.0.0 and 1.1.0
+        invoke('--install', third_packs, success=False)
+        assert enhanced_root.joinpath('current').readlink() == Path('versions/1.1.0')
+        assert not enhanced_root.joinpath('enhanced/1.2.0').exists()
+        third_packs.joinpath(PACK_ASSET).write_bytes(third_tar)
+        events = []
+        assert invoke('--install', third_packs, events=events)['enhanced'] == 'installed'
+        assert 'enhanced' in [event.get('stage') for event in events]
+        assert pack_state(enhanced_root / 'enhanced/1.2.0') == packs
+        # An unreadable older pack directory is no reason to fail: reuse skips it and the verified asset is extracted.
+        unreadable = enhanced_root / 'enhanced/1.1.0/ui'
+        unreadable.chmod(0)
+        try:
+            fourth_packs = release('1.3.0', enhanced=packs)
+            for root_entry in ('enhanced/1.0.0/ui', 'enhanced/1.2.0/ui'):
+                enhanced_root.joinpath(root_entry).chmod(0)
+            try:
+                events = []
+                assert invoke('--install', fourth_packs, events=events)['enhanced'] == 'installed'
+                assert 'enhanced' in [event.get('stage') for event in events]
+                assert pack_state(enhanced_root / 'enhanced/1.3.0') == packs
+            finally:
+                for root_entry in ('enhanced/1.0.0/ui', 'enhanced/1.2.0/ui'):
+                    enhanced_root.joinpath(root_entry).chmod(0o755)
+        finally:
+            unreadable.chmod(0o755)
+
+        if args.legacy_updater:
+            # The published 0.1.5 updater installs and verifies a release that carries packs, ignoring them;
+            # this updater then fills them in for the active version.
+            legacy = str(Path(args.legacy_updater).resolve())
+            legacy_root = use_root('legacy-packs')
+            def legacy_invoke(*command):
+                result = subprocess.run([legacy, '--config', str(config), *command], stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True, env=environment)
+                assert result.returncode == 0, (command, result.stdout, result.stderr)
+                return json.loads(result.stdout)
+            legacy_release = release('0.1.6', runtime=True, enhanced=packs)
+            assert legacy_invoke('--install', '--release-dir', str(legacy_release))['version'] == '0.1.6'
+            assert not legacy_root.joinpath('enhanced').exists()
+            assert invoke('--verify-current')['enhanced'] == 'missing'
+            assert invoke('--install-enhanced', legacy_release)['enhanced'] == 'installed'
+            assert legacy_invoke('--verify-current')['verified'] is True
+            assert invoke('--verify-current')['enhanced'] == 'verified'
+            print('published updater accepted the release carrying an enhanced section')
+    print('secure updater offline signature/archive/download/cache/install/rollback/enhanced-pack checks passed')
 
 
 if __name__ == '__main__':

@@ -5,6 +5,8 @@
 #include "GpuImage.hpp"
 #include "GpuImageBc.hpp"
 
+#include <png.h>
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -505,6 +507,26 @@ void behavior() {
     require_metadata(bitmap32,c4::assets::ImageSourceFormat::Bmp,32);
     p = temp.dir/"input.png";
     save(p,{0x89,'P','N','G',13,10,26,10}); rejects([&]{ c4::assets::load_image(p); });
+    // Restored Enhanced pack images: top-down straight RGBA exactly as stored; RGB files read as opaque.
+    const auto encode = [&](std::uint32_t width, std::uint32_t height, std::uint32_t format, const Bytes& pixels) {
+        png_image image{};
+        image.version = PNG_IMAGE_VERSION; image.width = width; image.height = height; image.format = format;
+        png_alloc_size_t size = 0;
+        require(png_image_write_to_memory(&image, nullptr, &size, 0, pixels.data(), 0, nullptr), "PNG size query");
+        Bytes encoded(size);
+        require(png_image_write_to_memory(&image, encoded.data(), &size, 0, pixels.data(), 0, nullptr), "PNG encode");
+        encoded.resize(size);
+        save(p, encoded);
+    };
+    const Bytes rgba{255,0,0,255, 0,255,0,128, 0,0,255,0, 1,2,3,4, 250,251,252,253, 9,8,7,6};
+    encode(3, 2, PNG_FORMAT_RGBA, rgba);
+    const auto restored = c4::assets::load_image(p);
+    require(restored.width==3 && restored.height==2 && restored.rgba==rgba, "PNG RGBA mismatch");
+    require_metadata(restored,c4::assets::ImageSourceFormat::Png,32);
+    require(restored.source_alpha_known && restored.source_alpha_flag, "PNG alpha metadata");
+    encode(2, 1, PNG_FORMAT_RGB, {10,20,30, 40,50,60});
+    const auto opaque = c4::assets::load_image(p);
+    require(opaque.rgba==Bytes({10,20,30,255, 40,50,60,255}) && !opaque.source_alpha_flag, "PNG RGB not opaque");
     p = temp.dir/"input";
     const auto model = mdl(); save(p,model); const auto mesh=c4::assets::load_mesh(p);
     require(mesh.vertices.size()==3 && mesh.indices.size()==3, "MDL7 geometry count mismatch");

@@ -15,6 +15,7 @@ import sys
 import tarfile
 import tempfile
 
+import enhanced_packs
 from runtime_bundle import allowed_runtime_path, deploy
 
 EXECUTABLE_PATHS = frozenset({
@@ -187,8 +188,11 @@ def stage_runtime(stage, tools_dir):
         raise ValueError("runtime bundle is missing its Wayland platform plugin")
     return paths
 
-def package(build_dir, output, version, signing_key, epoch, tools_dir=None, appimage=False):
+def package(build_dir, output, version, signing_key, epoch, tools_dir=None, appimage=False,
+            enhanced_ui=None, enhanced_world=None):
     validate_version(version)
+    if (enhanced_ui is None) != (enhanced_world is None):
+        raise ValueError("--enhanced-ui and --enhanced-world must be given together")
     if sys.platform != "linux" or platform.machine() not in {"x86_64", "AMD64"}:
         raise ValueError("only Linux x86_64 native packaging is supported")
     if not 0 <= epoch <= 0o77777777777:
@@ -226,6 +230,21 @@ def package(build_dir, output, version, signing_key, epoch, tools_dir=None, appi
                             "sha256": digest(archive)},
                 "files": files,
             }
+            artifacts = [sources]
+            if enhanced_ui is not None:
+                # Separate asset, never in the core tarball: files[] stays inside the 0.1.5 updater allowlist.
+                enhanced = temporary / "enhanced"
+                enhanced_packs.build(enhanced_ui, enhanced_world, enhanced)
+                rows = enhanced_packs.records(enhanced)
+                packs = output / enhanced_packs.ASSET_NAME
+                enhanced_packs.create_archive(enhanced, rows, packs, epoch)
+                manifest["enhanced"] = {
+                    "package": {"name": packs.name, "size": packs.stat().st_size, "sha256": digest(packs)},
+                    "files": rows,
+                }
+                artifacts.append(packs)
+                # The AppImage carries the same bytes; nothing else reads the stage from here on.
+                os.rename(enhanced, stage / "share/citroen-c4-robot/enhanced")
             manifest_path = output / "manifest.json"
             manifest_path.write_bytes((json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8"))
             signature = output / "manifest.sig"
@@ -237,7 +256,6 @@ def package(build_dir, output, version, signing_key, epoch, tools_dir=None, appi
             public_path.write_bytes(key)
             run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
                  "-inkey", str(public_path), "-in", str(manifest_path), "-sigfile", str(signature)])
-            artifacts = [sources]
             if appimage:
                 from appimage.build import create
                 image = output / f"Citroen-C4-Robot-{version}-x86_64.AppImage"
@@ -267,11 +285,19 @@ def main():
     parser.add_argument("--signing-key", type=Path, required=True, help="unencrypted Ed25519 private PEM")
     parser.add_argument("--tools-dir", type=Path, default=Path("work/tools"),
                         help="SHA-256-verified upstream tool download cache")
+    parser.add_argument("--enhanced-ui", type=Path,
+                        help="Enhanced UI authoring pack (TGA); requires --enhanced-world")
+    parser.add_argument("--enhanced-world", type=Path,
+                        help="Enhanced world texture authoring pack (TGA); requires --enhanced-ui")
     args = parser.parse_args()
+    if (args.enhanced_ui is None) != (args.enhanced_world is None):
+        parser.error("--enhanced-ui and --enhanced-world must be given together")
     try:
         epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "0"))
         package(args.build_dir.resolve(), args.output.absolute(), args.version,
-                args.signing_key.resolve(strict=True), epoch, args.tools_dir.absolute(), appimage=True)
+                args.signing_key.resolve(strict=True), epoch, args.tools_dir.absolute(), appimage=True,
+                enhanced_ui=args.enhanced_ui and args.enhanced_ui.resolve(strict=True),
+                enhanced_world=args.enhanced_world and args.enhanced_world.resolve(strict=True))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"packaging failed: {error}\n")
     print(f"Signed native package written to {args.output}")

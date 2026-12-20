@@ -80,7 +80,7 @@ case "$family" in
 apt)
     packages=(build-essential cmake ninja-build pkg-config python3 curl
         qt6-base-dev libqt6opengl6-dev libvulkan-dev libgl1-mesa-dev glslc
-        libssl-dev libarchive-dev libsndfile1-dev libglm-dev openssl
+        libssl-dev libarchive-dev libsndfile1-dev libglm-dev libpng-dev openssl
         # SDL3 source build: X11, Wayland, audio and input backends.
         libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev
         libxfixes-dev libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev
@@ -93,7 +93,7 @@ apt)
 dnf)
     packages=(gcc-c++ make cmake ninja-build pkgconf-pkg-config python3 curl
         SDL3-devel qt6-qtbase-devel mesa-libGL-devel vulkan-loader-devel vulkan-headers glslc
-        openssl-devel libarchive-devel libsndfile-devel glm-devel openssl)
+        openssl-devel libarchive-devel libsndfile-devel glm-devel libpng-devel openssl)
     # ffmpeg-free lacks patented decoders such as WMV3 (intro video); the
     # pinned LGPL build (packaging/build_ffmpeg.py) or RPM Fusion's ffmpeg-devel has it.
     ffmpeg_packages=(ffmpeg-free-devel)
@@ -103,7 +103,7 @@ dnf)
     ;;
 pacman)
     packages=(base-devel cmake ninja pkgconf python curl sdl3 qt6-base mesa
-        vulkan-headers vulkan-icd-loader shaderc openssl libarchive libsndfile glm)
+        vulkan-headers vulkan-icd-loader shaderc openssl libarchive libsndfile glm libpng)
     ffmpeg_packages=(ffmpeg)
     xvfb_packages=(xorg-server-xvfb xorg-xauth)
     packaging_packages=(patchelf file desktop-file-utils nasm gnupg qt6-wayland)

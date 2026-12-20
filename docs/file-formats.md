@@ -311,7 +311,7 @@ Import, export and activation accept only files the original loader accepts. Fil
 Reader/writer: [src/core/settings.cpp](../src/core/settings.cpp).
 Path: `$XDG_CONFIG_HOME/citroen-c4-robot/runtime.conf`, else `~/.config/citroen-c4-robot/runtime.conf` (`config_path`, [src/core/runtime_conf.cpp](../src/core/runtime_conf.cpp)).
 
-**Format.** One `key value` pair per line. The first line is the version; since 0.1.5 the game writes `version 2`. Folder and name values (`game_dir`, `renderer`, `ui_pack`, `world_texture_pack`, `material_override`) are quoted strings. `material_override` may repeat; every other key may appear once.
+**Format.** One `key value` pair per line. The first line is the version; 0.1.5 writes `version 2`, 0.1.6 writes `version 3`. Folder and name values (`game_dir`, `renderer`, `ui_pack`, `world_texture_pack`, `material_override`) are quoted strings. `material_override` may repeat; every other key may appear once.
 
 **Keys.**
 
@@ -323,6 +323,7 @@ Path: `$XDG_CONFIG_HOME/citroen-c4-robot/runtime.conf`, else `~/.config/citroen-
 | Display, audio, language | `fullscreen_mode`, `refresh_rate`, `language`, `music_volume`, `effects_volume`, `frame_interpolation` | version 2 |
 | Controls | `gamepad`, `gamepad_deadzone` (5–90), `vibration`, `bind_accelerate`, `bind_brake`, `bind_left`, `bind_right`, `bind_transform`, `bind_jump`, `bind_handbrake`, `bind_camera` | version 2 |
 | Packs | `ui_pack`, `ui_pack_enabled`, `world_texture_pack`, `world_texture_pack_enabled` (`auto`, `off`, `on`) | version 2 |
+| Packs | `ui_pack_mode` (`auto`, `off`, `on`) | version 3 |
 | Enhanced options | `sharpen` (0–100), `dof`, `hud_layout` (`auto`, `centered`, `edges`), `taa`, `render_scale` (50–100), `motion_blur`, `soft_particles`, `particle_glow`, `particle_smoothing`, `vehicle_shadows`, `soft_shadows`, `enhanced_water`, `atmosphere`, `hdr_sky`, `fresnel_reflections`, `specular_aa`, `environment_reflections`, `rt_resolution_scale` (50, 75, 100), `rt_ray_budget` (1–8) | version 2 |
 
 The full list is the `keys` table in `load_settings` ([src/core/settings.cpp](../src/core/settings.cpp)). Each Enhanced key has a command-line flag with the same name and dashes, for example `render_scale` ↔ `--render-scale`; the launcher test fails if one does not. Keys added in version 2 are written only when they differ from the default.
@@ -330,7 +331,7 @@ The full list is the `keys` table in `load_settings` ([src/core/settings.cpp](..
 **Version rules (since 0.1.5).**
 
 - A release that adds keys raises the version. Existing keys never change name, meaning or allowed values.
-- A version 1 file loads and is upgraded on the next save. A version 1 file that contains a version 2 key is rejected.
+- A version 1 file loads and is upgraded on the next save. A version 1 file that contains a version 2 key is rejected, and so is a version 2 file that contains `ui_pack_mode`.
 - A file with a higher version than the reader knows still loads. Its unknown keys are ignored and kept: each one stays exactly as written, from the key to the end of its line, and the next save writes it back with the higher version.
 - Everything else stays an error, also in a higher-version file: bad values or duplicates of known keys, duplicate or valueless unknown keys, and unknown keys in a file of the reader's own or an older version.
 - 0.1.4 and older read only version 1. When a newer release first saves over an older-version file, it keeps that file as `runtime.conf.v<version>.bak` (for example `runtime.conf.v1.bak`).
@@ -340,9 +341,26 @@ The full list is the `keys` table in `load_settings` ([src/core/settings.cpp](..
 
 Writes use a temporary file, fsync and rename.
 
-`ui_pack` holds a folder path. It is used only when `ui_pack_enabled` is set. The `C4_UI_PACK` environment variable overrides both (`selected_ui_pack` in `settings.cpp`).
+**UI pack keys.**
+- `ui_pack_mode` decides whether the Enhanced UI pack is used. `auto` means every preset except Original.
+- `ui_pack` holds a custom pack folder. Empty selects the pack bundled with the release, if any.
+- The `C4_UI_PACK` environment variable overrides both (`selected_ui_pack` in `settings.cpp`).
+- `ui_pack_enabled` keeps its version 2 meaning for 0.1.5. 0.1.6 writes `ui_pack_enabled off` together with `ui_pack_mode off`.
+- A file without `ui_pack_mode` (version 2, or a version 3 file saved by 0.1.5) reads as follows: `ui_pack_enabled off` → `off`; otherwise a set `ui_pack` → `on`; otherwise `auto`. `ui_pack_mode` is written whenever it is not `auto` or `ui_pack` is set.
 
-`world_texture_pack` holds a folder with `manifest.json` in the UI pack format plus `"kind": "world"`. Each entry's `name` is the install-independent texture name (archive file name, `::member`, and any `#group=…#skin=…` suffix), `original_sha256` hashes the loaded upload texels, and `restored` is a 32-bit TGA at `scale`× the upload size. `world_texture_pack_enabled auto` uses it for every preset except Original. `C4_WORLD_TEXTURE_PACK` replaces the folder only (`selected_world_texture_pack`).
+**World texture pack keys.**
+- `world_texture_pack` holds a custom folder with `manifest.json` in the UI pack format plus `"kind": "world"`.
+- Each entry's `name` is the install-independent texture name: archive file name, `::member`, and any `#group=…#skin=…` suffix.
+- `original_sha256` hashes the loaded upload texels.
+- `restored` is a 32-bit TGA or PNG at `scale`× the upload size.
+- `world_texture_pack_enabled auto` uses it for every preset except Original.
+- `C4_WORLD_TEXTURE_PACK` replaces the folder only (`selected_world_texture_pack`).
+
+**Bundled packs** (`bundled_pack_directory` in `settings.cpp`). An empty pack folder selects, for kind `ui` or `world`:
+- `PREFIX/share/citroen-c4-robot/enhanced/<kind>` beside the game's `PREFIX/bin` (AppImage and installed prefixes);
+- otherwise `ROOT/enhanced/<version>/<kind>` for an updater-managed `ROOT/versions/<version>/bin`.
+
+The folder counts only when it contains `manifest.json`. Release packs store PNG images; the release build checks every pixel against the TGA it was made from.
 
 Unset `source_atq`/`source_mtq` select tier 2 for Enhanced/Ultra and 0 otherwise. A saved value, including 0, is explicit and always wins.
 

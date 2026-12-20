@@ -554,6 +554,7 @@ std::string_view image_format_name(assets::ImageSourceFormat format) {
     case assets::ImageSourceFormat::Tga: return "tga";
     case assets::ImageSourceFormat::Bmp: return "bmp";
     case assets::ImageSourceFormat::ModelSkin: return "model-skin";
+    case assets::ImageSourceFormat::Png: return "png";
     case assets::ImageSourceFormat::Unknown: break;
     }
     return "unknown";

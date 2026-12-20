@@ -8,6 +8,23 @@ Evidence confidence uses **CONFIRMED**, **HIGH CONFIDENCE**, **HYPOTHESIS**, **U
 
 Release-blocking means the issue prevents one or more [Goal](../Goal) acceptance criteria from being claimed. Optional-tool limitations can constrain evidence without making all work impossible. See [GRAPHICS_ROADMAP.md](GRAPHICS_ROADMAP.md) for complete phase gates, [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md) for binary findings and [FUNCTION_MAP.md](FUNCTION_MAP.md) for original-address mapping.
 
+## 0.1.6 — bundled Enhanced packs
+
+Details: [CHANGELOG.md](../CHANGELOG.md) "0.1.6" and [the verification report](../work/pack-bundling/report.md). Full CTest 45 tests, 0 failed, 2 skipped ([log](../work/pack-bundling/ctest-full-locked.log)).
+
+**Resolved from 0.1.5.**
+- The AI world texture pack is complete: 34 of 34 textures.
+- Both packs now ship with the release.
+- The Enhanced UI pack ran on Vulkan at 3840×2160 with validation on: 0 errors.
+
+**Open items.**
+- **Pack download** from GitHub was tested only through the updater's offline release-folder path. The online lookup uses the same release listing as the core package but has not run against a published release.
+- **AppImage start** was tested with `APPIMAGE_EXTRACT_AND_RUN=1`, not through a FUSE mount.
+- **Window resize:** making the window larger after launch keeps the UI texture density chosen at launch (unchanged from 0.1.5).
+- **Car and robot colour:** in some verification runs the car and robot drew silver, in others red, with the packs on and off alike. The packs do not cause it. Not investigated.
+- **Startup order:** graphics probe, then the automatic pack repair (in the background, Play stays available), then the startup update check. If one step cannot start, the next still runs.
+- **Rollback and the UI switch:** after a rollback to 0.1.5, a change made with its UI pack checkbox is kept on the way back to 0.1.6 (tested with the 0.1.5 writer's own output in `runtime-settings`).
+
 ## 0.1.5 — what changed, what is still open
 
 This section covers release 0.1.5 (git commits `5f810c5` to `f61ea6a` plus the final Enhanced work; full CTest 45 tests, 0 failed, 2 skipped, [log](../work/verification/integration-ctest-005.log)). Details and evidence: [PROGRESS.md](PROGRESS.md), "0.1.5".

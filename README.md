@@ -4,6 +4,13 @@
 
 A C++20 native Linux reconstruction project for a legally owned copy of Citroën C4 Robot, with a separate Qt6 launcher and signed versioned native updates. The target is original gameplay preservation, standalone OpenGL compatibility, and an optional separate Vulkan/RT remaster—not a Wine wrapper.
 
+## What's new in 0.1.6
+
+- **Enhanced packs included.** AI-restored menu and HUD art and world textures now come with the game. Turn each on or off on the launcher's Graphics page. Auto, the default, uses them with the Enhanced and Ultra presets and never with Original, which still draws exactly what 0.1.5 draws. See [Enhanced UI and world texture packs](#enhanced-ui-and-world-texture-packs-016).
+- **Updating from 0.1.5 just works.** The in-app update installs 0.1.6 as usual; on its first start the 0.1.6 launcher downloads and checks the packs by itself.
+
+All changes: [CHANGELOG.md](CHANGELOG.md).
+
 ## What's new in 0.1.5
 
 - **In-game Settings menu** with 7 tabs, in Turkish and English, plus gamepad support. See [In-game Settings menu](#in-game-settings-menu-015) and [Gamepad](#gamepad-015).
@@ -300,7 +307,7 @@ Click the white **AYARLAR / Settings** button on the original settings screen or
 3. **Effects:** ray-tracing effects, denoising and the 7 original selectors. The original selectors apply on next start.
 4. **Audio:** master volume (the same value as the original volume screen), music volume and effects volume.
 5. **Controls:** rebind the 8 original keys, Original or WASD layout, restore original keys, gamepad on/off, dead zone, vibration.
-6. **Interface:** menu language and the Enhanced UI pack (applies after restart).
+6. **Interface:** menu language and Enhanced UI (Auto / Off / On; applies after restart).
 7. **Status:** what the renderer actually runs and the last Apply error.
 
 Display, Graphics and Effects need **Apply**. Audio, Controls and Interface change at once. After a display change you have 15 s to keep it; otherwise it goes back.
@@ -484,33 +491,47 @@ Lower settings look noisier on glossy surfaces such as the car's rear window, wi
 
 Enhanced and Ultra turn all three on; Original and Custom leave them off. All three are rows of the Effects tab ("Water & Sky"), need **Apply**, work on OpenGL and Vulkan, and are written to `runtime.conf` only when set. They use only the original textures: no new objects or colours. Together they cost about 0.007 ms of Vulkan raster time at 3840×2160 (1.912 → 1.919 ms, RX 7900 XTX, two interleaved runs each); average FPS did not change beyond run-to-run noise on either backend. Original output is byte-identical with or without this code.
 
-### Enhanced UI pack (opt-in, 0.1.5)
+### Enhanced UI and world texture packs (0.1.6)
 
-The Enhanced UI pack replaces original menu and HUD images with 4× restorations. The project does **not** ship one: you build it from your own game files with the scripts in `tools/ui_pack/` (steps are in the header of `tools/ui_pack/ui_pack.py`).
+Two AI-restored packs come with the game:
+
+- **Enhanced UI:** 171 of the 182 menu and HUD images at 4× (GPT Image 2). Fonts and flat images stay original.
+- **Enhanced world textures:** 34 car, robot, road, building and sign textures that stay low-resolution even at the original high tier.
+
+Each has its own switch: Auto, Off or On.
+- **Where:** the launcher's Graphics page, the in-game Interface tab (UI) and the Effects tab (world textures).
+- **Auto (the default):** uses the pack with the Enhanced, Ultra and Custom presets and never with Original. Original keeps the original image byte for byte.
+- **When:** changes apply on the next game start.
+- **Missing files:** if the pack files are missing, the switch is greyed out and says why.
+
+How the packs are applied:
+- An image is replaced only when the SHA-256 of your own original image matches the pack's `manifest.json`. Otherwise the original is kept and a log line says why.
+- Only the GPU texture changes: sizes, UVs, alpha, hit boxes and layout stay original.
+- Your original game files are never shipped or changed.
+
+Where the packs live:
+- **AppImage:** `usr/share/citroen-c4-robot/enhanced/{ui,world}` inside the AppImage.
+- **Updater-managed installs:** `<install root>/enhanced/<version>/`. The 0.1.6 launcher downloads them automatically, in the background, after an update from 0.1.5; you can play meanwhile with the original art. "Verify and repair Enhanced packs" on the Updates page checks every file against the signed release and downloads missing or damaged ones.
+
+Custom packs:
+- You can still build your own with `tools/ui_pack/` and `tools/world_pack/` (steps in the headers of `ui_pack.py` and `world_pack.py`).
+- Choose the folder on the launcher's Game page, or set `ui_pack` / `world_texture_pack` in `runtime.conf`. A custom folder replaces the bundled pack.
+- `C4_UI_PACK` and `C4_WORLD_TEXTURE_PACK` replace both.
+- A pack folder holds `manifest.json` (world packs add `"kind": "world"`) and the restored images as PNG or TGA.
 
 ```bash
-C4_UI_PACK=/path/to/pack ./build/citroen-c4-robot --game-dir work/original/app
+./build/citroen-c4-robot --game-dir work/original/app --quality enhanced --ui-pack /path/to/ui --world-texture-pack /path/to/world
+./build/citroen-c4-robot --game-dir work/original/app --quality original --ui-pack-mode on   # restored UI with the Original renderer
 ```
 
-You can also set `ui_pack` in `runtime.conf` or use the Interface tab. `C4_UI_PACK` wins over both.
-The folder must contain `manifest.json`. An image is replaced only when the SHA-256 of your original image matches the manifest; otherwise the original is kept and a log line says why. Only the GPU texture changes: sizes, hit boxes and layout stay original.
-The pack built for testing restores 171 of the 182 UI images with GPT Image 2; fonts and flat images stay original (`work/ui-enhance/pack/manifest.json`).
-Verified on OpenGL at 3840×2160. Not run on Vulkan yet.
+Checked at 3840×2160 on OpenGL and Vulkan (RX 7900 XTX), with Vulkan validation at 0 errors. The bundled PNG packs draw exactly the same frames as the TGA packs they were made from ([report](work/pack-bundling/report.md)).
 
 ### High-resolution original textures and the Enhanced world texture pack (0.1.5)
 
 The original game ships its own high-resolution texture tiers. Enhanced and Ultra use them by default (`source_atq 2`, `source_mtq 2`): car and robot paint, buildings and roads load at up to 4× the original release size. Original and Custom keep tier 0. A value you set yourself always wins, including 0. As in the original game, MTQ 2 also doubles the particle budget, so effect randomness changes. Driving does not.
 
-The optional world texture pack adds AI-restored versions of textures that stay low-resolution even at tier 2 (signs, tyres, headlights, bark, ground and trees). The project does **not** ship one: you build it from your own game files with `tools/world_pack/world_pack.py` (steps are in its header).
-
-```bash
-./build/citroen-c4-robot --game-dir work/original/app --quality enhanced --world-texture-pack /path/to/pack
-```
-
-Status of the pack built for testing: 14 of 34 target textures are restored (12 with GPT Image 2, 2 with Nano Banana 3). The image services hit their usage limits; the rest can be made after the GPT Image 2 quota resets on 2026-12-22 00:32 UTC. Finished textures are skipped on the next run. Measured cost: about +66 MB of Vulkan uploads, no FPS change beyond noise ([evidence](work/world-pack/evidence/)).
+The Enhanced world texture pack (above) adds AI-restored versions of textures that stay low-resolution even at tier 2.
 Tier 2 itself costs about 4 % FPS at 4K on OpenGL and Vulkan and raises Vulkan texture uploads from 69.5 MB to 318.7 MB (`work/world-pack/evidence/`, EnhancedTexturePack report).
-
-You can also set `world_texture_pack "DIR"` in `runtime.conf`; `C4_WORLD_TEXTURE_PACK` replaces the folder. `world_texture_pack_enabled` (`auto`, `off` or `on`; also the "Enhanced world textures" row on the Effects tab) decides whether it is used: `auto` is off for the Original preset. A texture is replaced only when the SHA-256 of the texture you actually loaded matches the manifest. Sizes, UVs and alpha behave as in the original texture.
 
 ### Headless runs, self-test, record and replay (0.1.5)
 
@@ -623,10 +644,10 @@ The confirm dialogs were tested by the launcher tests, not clicked through by a 
 |---|---|
 | Home | Play, version and status |
 | Installation | import from the installer or a game folder, Repair, Validate assets, first-time setup guide |
-| Graphics | renderer, preset and quality options, resolution presets |
-| Updates | signed updates, release notes, rollback |
+| Graphics | renderer, preset and quality options, resolution presets, Enhanced UI and Enhanced world texture switches |
+| Updates | signed updates, release notes, rollback, verify and repair Enhanced packs |
 | Settings | launcher language (English/Turkish), locations, extra game launch arguments |
-| Game | window mode, refresh rate, motion smoothing, game language, HUD layout, gamepad, dead zone, vibration, key layout, UI pack, world texture pack |
+| Game | window mode, refresh rate, motion smoothing, game language, HUD layout, gamepad, dead zone, vibration, key layout, custom UI and world texture pack folders |
 | Ghosts and records | leaderboard, ghost import/export, the ghost raced next, the historical server ghost |
 | Logs | one `game-*.log` per launch (newest 20 kept) and `launcher.log` |
 
@@ -636,6 +657,7 @@ The Game tab reads and writes `runtime.conf` with the game's own code, so the la
 
 The game stores its settings in `$XDG_CONFIG_HOME/citroen-c4-robot/runtime.conf` (usually `~/.config/citroen-c4-robot/runtime.conf`).
 
+- 0.1.6 writes version 3, which adds `ui_pack_mode`. 0.1.5 reads it and keeps that key unchanged, so going back and forth between 0.1.5 and 0.1.6 loses nothing. In a version 2 file, `ui_pack_enabled off` stays off and a pack folder set in 0.1.5 stays on.
 - 0.1.5 writes version 2. A version 1 file from 0.1.4 loads and is upgraded on the next save. The old file is kept as `runtime.conf.v1.bak`.
 - A file written by a newer release still loads. Keys this release does not know are kept and written back unchanged.
 - **Rolling back to 0.1.4** with "Rollback native version" in the launcher: your 0.1.5 settings move to `runtime.conf.v2.bak`, and `runtime.conf.v1.bak` comes back (or 0.1.4 starts with its defaults). Nothing is deleted. The 0.1.5 launcher then asks you to restart into the 0.1.4 launcher.

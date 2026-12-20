@@ -7,6 +7,47 @@ Versions before 0.1.4 were built and tested locally only; they were never publis
 Their entries are reconstructed from [docs/PROGRESS.md](docs/PROGRESS.md), [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md), [README.md](README.md) and the git history. Their dates were not recorded.
 Git tags start at `v0.1.4`.
 
+## [0.1.6] - unreleased
+
+The AI-restored Enhanced packs now come with the game.
+Full CTest: 45 tests, 0 failed, 2 skipped (the two virtual-gamepad tests skip unless `C4_UINPUT_TESTS=1`) ([log](work/pack-bundling/ctest-full-locked.log)).
+The Original preset still draws byte-identical frames: 0.1.5 and 0.1.6 with both packs installed gave the same menu and race captures ([report](work/pack-bundling/report.md)).
+
+### Added
+
+- **Bundled Enhanced UI pack:** AI-restored menu and HUD art, 171 images at 4× (GPT Image 2).
+- **Bundled Enhanced world texture pack:** 34 AI-restored car, robot, road, building and sign textures.
+- Both packs are built from the original images. They replace an image only when the SHA-256 of your own original file matches, so sizes, layout and hit boxes stay original. Your original game files are never shipped or changed.
+- Launcher, Graphics page: "Enhanced UI" and "Enhanced world textures" switches (Auto / Off / On). Each shows which pack it uses, or is greyed out with the reason when the pack files are missing.
+- Launcher, Updates page: "Verify and repair Enhanced packs".
+- `--ui-pack DIR` and `--ui-pack-mode auto|off|on` game options.
+- The game reads PNG images (libpng, already part of the release runtime). The packs ship as PNG: 173 MB instead of 475 MB of TGA, with every pixel checked identical when the release is built.
+
+### Changed
+
+- **Enhanced UI follows the preset**, like the world textures: Auto is on for Enhanced, Ultra and Custom and off for Original. The in-game Interface row cycles Auto / Off / On.
+- An empty pack folder now means "the pack bundled with this release". A folder you choose on the launcher's Game page, or `C4_UI_PACK` / `C4_WORLD_TEXTURE_PACK`, still replaces it.
+- `runtime.conf` is written as version 3 with the new `ui_pack_mode` key. Older files keep their meaning:
+  - `ui_pack_enabled off` still means off.
+  - A pack folder you set in 0.1.5 stays on in every preset, as before.
+- 0.1.5 reads version 3 files and keeps `ui_pack_mode` unchanged.
+
+### Updates and packaging
+
+- New release file `enhanced-packs-linux.tar`. Its size and hashes are in the signed `manifest.json`. The in-app update package itself still contains no pack files, so the 0.1.5 updater can install 0.1.6.
+- After a 0.1.5 → 0.1.6 update, the 0.1.6 launcher downloads and checks the packs by itself on its first start, in the background: Play stays available and the game keeps the original art until the packs are in place. A stalled download fails after 120 s without data; a slow but moving one may run as long as it needs (up to about 10 minutes plus 1 minute per 1.9 MB). Updates from 0.1.6 on fetch them before activation. Unchanged pack files are reused from the previous version, so they are not downloaded again.
+- Pack location:
+  - AppImage: `usr/share/citroen-c4-robot/enhanced/{ui,world}`.
+  - Updater-managed installs: `<install root>/enhanced/<version>/`.
+- Size: the AppImage grows from 66.0 MB (0.1.5) to 238.5 MB; the pack file is 172.8 MB.
+- New `c4-updater` action `--install-enhanced`. `--install` and `--verify-current` report the packs too.
+- New `package_native.py` options `--enhanced-ui DIR --enhanced-world DIR`.
+
+### Verified
+
+- The genuine 0.1.5 updater installed the test-signed 0.1.6 offline. The 0.1.6 launcher then installed the packs, and both updaters verified the installation.
+- 4K hardware runs on OpenGL and Vulkan (RX 7900 XTX, private KWin): both packs load, the restored menu and race HUD show, and Vulkan validation reported 0 errors.
+
 ## [0.1.5] - 2026-12-19
 
 Second public release. Git commits `5f810c5` to `f61ea6a`, plus the final Enhanced work committed with the release.

@@ -5,6 +5,8 @@
 #include "GpuImageInternal.hpp"
 #include "GpuImageBc.hpp"
 
+#include <png.h>
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -360,6 +362,28 @@ Image dds(Bytes data, bool exact = false) {
     return decode_dds_layout(data, dds_layout(data, exact));
 }
 
+// Restored Enhanced pack images only: original game assets are never PNG.
+Image png(Bytes data) {
+    png_image decoded{};
+    decoded.version = PNG_IMAGE_VERSION;
+    struct Release {
+        png_image* image;
+        ~Release() { png_image_free(image); }
+    } release{&decoded};
+    if (!png_image_begin_read_from_memory(&decoded, data.data(), data.size()))
+        invalid(std::string("PNG: ") + decoded.message);
+    const bool alpha = decoded.format & PNG_FORMAT_FLAG_ALPHA;
+    pixel_count(decoded.width, decoded.height);
+    auto out = image(decoded.width, decoded.height, ImageSourceFormat::Png, 32);
+    out.source_alpha_known = true;
+    out.source_alpha_flag = alpha;
+    decoded.format = PNG_FORMAT_RGBA;
+    if (PNG_IMAGE_SIZE(decoded) != out.rgba.size() ||
+        !png_image_finish_read(&decoded, nullptr, out.rgba.data(), 0, nullptr))
+        invalid(std::string("PNG: ") + decoded.message);
+    return out;
+}
+
 Image bmp(Bytes data) {
     require(data, 0, 54);
     if (u16(data, 0) != 0x4d42) invalid("invalid BMP signature");
@@ -682,10 +706,14 @@ Image load_image(const std::filesystem::path& path) {
     auto extension = path.extension().string();
     std::transform(extension.begin(), extension.end(), extension.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (extension != ".dds" && extension != ".tga" && extension != ".bmp")
+    if (extension != ".dds" && extension != ".tga" && extension != ".bmp" && extension != ".png")
         invalid("unsupported image extension " + extension);
     const auto data = read_resource(path);
     try {
+        if (extension == ".png") {
+            if (data.size() > detail::max_image_bytes) invalid("encoded image exceeds 256 MiB");
+            return png(data);
+        }
         return detail::decode_image_bytes(data, extension == ".dds" ? ImageSourceFormat::Dds :
                                          extension == ".tga" ? ImageSourceFormat::Tga : ImageSourceFormat::Bmp);
     } catch (const std::runtime_error& error) {

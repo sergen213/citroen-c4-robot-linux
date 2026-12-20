@@ -21,8 +21,8 @@ enum class FrameInterpolation : std::uint8_t { Auto, Off, On };
 // Race HUD placement on wide screens: Centered keeps the authentic 4:3 pillarbox,
 // Edges moves the side panels to the screen edges; Auto is Centered for Original only.
 enum class HudLayout : std::uint8_t { Auto, Centered, Edges };
-// Enhanced world texture pack use; Auto is off for the Original preset.
-enum class WorldTexturePackMode : std::uint8_t { Auto, Off, On };
+// Enhanced UI and world texture pack use; Auto is off for the Original preset and on otherwise.
+enum class PackMode : std::uint8_t { Auto, Off, On };
 // Rebindable original keyboard controls, in source key order (key_cuu..key_c).
 enum class InputAction : std::uint8_t { Accelerate, Brake, Left, Right, Transform, Jump, Handbrake, Camera };
 inline constexpr std::size_t input_action_count = 8;
@@ -32,7 +32,8 @@ using KeyBindings = std::array<std::uint16_t, input_action_count>;
 inline constexpr KeyBindings original_key_bindings{82, 81, 80, 79, 7, 22, 44, 6};
 // Optional WASD layout: W/A/S/D drive, E car/robot, Q jump; arrows always keep working.
 inline constexpr KeyBindings wasd_key_bindings{26, 22, 4, 7, 8, 20, 44, 6};
-inline constexpr int settings_version = 2;
+// Schema 3 adds ui_pack_mode.
+inline constexpr int settings_version = 3;
 
 struct Settings {
     std::filesystem::path game_dir;
@@ -59,10 +60,11 @@ struct Settings {
     bool gamepad = true;
     int gamepad_deadzone = 25; // Percent of analog stick/trigger travel ignored.
     bool vibration = false;
-    std::filesystem::path ui_pack; // Enhanced UI pack directory (manifest.json); empty is off.
-    bool ui_pack_enabled = true;
-    std::filesystem::path world_texture_pack; // Enhanced world texture pack directory (manifest.json); empty is off.
-    WorldTexturePackMode world_texture_pack_enabled = WorldTexturePackMode::Auto;
+    // Enhanced pack directories (manifest.json); empty selects the pack bundled with the release, if any.
+    std::filesystem::path ui_pack;
+    PackMode ui_pack_mode = PackMode::Auto;
+    std::filesystem::path world_texture_pack;
+    PackMode world_texture_pack_enabled = PackMode::Auto;
     // Fields of a newer runtime.conf schema (future_version > settings_version): ignored, kept as their
     // verbatim lines and written back unchanged, with the newer version number, by save_settings.
     int future_version = 0;
@@ -124,10 +126,20 @@ void copy_display_settings(Settings& to, const Settings& from);
 bool display_settings_differ(const Settings& a, const Settings& b) noexcept;
 // Empty when every binding is a distinct, non-reserved keyboard key; otherwise the reason.
 std::string_view key_bindings_error(const KeyBindings& bindings) noexcept;
-// UI pack directory selected for the next launch: C4_UI_PACK overrides runtime.conf.
+// Resolved pack mode: Auto is off for the Original preset and on otherwise.
+bool pack_enabled(PackMode mode, const Settings& settings) noexcept;
+// Canonical path of the running executable (/proc/self/exe); empty when unavailable.
+std::filesystem::path current_executable();
+// Pack of KIND ("ui" or "world") shipped with the release that EXECUTABLE belongs to:
+// PREFIX/share/citroen-c4-robot/enhanced/KIND beside PREFIX/bin (AppImage, installed prefix), else
+// ROOT/enhanced/V/KIND for an updater-managed ROOT/versions/V/bin. Requires KIND/manifest.json.
+std::optional<std::filesystem::path> bundled_pack_directory(const std::filesystem::path& executable,
+                                                            std::string_view kind);
+// UI pack directory selected for the next launch: C4_UI_PACK overrides runtime.conf; otherwise
+// ui_pack_mode gates ui_pack, or the bundled pack when ui_pack is empty.
 std::optional<std::filesystem::path> selected_ui_pack(const Settings& settings);
-// World texture pack for the next scene load: C4_WORLD_TEXTURE_PACK overrides the
-// runtime.conf directory; world_texture_pack_enabled (Auto: not Original) gates both.
+// World texture pack for the next scene load: world_texture_pack_enabled gates C4_WORLD_TEXTURE_PACK,
+// then the runtime.conf directory, then the bundled pack.
 std::optional<std::filesystem::path> selected_world_texture_pack(const Settings& settings);
 Arguments parse_arguments(int argc, char** argv);
 Settings load_settings(const std::filesystem::path& path);

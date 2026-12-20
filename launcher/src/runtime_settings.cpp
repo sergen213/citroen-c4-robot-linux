@@ -49,6 +49,12 @@ QComboBox* compactCombo() {
 QString displayPath(const std::filesystem::path& path) { return QFile::decodeName(QByteArray::fromStdString(path.native())); }
 std::filesystem::path nativePath(const QString& path) { return QFile::encodeName(path).toStdString(); }
 
+int packModeIndex(c4::PackMode mode) { return mode == c4::PackMode::Off ? 1 : mode == c4::PackMode::On ? 2 : 0; }
+c4::PackMode packMode(const QComboBox* combo) {
+    const QString mode = combo->currentData().toString();
+    return mode == "on" ? c4::PackMode::On : mode == "off" ? c4::PackMode::Off : c4::PackMode::Auto;
+}
+
 enum ControlsPreset { OriginalKeys, WasdKeys, CustomKeys };
 } // namespace
 
@@ -67,7 +73,7 @@ c4::Settings mergeRuntimeSettings(c4::Settings fresh, const c4::Settings& baseli
     take(&c4::Settings::vibration);
     take(&c4::Settings::key_bindings);
     take(&c4::Settings::ui_pack);
-    take(&c4::Settings::ui_pack_enabled);
+    take(&c4::Settings::ui_pack_mode);
     take(&c4::Settings::world_texture_pack);
     take(&c4::Settings::world_texture_pack_enabled);
     take(&c4::Settings::hud_layout);
@@ -79,7 +85,7 @@ bool runtimeOwnedFieldsEqual(const c4::Settings& a, const c4::Settings& b) {
         a.frame_interpolation == b.frame_interpolation && a.language == b.language &&
         a.music_volume == b.music_volume && a.effects_volume == b.effects_volume && a.gamepad == b.gamepad &&
         a.gamepad_deadzone == b.gamepad_deadzone && a.vibration == b.vibration &&
-        a.key_bindings == b.key_bindings && a.ui_pack == b.ui_pack && a.ui_pack_enabled == b.ui_pack_enabled &&
+        a.key_bindings == b.key_bindings && a.ui_pack == b.ui_pack && a.ui_pack_mode == b.ui_pack_mode &&
         a.world_texture_pack == b.world_texture_pack && a.world_texture_pack_enabled == b.world_texture_pack_enabled &&
         a.hud_layout == b.hud_layout;
 }
@@ -159,6 +165,26 @@ RuntimeControls::RuntimeControls(QFormLayout& display, bool turkish) : turkish_(
     display.addRow(note(text("Frame interpolation blends presentation between the game's 32 Hz ticks; gameplay timing is unchanged. Exclusive fullscreen needs a display mode matching the window width, height and refresh rate.",
                              "Kare ara değerleme, oyunun 32 Hz adımları arasındaki görüntüyü harmanlar; oynanış zamanlaması değişmez. Özel tam ekran, pencere genişliği, yüksekliği ve yenileme hızıyla eşleşen bir ekran kipi gerektirir."),
                         "runtimeDisplayDescription"));
+    const auto packMode = [&](const char* name, const QString& title) {
+        auto* combo = compactCombo();
+        combo->setObjectName(name);
+        combo->addItem(text("Auto (off for Original, on otherwise)", "Otomatik (Orijinal'de kapalı, diğerlerinde açık)"), "auto");
+        combo->addItem(text("Off", "Kapalı"), "off");
+        combo->addItem(text("On", "Açık"), "on");
+        combo->setAccessibleName(title);
+        display.addRow(title, combo);
+        connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updatePackStatus(); });
+        return combo;
+    };
+    uiPackMode_ = packMode("runtimeUiPackMode", text("Enhanced UI", "Geliştirilmiş arayüz"));
+    uiPackStatus_ = note({}, "runtimeUiPackStatus");
+    display.addRow(uiPackStatus_);
+    worldPackMode_ = packMode("runtimeWorldTexturePackMode", text("Enhanced world textures", "Geliştirilmiş dünya dokuları"));
+    worldPackStatus_ = note({}, "runtimeWorldTexturePackStatus");
+    display.addRow(worldPackStatus_);
+    display.addRow(note(text("AI-restored menu, HUD and world artwork shipped with this release; the original game files stay untouched. Both match the in-game Settings and apply on the next game start.",
+                             "Bu sürümle gelen, yapay zekâyla onarılmış menü, gösterge ve dünya görselleri; özgün oyun dosyalarına dokunulmaz. İkisi de oyun içi Ayarlar ile aynıdır ve oyun bir sonraki açılışta uygulanır."),
+                        "runtimePackDescription"));
     connect(fullscreenMode_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updateAvailability(); });
 }
 
@@ -234,31 +260,19 @@ void RuntimeControls::addGameControls(QFormLayout& form) {
         connect(edit, &QLineEdit::textChanged, this, [this] { updatePackStatus(); });
         return edit;
     };
-    uiPack_ = folder("runtimeUiPack", text("Enhanced UI pack folder", "Geliştirilmiş arayüz paketi klasörü"),
-                     text("Empty: original interface art", "Boş: özgün arayüz görselleri"));
-    uiPackEnabled_ = new QCheckBox(text("Use the Enhanced UI pack", "Geliştirilmiş arayüz paketini kullan"));
-    uiPackEnabled_->setObjectName("runtimeUiPackEnabled");
-    uiPackEnabled_->setAccessibleName(uiPackEnabled_->text());
-    form.addRow(uiPackEnabled_);
-    uiPackStatus_ = note({}, "runtimeUiPackStatus");
-    form.addRow(uiPackStatus_);
-    worldPack_ = folder("runtimeWorldTexturePack", text("Enhanced world texture pack folder", "Geliştirilmiş dünya doku paketi klasörü"),
-                        text("Empty: original world textures", "Boş: özgün dünya dokuları"));
-    worldPackMode_ = compactCombo();
-    worldPackMode_->setObjectName("runtimeWorldTexturePackMode");
-    worldPackMode_->addItem(text("Auto (off for Original, on otherwise)", "Otomatik (Orijinal'de kapalı, diğerlerinde açık)"), "auto");
-    worldPackMode_->addItem(text("Off", "Kapalı"), "off");
-    worldPackMode_->addItem(text("On", "Açık"), "on");
-    worldPackMode_->setAccessibleName(text("Use the world texture pack", "Dünya doku paketini kullan"));
-    form.addRow(text("Use the world texture pack", "Dünya doku paketini kullan"), worldPackMode_);
-    worldPackStatus_ = note({}, "runtimeWorldTexturePackStatus");
-    form.addRow(worldPackStatus_);
-    form.addRow(note(text("These options are stored in the game's own runtime.conf and match its in-game Settings; changes made in the game show up here. A pack folder must contain a c4-ui-pack manifest.json (world packs add \"kind\": \"world\"). The C4_UI_PACK and C4_WORLD_TEXTURE_PACK environment variables override the folders chosen here.",
-                          "Bu seçenekler oyunun kendi runtime.conf dosyasında saklanır ve oyun içi Ayarlar ile aynıdır; oyunda yapılan değişiklikler burada görünür. Paket klasörü c4-ui-pack manifest.json içermelidir (dünya paketleri \"kind\": \"world\" ekler). C4_UI_PACK ve C4_WORLD_TEXTURE_PACK ortam değişkenleri burada seçilen klasörleri geçersiz kılar."),
+    uiPack_ = folder("runtimeUiPack", text("Custom Enhanced UI pack folder", "Özel geliştirilmiş arayüz paketi klasörü"),
+                     text("Empty: the pack bundled with this release", "Boş: bu sürümle gelen paket"));
+    worldPack_ = folder("runtimeWorldTexturePack", text("Custom Enhanced world texture pack folder", "Özel geliştirilmiş dünya doku paketi klasörü"),
+                        text("Empty: the pack bundled with this release", "Boş: bu sürümle gelen paket"));
+    form.addRow(note(text("These options are stored in the game's own runtime.conf and match its in-game Settings; changes made in the game show up here. The Enhanced UI and world texture switches are on the Graphics page; a custom pack folder replaces the bundled pack and must contain a c4-ui-pack manifest.json (world packs add \"kind\": \"world\"). The C4_UI_PACK and C4_WORLD_TEXTURE_PACK environment variables override the folders chosen here.",
+                          "Bu seçenekler oyunun kendi runtime.conf dosyasında saklanır ve oyun içi Ayarlar ile aynıdır; oyunda yapılan değişiklikler burada görünür. Geliştirilmiş arayüz ve dünya dokusu anahtarları Grafik sayfasındadır; özel paket klasörü oyunla gelen paketin yerine geçer ve c4-ui-pack manifest.json içermelidir (dünya paketleri \"kind\": \"world\" ekler). C4_UI_PACK ve C4_WORLD_TEXTURE_PACK ortam değişkenleri burada seçilen klasörleri geçersiz kılar."),
                      "runtimeGameDescription"));
     connect(gamepad_, &QCheckBox::toggled, this, [this] { updateAvailability(); });
-    connect(uiPackEnabled_, &QCheckBox::toggled, this, [this] { updatePackStatus(); });
-    connect(worldPackMode_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updatePackStatus(); });
+}
+
+void RuntimeControls::setGameExecutable(const QString& executable) {
+    gameExecutable_ = executable;
+    updateAvailability();
 }
 
 void RuntimeControls::setFullscreen(bool fullscreen) {
@@ -271,7 +285,9 @@ void RuntimeControls::show(const c4::Settings& settings) {
     refreshRate_->setValue(settings.refresh_rate);
     frameInterpolation_->setCurrentIndex(settings.frame_interpolation == c4::FrameInterpolation::Off ? 1
                                          : settings.frame_interpolation == c4::FrameInterpolation::On ? 2 : 0);
-    if (!gamePage_) return;
+    uiPackMode_->setCurrentIndex(packModeIndex(settings.ui_pack_mode));
+    worldPackMode_->setCurrentIndex(packModeIndex(settings.world_texture_pack_enabled));
+    if (!gamePage_) return updatePackStatus();
     language_->setCurrentIndex(settings.language == "tr" ? 1 : 0);
     hudLayout_->setCurrentIndex(settings.hud_layout == c4::HudLayout::Centered ? 1 : settings.hud_layout == c4::HudLayout::Edges ? 2 : 0);
     musicVolume_->setValue(settings.music_volume);
@@ -285,10 +301,7 @@ void RuntimeControls::show(const c4::Settings& settings) {
     static_cast<QStandardItemModel*>(controls_->model())->item(CustomKeys)->setEnabled(!original && !wasd);
     controls_->setCurrentIndex(original ? OriginalKeys : wasd ? WasdKeys : CustomKeys);
     uiPack_->setText(displayPath(settings.ui_pack));
-    uiPackEnabled_->setChecked(settings.ui_pack_enabled);
     worldPack_->setText(displayPath(settings.world_texture_pack));
-    worldPackMode_->setCurrentIndex(settings.world_texture_pack_enabled == c4::WorldTexturePackMode::Off ? 1
-                                    : settings.world_texture_pack_enabled == c4::WorldTexturePackMode::On ? 2 : 0);
     updatePackStatus();
 }
 
@@ -297,9 +310,10 @@ void RuntimeControls::updateAvailability() {
     fullscreenMode_->setEnabled(loaded && fullscreen_);
     refreshRate_->setEnabled(loaded && fullscreen_ && fullscreenMode_->currentIndex() == 1);
     frameInterpolation_->setEnabled(loaded);
+    updatePackStatus();
     if (!gamePage_) return;
     for (QWidget* control : std::initializer_list<QWidget*>{language_, hudLayout_, musicVolume_, effectsVolume_, gamepad_, controls_,
-                                                           uiPack_, uiPackEnabled_, worldPack_, worldPackMode_})
+                                                           uiPack_, worldPack_})
         control->setEnabled(loaded);
     deadzone_->setEnabled(loaded && gamepad_->isChecked());
     vibration_->setEnabled(loaded && gamepad_->isChecked());
@@ -309,17 +323,35 @@ void RuntimeControls::updateAvailability() {
     loadStatus_->setVisible(!loaded);
 }
 
+// A switch is usable when its pack exists: environment override, custom folder, or the pack bundled
+// beside the game that will be launched (the same c4::bundled_pack_directory rule the game applies).
 void RuntimeControls::updatePackStatus() {
-    const auto status = [this](const QString& folder, bool world, bool off) {
-        if (folder.isEmpty())
-            return world ? text("No pack selected: the game uses its original world textures.", "Paket seçilmedi: oyun özgün dünya dokularını kullanır.")
-                         : text("No pack selected: the game uses its original interface art.", "Paket seçilmedi: oyun özgün arayüz görsellerini kullanır.");
-        if (const QString error = packError(folder, world, turkish_); !error.isEmpty()) return error;
-        return off ? text("Valid pack, currently turned off.", "Geçerli paket, şu anda kapalı.")
-                   : text("Valid c4-ui-pack manifest found.", "Geçerli c4-ui-pack bildirimi bulundu.");
+    const bool loaded = loadError_.isEmpty() && olderReleaseLock_.isEmpty();
+    const auto status = [&](QComboBox* mode, QLabel* label, const QLineEdit* folderEdit, bool world) {
+        const char* variable = world ? "C4_WORLD_TEXTURE_PACK" : "C4_UI_PACK";
+        const QString folder = folderEdit ? folderEdit->text().trimmed() : QString();
+        const auto bundled = gameExecutable_.isEmpty() ? std::nullopt
+            : c4::bundled_pack_directory(nativePath(gameExecutable_), world ? "world" : "ui");
+        bool available = true;
+        QString message;
+        if (const QString environment = qEnvironmentVariable(variable); !environment.isEmpty())
+            message = QString::fromLatin1(variable) + text(" selects: ", " şunu seçiyor: ") + environment;
+        else if (!folder.isEmpty()) {
+            message = packError(folder, world, turkish_);
+            if (message.isEmpty()) message = text("Custom pack folder (Game page): ", "Özel paket klasörü (Oyun sayfası): ") + folder;
+        } else if (bundled)
+            message = text("Pack bundled with this release: ", "Bu sürümle gelen paket: ") + displayPath(*bundled);
+        else {
+            available = false;
+            message = text("Unavailable: the pack files are missing from this installation. For an updater-managed version use Updates → \"Verify and repair Enhanced packs\"; otherwise choose a custom pack folder on the Game page.",
+                           "Kullanılamıyor: paket dosyaları bu kurulumda eksik. Güncelleyiciyle yönetilen sürümde Güncellemeler → \"Geliştirilmiş paketleri doğrula ve onar\" düğmesini kullanın; aksi halde Oyun sayfasında özel bir paket klasörü seçin.");
+        }
+        mode->setEnabled(loaded && available);
+        mode->setToolTip(available ? QString() : message);
+        label->setText(message);
     };
-    uiPackStatus_->setText(status(uiPack_->text().trimmed(), false, !uiPackEnabled_->isChecked()));
-    worldPackStatus_->setText(status(worldPack_->text().trimmed(), true, worldPackMode_->currentIndex() == 1));
+    status(uiPackMode_, uiPackStatus_, uiPack_, false);
+    status(worldPackMode_, worldPackStatus_, worldPack_, true);
 }
 
 c4::Settings RuntimeControls::requested() const {
@@ -329,6 +361,8 @@ c4::Settings RuntimeControls::requested() const {
     const QString interpolation = frameInterpolation_->currentData().toString();
     result.frame_interpolation = interpolation == "on" ? c4::FrameInterpolation::On
         : interpolation == "off" ? c4::FrameInterpolation::Off : c4::FrameInterpolation::Auto;
+    result.ui_pack_mode = packMode(uiPackMode_);
+    result.world_texture_pack_enabled = packMode(worldPackMode_);
     if (!gamePage_) return result;
     result.language = language_->currentData().toString().toStdString();
     const QString hud = hudLayout_->currentData().toString();
@@ -342,11 +376,7 @@ c4::Settings RuntimeControls::requested() const {
     if (preset == OriginalKeys) result.key_bindings = c4::original_key_bindings;
     else if (preset == WasdKeys) result.key_bindings = c4::wasd_key_bindings;
     result.ui_pack = nativePath(uiPack_->text().trimmed());
-    result.ui_pack_enabled = uiPackEnabled_->isChecked();
     result.world_texture_pack = nativePath(worldPack_->text().trimmed());
-    const QString worldMode = worldPackMode_->currentData().toString();
-    result.world_texture_pack_enabled = worldMode == "on" ? c4::WorldTexturePackMode::On
-        : worldMode == "off" ? c4::WorldTexturePackMode::Off : c4::WorldTexturePackMode::Auto;
     return result;
 }
 
@@ -393,9 +423,9 @@ QString RuntimeControls::save() {
     // A file fixed or removed outside the launcher unlocks the controls with its current values.
     if (!loadError_.isEmpty() && !reload().isEmpty()) return {};
     const c4::Settings wanted = requested();
-    if (wanted.ui_pack_enabled && !wanted.ui_pack.empty())
+    if (wanted.ui_pack_mode != c4::PackMode::Off && !wanted.ui_pack.empty())
         if (const QString error = packError(displayPath(wanted.ui_pack), false, turkish_); !error.isEmpty()) return error;
-    if (wanted.world_texture_pack_enabled != c4::WorldTexturePackMode::Off && !wanted.world_texture_pack.empty())
+    if (wanted.world_texture_pack_enabled != c4::PackMode::Off && !wanted.world_texture_pack.empty())
         if (const QString error = packError(displayPath(wanted.world_texture_pack), true, turkish_); !error.isEmpty()) return error;
     try {
         const auto path = c4::config_path();

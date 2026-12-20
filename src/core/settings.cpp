@@ -167,15 +167,15 @@ HudLayout hud_layout(std::string_view value, std::string_view field) {
     invalid(field, "expected auto, centered or edges");
 }
 
-WorldTexturePackMode world_texture_pack_mode(std::string_view value, std::string_view field) {
-    if (value == "auto") return WorldTexturePackMode::Auto;
-    if (value == "off") return WorldTexturePackMode::Off;
-    if (value == "on") return WorldTexturePackMode::On;
+PackMode pack_mode(std::string_view value, std::string_view field) {
+    if (value == "auto") return PackMode::Auto;
+    if (value == "off") return PackMode::Off;
+    if (value == "on") return PackMode::On;
     invalid(field, "expected auto, off or on");
 }
 
-std::string_view world_texture_pack_mode_name(WorldTexturePackMode mode) {
-    return mode == WorldTexturePackMode::On ? "on" : mode == WorldTexturePackMode::Off ? "off" : "auto";
+std::string_view pack_mode_name(PackMode mode) {
+    return mode == PackMode::On ? "on" : mode == PackMode::Off ? "off" : "auto";
 }
 
 void renderer(std::string_view value) {
@@ -322,8 +322,10 @@ void validate_persistent(const Settings& settings) {
         invalid("key bindings", error);
     path_string(settings.ui_pack.native(), "ui_pack");
     path_string(settings.world_texture_pack.native(), "world_texture_pack");
-    if (static_cast<unsigned>(settings.world_texture_pack_enabled) > static_cast<unsigned>(WorldTexturePackMode::On))
+    if (static_cast<unsigned>(settings.world_texture_pack_enabled) > static_cast<unsigned>(PackMode::On))
         invalid("world_texture_pack_enabled", "expected auto, off or on");
+    if (static_cast<unsigned>(settings.ui_pack_mode) > static_cast<unsigned>(PackMode::On))
+        invalid("ui_pack_mode", "expected auto, off or on");
     if (static_cast<unsigned>(settings.hud_layout) > static_cast<unsigned>(HudLayout::Edges))
         invalid("hud_layout", "expected auto, centered or edges");
     checked_range(settings.rt_effects, std::uint32_t{0}, std::uint32_t{7}, "rt_effects");
@@ -427,7 +429,7 @@ void copy_live_settings(Settings& to, const Settings& from) {
     to.frame_interpolation = from.frame_interpolation;
     to.hud_layout = from.hud_layout;
     to.ui_pack = from.ui_pack;
-    to.ui_pack_enabled = from.ui_pack_enabled;
+    to.ui_pack_mode = from.ui_pack_mode;
     to.world_texture_pack = from.world_texture_pack;
     to.world_texture_pack_enabled = from.world_texture_pack_enabled;
 }
@@ -461,22 +463,53 @@ std::string_view key_bindings_error(const KeyBindings& bindings) noexcept {
     return {};
 }
 
-std::optional<std::filesystem::path> selected_ui_pack(const Settings& settings) {
-    if (const char* environment = std::getenv("C4_UI_PACK"); environment && *environment)
-        return std::filesystem::path(environment);
-    if (settings.ui_pack_enabled && !settings.ui_pack.empty()) return settings.ui_pack;
+bool pack_enabled(PackMode mode, const Settings& settings) noexcept {
+    return mode == PackMode::Auto ? settings.graphics.preset != Preset::Original : mode == PackMode::On;
+}
+
+std::filesystem::path current_executable() {
+    std::error_code error;
+    auto path = std::filesystem::read_symlink("/proc/self/exe", error);
+    return error ? std::filesystem::path{} : path;
+}
+
+std::optional<std::filesystem::path> bundled_pack_directory(const std::filesystem::path& executable,
+                                                            std::string_view kind) {
+    if (executable.empty()) return std::nullopt;
+    const auto prefix = executable.parent_path().parent_path();
+    std::error_code error;
+    auto installed = prefix / "share/citroen-c4-robot/enhanced" / kind;
+    if (std::filesystem::is_regular_file(installed / "manifest.json", error)) return installed;
+    // c4-updater keeps versions/V byte-exact to the signed payload; its packs live in ROOT/enhanced/V. Every
+    // component must be the real directory c4-updater verified: a symlink there is never followed.
+    if (prefix.parent_path().filename() == "versions") {
+        const auto enhanced = prefix.parent_path().parent_path() / "enhanced";
+        auto managed = enhanced / prefix.filename() / kind;
+        const auto is = [&error](const std::filesystem::path& path, std::filesystem::file_type type) {
+            return std::filesystem::symlink_status(path, error).type() == type;
+        };
+        using std::filesystem::file_type;
+        if (is(enhanced, file_type::directory) && is(managed.parent_path(), file_type::directory) &&
+            is(managed, file_type::directory) && is(managed / "manifest.json", file_type::regular))
+            return managed;
+    }
     return std::nullopt;
 }
 
+std::optional<std::filesystem::path> selected_ui_pack(const Settings& settings) {
+    if (const char* environment = std::getenv("C4_UI_PACK"); environment && *environment)
+        return std::filesystem::path(environment);
+    if (!pack_enabled(settings.ui_pack_mode, settings)) return std::nullopt;
+    if (!settings.ui_pack.empty()) return settings.ui_pack;
+    return bundled_pack_directory(current_executable(), "ui");
+}
+
 std::optional<std::filesystem::path> selected_world_texture_pack(const Settings& settings) {
-    const bool enabled = settings.world_texture_pack_enabled == WorldTexturePackMode::Auto
-        ? settings.graphics.preset != Preset::Original
-        : settings.world_texture_pack_enabled == WorldTexturePackMode::On;
-    if (!enabled) return std::nullopt;
+    if (!pack_enabled(settings.world_texture_pack_enabled, settings)) return std::nullopt;
     if (const char* environment = std::getenv("C4_WORLD_TEXTURE_PACK"); environment && *environment)
         return std::filesystem::path(environment);
     if (!settings.world_texture_pack.empty()) return settings.world_texture_pack;
-    return std::nullopt;
+    return bundled_pack_directory(current_executable(), "world");
 }
 
 Settings load_settings(const std::filesystem::path& path) {
@@ -489,7 +522,8 @@ Settings load_settings(const std::filesystem::path& path) {
         file_error("open config", path, error ? error : EIO);
     }
     Settings settings;
-    // Keys from index version2_first on exist only in version 2 files; version 1 files upgrade to defaults.
+    // Keys from index version2_first (version3_first) on exist only in version 2 (3) files; older files
+    // upgrade to defaults.
     constexpr std::size_t version2_first = 29;
     constexpr auto keys = std::to_array<std::string_view>({
         "version", "game_dir", "renderer", "width", "height", "fullscreen", "vsync", "frame_limit", "rt_effects",
@@ -503,8 +537,11 @@ Settings load_settings(const std::filesystem::path& path) {
         "world_texture_pack", "world_texture_pack_enabled", "sharpen", "dof", "hud_layout",
         "vehicle_shadows", "soft_shadows", "enhanced_water", "atmosphere", "hdr_sky",
         "rt_resolution_scale", "rt_ray_budget", "fresnel_reflections", "specular_aa",
-        "taa", "render_scale", "motion_blur", "environment_reflections"
+        "taa", "render_scale", "motion_blur", "environment_reflections",
+        "ui_pack_mode"
     });
+    constexpr std::size_t version3_first = keys.size() - 1;
+    std::optional<bool> ui_pack_enabled; // Schema 2 gate of ui_pack, folded into ui_pack_mode below.
     std::bitset<keys.size()> seen;
     int version = 0;
     std::string key;
@@ -562,9 +599,10 @@ Settings load_settings(const std::filesystem::path& path) {
                 else if (key == "vibration") settings.vibration = toggle(value, key);
                 else if (key == "frame_interpolation") settings.frame_interpolation = frame_interpolation(value, key);
                 else if (key == "hud_layout") settings.hud_layout = hud_layout(value, key);
-                else if (key == "ui_pack_enabled") settings.ui_pack_enabled = toggle(value, key);
+                else if (key == "ui_pack_enabled") ui_pack_enabled = toggle(value, key);
+                else if (key == "ui_pack_mode") settings.ui_pack_mode = pack_mode(value, key);
                 else if (key == "world_texture_pack_enabled")
-                    settings.world_texture_pack_enabled = world_texture_pack_mode(value, key);
+                    settings.world_texture_pack_enabled = pack_mode(value, key);
                 else if (key.starts_with("bind_")) {
                     const auto action = static_cast<std::size_t>(
                         std::find(binding_keys.begin(), binding_keys.end(), key) - binding_keys.begin());
@@ -586,6 +624,16 @@ Settings load_settings(const std::filesystem::path& path) {
         if (version > settings_version) settings.future_version = version;
         if (version == 1 && (seen >> version2_first).any())
             invalid("version", "version 1 config contains version 2 fields");
+        if (version <= 2 && (seen >> version3_first).any())
+            invalid("version", "version 2 config contains version 3 fields");
+        // save_settings keeps the schema 2 gate in step with ui_pack_mode (ui_pack_enabled off exactly when Off).
+        // When they disagree, or ui_pack_mode is missing, 0.1.5 edited the gate last (it keeps ui_pack_mode verbatim
+        // as a newer-schema field) and its choice wins: off stays off, an enabled configured pack applies in every
+        // preset as it did there, and anything else follows the preset.
+        const bool gate = ui_pack_enabled.value_or(true);
+        if (!seen.test(version3_first) || gate == (settings.ui_pack_mode == PackMode::Off)) {
+            settings.ui_pack_mode = !gate ? PackMode::Off : !settings.ui_pack.empty() ? PackMode::On : PackMode::Auto;
+        }
         if (const auto error = key_bindings_error(settings.key_bindings); !error.empty())
             invalid("key bindings", error);
     } catch (const std::runtime_error& error) {
@@ -669,11 +717,12 @@ void save_settings(const std::filesystem::path& path, const Settings& settings) 
     if (settings.hud_layout != HudLayout::Auto)
         output << "hud_layout " << hud_layout_name(settings.hud_layout) << '\n';
     if (!settings.ui_pack.empty()) output << "ui_pack " << std::quoted(settings.ui_pack.string()) << '\n';
-    if (!settings.ui_pack_enabled) output << "ui_pack_enabled off\n";
+    // ui_pack_enabled keeps the schema 2 meaning for releases that skip ui_pack_mode.
+    if (settings.ui_pack_mode == PackMode::Off) output << "ui_pack_enabled off\n";
     if (!settings.world_texture_pack.empty())
         output << "world_texture_pack " << std::quoted(settings.world_texture_pack.string()) << '\n';
-    if (settings.world_texture_pack_enabled != WorldTexturePackMode::Auto)
-        output << "world_texture_pack_enabled " << world_texture_pack_mode_name(settings.world_texture_pack_enabled) << '\n';
+    if (settings.world_texture_pack_enabled != PackMode::Auto)
+        output << "world_texture_pack_enabled " << pack_mode_name(settings.world_texture_pack_enabled) << '\n';
     for (std::size_t action = 0; action < input_action_count; ++action)
         if (settings.key_bindings[action] != original_key_bindings[action])
             output << binding_keys[action] << ' ' << settings.key_bindings[action] << '\n';
@@ -683,6 +732,9 @@ void save_settings(const std::filesystem::path& path, const Settings& settings) 
             source_selector_is_explicit(settings, option.member))
             output << option.key << ' ' << static_cast<unsigned>(value) << '\n';
     }
+    // Version 3: written whenever the schema 2 reading of ui_pack/ui_pack_enabled would differ.
+    if (settings.ui_pack_mode != PackMode::Auto || !settings.ui_pack.empty())
+        output << "ui_pack_mode " << pack_mode_name(settings.ui_pack_mode) << '\n';
     output << settings.future_fields;
     const std::string contents = std::move(output).str();
     if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path());
@@ -770,7 +822,11 @@ Arguments parse_arguments(int argc, char** argv) {
             settings.world_texture_pack = value();
             path_string(settings.world_texture_pack.native(), option);
         } else if (option == "--world-texture-pack-enabled")
-            settings.world_texture_pack_enabled = world_texture_pack_mode(value(), option);
+            settings.world_texture_pack_enabled = pack_mode(value(), option);
+        else if (option == "--ui-pack") {
+            settings.ui_pack = value();
+            path_string(settings.ui_pack.native(), option);
+        } else if (option == "--ui-pack-mode") settings.ui_pack_mode = pack_mode(value(), option);
         else if (option == "--frames") {
             settings.frames = number<std::uint64_t>(value(), 1, std::numeric_limits<std::uint64_t>::max(), option);
             frames_supplied = true;
@@ -1003,8 +1059,13 @@ Usage: citroen-c4-robot [options]
                          Race HUD on wide screens: centered keeps the original 4:3
                          placement, edges anchors side panels to the screen edges;
                          auto is centered for Original and edges otherwise (default auto)
+  --ui-pack DIR          Custom enhanced UI pack instead of the bundled one
+                         (C4_UI_PACK overrides)
+  --ui-pack-mode auto|off|on
+                         Use the enhanced UI pack; auto is off for the Original
+                         preset and on otherwise (default auto)
   --world-texture-pack DIR
-                         Enhanced world texture pack built with tools/world_pack
+                         Custom enhanced world texture pack instead of the bundled one
                          (C4_WORLD_TEXTURE_PACK overrides)
   --world-texture-pack-enabled auto|off|on
                          Use the world texture pack; auto is off for the Original
