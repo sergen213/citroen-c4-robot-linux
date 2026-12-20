@@ -7,7 +7,7 @@ Versions before 0.1.4 were built and tested locally only; they were never publis
 Their entries are reconstructed from [docs/PROGRESS.md](docs/PROGRESS.md), [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md), [README.md](README.md) and the git history. Their dates were not recorded.
 Git tags start at `v0.1.4`.
 
-## [0.1.6] - unreleased
+## [0.1.6] - 2026-12-20
 
 The AI-restored Enhanced packs now come with the game.
 Full CTest: 45 tests, 0 failed, 2 skipped (the two virtual-gamepad tests skip unless `C4_UINPUT_TESTS=1`) ([log](work/pack-bundling/ctest-full-locked.log)).
