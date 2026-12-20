@@ -527,22 +527,22 @@ def main():
         assert 'enhanced' in [event.get('stage') for event in events]
         assert pack_state(enhanced_root / 'enhanced/1.2.0') == packs
         # An unreadable older pack directory is no reason to fail: reuse skips it and the verified asset is extracted.
-        unreadable = enhanced_root / 'enhanced/1.1.0/ui'
-        unreadable.chmod(0)
-        try:
+        # Root ignores directory permissions, so the unreadable state cannot be built there (e.g. root CI runners).
+        unreadable_dirs = [enhanced_root / f'enhanced/{version}/ui' for version in ('1.0.0', '1.1.0', '1.2.0')]
+        if os.geteuid() == 0:
+            print('skip: unreadable pack directory case needs a non-root user')
+        else:
             fourth_packs = release('1.3.0', enhanced=packs)
-            for root_entry in ('enhanced/1.0.0/ui', 'enhanced/1.2.0/ui'):
-                enhanced_root.joinpath(root_entry).chmod(0)
+            for directory in unreadable_dirs:
+                directory.chmod(0)
             try:
                 events = []
                 assert invoke('--install', fourth_packs, events=events)['enhanced'] == 'installed'
                 assert 'enhanced' in [event.get('stage') for event in events]
                 assert pack_state(enhanced_root / 'enhanced/1.3.0') == packs
             finally:
-                for root_entry in ('enhanced/1.0.0/ui', 'enhanced/1.2.0/ui'):
-                    enhanced_root.joinpath(root_entry).chmod(0o755)
-        finally:
-            unreadable.chmod(0o755)
+                for directory in unreadable_dirs:
+                    directory.chmod(0o755)
 
         if args.legacy_updater:
             # The published 0.1.5 updater installs and verifies a release that carries packs, ignoring them;
